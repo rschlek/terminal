@@ -114,21 +114,21 @@ Report "menu-list-pinned-row" (($pinned.Count -eq 5) -and ($pinned[0] -ceq "+ ne
 $plain = @(& $menu claude -List)
 Report "menu-list-key-absent-unchanged" (($plain -join '|') -ceq ($rows -join '|')) ($plain -join ' | ')
 
-# The home screen's entries: start_in absent keeps home, project, resume; start_in:
-# projects_root, only when the root exists, gives root, project, resume, home (Home last)
-# and opens Resume in the root.
+# The home screen's entries: home, resume, project with start_in absent; start_in:
+# projects_root, only when the root exists, adds root last (home, resume, project, root)
+# and opens Resume in the root. Home comes first, so it is selected when the menu opens.
 $out = (@(& $menu claude -Entries) | ForEach-Object { ($_ -split "`t")[0] }) -join ','
-Report "entries-default" ($out -ceq 'home,project,resume') $out
-$r = @(& $menu claude -Entries)[-1]
+Report "entries-default" ($out -ceq 'home,resume,project') $out
+$r = @(& $menu claude -Entries)[1]
 Report "entries-default-resume-home" ($r -ceq "resume`t$HOME") $r
 $base = [System.IO.File]::ReadAllText($configPath)
 Write-Text $configPath ("start_in: projects_root`r`n" + $base)
 $e = @(& $menu claude -Entries)
-Report "entries-start-in-root" ((($e | ForEach-Object { ($_ -split "`t")[0] }) -join ',') -ceq 'root,project,resume,home' -and ($e[0] -ceq "root`t$root") -and ($e[1] -ceq "project`t$root") -and ($e[2] -ceq "resume`t$root") -and ($e[3] -ceq "home`t$HOME")) ($e -join ' | ')
+Report "entries-start-in-root" ((($e | ForEach-Object { ($_ -split "`t")[0] }) -join ',') -ceq 'home,resume,project,root' -and ($e[0] -ceq "home`t$HOME") -and ($e[1] -ceq "resume`t$root") -and ($e[2] -ceq "project`t$root") -and ($e[3] -ceq "root`t$root")) ($e -join ' | ')
 Write-Text $configPath ("start_in: projects_root`r`nprojects_root: $(Join-Path $WorkDir 'nope')`r`n" + ($base -replace '(?m)^projects_root:.*$', ''))
 $out = (@(& $menu claude -Entries) | ForEach-Object { ($_ -split "`t")[0] }) -join ','
-$r = @(& $menu claude -Entries)[-1]
-Report "entries-start-in-missing-root" (($out -ceq 'home,project,resume') -and ($r -ceq "resume`t$HOME")) "$out | $r"
+$r = @(& $menu claude -Entries)[1]
+Report "entries-start-in-missing-root" (($out -ceq 'home,resume,project') -and ($r -ceq "resume`t$HOME")) "$out | $r"
 Write-Text $configPath $base
 
 # --- 4b. The session list: fake Claude Code session files in a temp config dir. The temp
@@ -303,7 +303,7 @@ Report "setup-check-reports-flags" (($msg -like "*launches 'codex' with flags: $
 $msg = (& $setup -CarryArgs -ProjectsRoot 'D:\fixture root') -join "`n"
 $cfg = Read-AgentConfig $newConfig
 Report "setup-created-config" ((Test-Path $newConfig) -and ((Get-ProjectsRoot $cfg) -ceq 'D:\fixture root')) $msg
-Report "setup-template-starts-home" (((Get-HomeEntries $cfg) | ForEach-Object { $_.Key }) -join ',' -ceq 'home,project,resume') ""
+Report "setup-template-starts-home" (((Get-HomeEntries $cfg) | ForEach-Object { $_.Key }) -join ',' -ceq 'home,resume,project') ""
 Report "setup-carried-args" (((Get-AgentCommand $cfg 'codex' 'resume') -ceq "codex resume $quoted") -and ((Get-AgentCommand $cfg 'claude' 'new') -ceq 'claude --fixture-flag')) (Get-AgentCommand $cfg 'codex' 'resume')
 Report "setup-installed-scripts" ((Test-Path $installedMenu) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'agent-config.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1'))) ""
 $bytes = [System.IO.File]::ReadAllBytes((Join-Path $tabs 'claude.toml'))
@@ -361,14 +361,14 @@ $rec = Get-Record
 Report "refresh-record-written" (($rec['plugin'] -ceq (Join-Path $cache '1.4.0')) -and ($rec['name'] -ceq 'terminal') -and ($rec['version'] -ceq '1.4.0')) (($rec.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ')
 $installed = Join-Path $env:AGENT_MENU_DIR 'agent-menu.ps1'
 $out = (@(& $installed claude -Entries) | ForEach-Object { ($_ -split "`t")[0] }) -join ','
-Report "refresh-same-version-untouched" (($out -ceq 'home,project,resume') -and -not (Test-Marker 'marker-1.5.0')) $out
+Report "refresh-same-version-untouched" (($out -ceq 'home,resume,project') -and -not (Test-Marker 'marker-1.5.0')) $out
 $cfgBefore = [System.IO.File]::ReadAllText((Join-Path $env:AGENT_MENU_DIR 'agents.yaml'))
 New-FakePlugin (Join-Path $cache '1.5.0') '1.5.0' 'marker-1.5.0'
 New-FakePlugin (Join-Path $cache '1.3.1') '1.3.1' 'marker-1.3.1'
 $all = @(& $installed claude -Entries 6>&1 3>&1 2>&1)
 $out = ($all | Where-Object { $_ -is [string] } | ForEach-Object { ($_ -split "`t")[0] }) -join ','
 $rec = Get-Record
-Report "refresh-newer-sibling" (($out -ceq 'home,project,resume') -and (Test-Marker 'marker-1.5.0') -and ($rec['plugin'] -ceq (Join-Path $cache '1.5.0')) -and ($rec['version'] -ceq '1.5.0')) "$out | $($rec['plugin']) $($rec['version'])"
+Report "refresh-newer-sibling" (($out -ceq 'home,resume,project') -and (Test-Marker 'marker-1.5.0') -and ($rec['plugin'] -ceq (Join-Path $cache '1.5.0')) -and ($rec['version'] -ceq '1.5.0')) "$out | $($rec['plugin']) $($rec['version'])"
 Report "refresh-record-script" ([bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') -SimpleMatch 'marker-1.5.0' -Quiet)) ""
 Report "refresh-quiet"(@($all | Where-Object { $_ -isnot [string] }).Count -eq 0) (($all | Where-Object { $_ -isnot [string] }) -join ' | ')
 Report "refresh-keeps-config" ([System.IO.File]::ReadAllText((Join-Path $env:AGENT_MENU_DIR 'agents.yaml')) -ceq $cfgBefore) ""
@@ -383,7 +383,7 @@ Remove-Item -Recurse -Force (Join-Path $WorkDir "cache")
 Write-PluginSourceRecord $env:AGENT_MENU_DIR (Join-Path $cache '1.5.0') 'terminal' '1.5.0'
 $all = @(& $installed claude -Entries 6>&1 3>&1 2>&1)
 $out = ($all | Where-Object { $_ -is [string] } | ForEach-Object { ($_ -split "`t")[0] }) -join ','
-Report "refresh-source-gone" (($out -ceq 'home,project,resume') -and @($all | Where-Object { $_ -isnot [string] }).Count -eq 0) $out
+Report "refresh-source-gone" (($out -ceq 'home,resume,project') -and @($all | Where-Object { $_ -isnot [string] }).Count -eq 0) $out
 $checkout = Join-Path $WorkDir "checkout"
 New-FakePlugin $checkout '1.5.0'
 Write-PluginSourceRecord $env:AGENT_MENU_DIR $checkout 'terminal' '1.5.0'

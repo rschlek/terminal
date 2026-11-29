@@ -36,9 +36,9 @@
 # The folder whose subfolders the menu lists under "Project...".
 projects_root:
 
-# The menu's first entry: home (a fresh session in the home folder) or
-# projects_root (a fresh session in projects_root, then Project... and Resume,
-# with Home moved to the end; Resume then opens in projects_root too).
+# The menu is Home, Resume, Project... either way. home (the default) keeps
+# Resume in the home folder; projects_root opens Resume in projects_root and
+# adds a last entry, Projects root (a fresh session in projects_root).
 start_in: home
 
 claude:

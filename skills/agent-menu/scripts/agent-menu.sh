@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # agent-menu: the menu a standing Warp tab runs for one agent CLI - a fresh session in
-# the home folder, a fresh or resumed session in a project, or the agent's own resume
-# list. macOS and Linux; bash 3.2 or later, nothing beyond coreutils, sed and awk.
+# the home folder, the agent's own resume list, or a fresh or resumed session in a
+# project. macOS and Linux; bash 3.2 or later, nothing beyond coreutils, sed and awk.
 #
 # A child process cannot change its parent shell's directory, so the menu does not run
 # the agent itself. It draws on /dev/tty and prints the launch on stdout, which the tab
@@ -25,10 +25,10 @@
 #   agent-menu.sh --sessions <agent>         print the session list: id TAB folder TAB branch TAB title
 #                                            (nothing when the agent's list is off)
 #
-# Home screen: Home (`new` in $HOME), Project... (the project view), Resume (`resume_all`,
-# else `resume`, in $HOME). With `start_in: projects_root` and an existing projects root,
-# the order is Projects root (`new` in projects_root, selected when the menu opens),
-# Project..., Resume (in projects_root instead of $HOME), Home last. Project view: folders
+# Home screen: Home (`new` in $HOME, selected when the menu opens), Resume (`resume_all`,
+# else `resume`, in $HOME), Project... (the project view). With `start_in: projects_root`
+# and an existing projects root, Resume opens in projects_root instead of $HOME and a last
+# entry, Projects root (`new` in projects_root), is added. Project view: folders
 # directly under projects_root, recently opened first; type to filter, Up/Down, Enter = new there, Tab toggles resume, Esc = back.
 # When the agent's block has a `new_project` line, a pinned first row `+ new project` (new
 # mode only, never filtered out) runs that line in projects_root and records nothing.
@@ -204,19 +204,19 @@ projects_root() {
 }
 
 # home_entries: the home screen's entries in order, one `key TAB folder` line each.
-# Without `start_in: projects_root` the menu is home, project, resume, with resume in
-# $HOME. With the key set and an existing projects root it is root (a fresh session in the
-# projects root), project, resume, home: everything in the projects root together and home
-# last. Root comes first, so it is the one selected when the menu opens, and resume opens
-# in the projects root too, where those sessions were started.
+# Without `start_in: projects_root` the menu is home, resume, project, with resume in
+# $HOME. With the key set and an existing projects root it is home, resume, project, root
+# (a fresh session in the projects root), and resume opens in the projects root too, where
+# those sessions were started. Home comes first either way, so it is the one selected when
+# the menu opens.
 home_entries() {
   local root start
   root="$(projects_root)"
   start="$(cfg_get "" start_in)" || start=""
   if [ "$start" = projects_root ] && [ -n "$root" ] && [ -d "$root" ]; then
-    printf 'root\t%s\nproject\t%s\nresume\t%s\nhome\t%s\n' "$root" "$root" "$root" "$HOME"
+    printf 'home\t%s\nresume\t%s\nproject\t%s\nroot\t%s\n' "$HOME" "$root" "$root" "$root"
   else
-    printf 'home\t%s\nproject\t%s\nresume\t%s\n' "$HOME" "$root" "$HOME"
+    printf 'home\t%s\nresume\t%s\nproject\t%s\n' "$HOME" "$HOME" "$root"
   fi
 }
 

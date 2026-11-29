@@ -103,57 +103,58 @@ session() {
   session_raw "$@" | sed -e "1s/ && export AGENT_MENU_ENTRY='[^']*' AGENT_MENU_MODE='[^']*' && / \&\& /" -e '/^unset AGENT_MENU_ENTRY AGENT_MENU_MODE$/d'
 }
 check session-home "cd -- '$HOME' && claude --fixture-flag" "$(session claude "$ENTER")"
-check session-resume-all "cd -- '$HOME' && codex resume --all $quoted" "$(session codex "$DOWN$DOWN$ENTER")"
+check session-resume-all "cd -- '$HOME' && codex resume --all $quoted" "$(session codex "$DOWN$ENTER")"
 check session-escape "" "$(session claude "$ESC")"
-check session-project-filter "cd -- '$root/alpha' && codex $quoted" "$(session codex "${DOWN}${ENTER}alp${ENTER}")"
+check session-project-filter "cd -- '$root/alpha' && codex $quoted" "$(session codex "$DOWN$DOWN${ENTER}alp${ENTER}")"
 check session-recorded "$root/alpha" "$(head -1 "$(recent_file)" | cut -f2)"
-check session-project-resume "cd -- '$root/alpha' && claude --fixture-flag --resume" "$(session claude "${DOWN}${ENTER}${TAB}${ENTER}")"
+check session-project-resume "cd -- '$root/alpha' && claude --fixture-flag --resume" "$(session claude "$DOWN$DOWN${ENTER}${TAB}${ENTER}")"
 # The recent order is now alpha, gamma, delta, then Beta: down three, up one = delta.
-check session-project-move "cd -- '$root/delta' && claude --fixture-flag" "$(session claude "${DOWN}${ENTER}${DOWN}${DOWN}${DOWN}${UP}${ENTER}")"
+check session-project-move "cd -- '$root/delta' && claude --fixture-flag" "$(session claude "$DOWN$DOWN${ENTER}${DOWN}${DOWN}${DOWN}${UP}${ENTER}")"
 check session-screen-drawn "yes" "$(grep -q 'NEW session' "$work/screen" && echo yes || echo no)"
 # The eval line works: run it in a subshell with a stub agent on PATH.
 mkdir -p "$work/bin"; printf '#!/usr/bin/env bash\npwd > "%s"\nprintf "%%s\\n" "$@" >> "%s"\n' "$work/ran" "$work/ran" > "$work/bin/codex"
 chmod +x "$work/bin/codex"
-line="$(session codex "${DOWN}${ENTER}gam${ENTER}")"
+line="$(session codex "$DOWN$DOWN${ENTER}gam${ENTER}")"
 ( PATH="$work/bin:$PATH"; eval "$line" )
 check session-eval-runs-in-folder "$(cd "$root/gamma" && pwd)|--fixture-flag|--model|fixture-model|--config|model_reasoning_effort=\"high\"" "$(paste -sd'|' "$work/ran")"
 # The open-chat record's markers: exported for the command, unset on the second line.
 check session-marker-lines "cd -- '$HOME' && export AGENT_MENU_ENTRY='claude' AGENT_MENU_MODE='' && claude --fixture-flag
 unset AGENT_MENU_ENTRY AGENT_MENU_MODE" "$(session_raw claude "$ENTER")"
 printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "${AGENT_MENU_ENTRY-unset}" "${AGENT_MENU_MODE-unset}" > "%s"\n' "$work/marker" > "$work/bin/codex"
-line="$(session_raw codex "${DOWN}${ENTER}gam${ENTER}")"
+line="$(session_raw codex "$DOWN$DOWN${ENTER}gam${ENTER}")"
 check session-marker-reaches-agent "codex||unset|unset" "$(PATH="$work/bin:$PATH"; AGENT_MENU_ENTRY=leaked; eval "$line"; printf '%s|%s|%s' "$(cat "$work/marker")" "${AGENT_MENU_ENTRY-unset}" "${AGENT_MENU_MODE-unset}")"
 
 # The pinned `+ new project` row (np has a new_project line; claude does not).
 first="$(list_projects "$root" | head -1 | cut -f2)"
 recent_before="$(cat "$(recent_file)")"
-check session-new-project "cd -- '$root' && np --fixture-flag \"Create a new project in this folder.\"" "$(session np "${DOWN}${ENTER}${UP}${ENTER}")"
+check session-new-project "cd -- '$root' && np --fixture-flag \"Create a new project in this folder.\"" "$(session np "$DOWN$DOWN${ENTER}${UP}${ENTER}")"
 check session-new-project-screen "yes" "$(grep -qF '> + new project' "$work/screen" && echo yes || echo no)"
 check session-new-project-not-recorded "$recent_before" "$(cat "$(recent_file)")"
-check session-new-project-default-first "cd -- '$first' && np --fixture-flag" "$(session np "${DOWN}${ENTER}${ENTER}")"
-check session-new-project-survives-filter "cd -- '$root' && np --fixture-flag \"Create a new project in this folder.\"" "$(session np "${DOWN}${ENTER}zzz${ENTER}")"
-check session-new-project-hidden-in-resume "cd -- '$first' && np --fixture-flag --resume" "$(session np "${DOWN}${ENTER}${TAB}${UP}${ENTER}")"
-session claude "${DOWN}${ENTER}${ESC}${ESC}" > /dev/null
+check session-new-project-default-first "cd -- '$first' && np --fixture-flag" "$(session np "$DOWN$DOWN${ENTER}${ENTER}")"
+check session-new-project-survives-filter "cd -- '$root' && np --fixture-flag \"Create a new project in this folder.\"" "$(session np "$DOWN$DOWN${ENTER}zzz${ENTER}")"
+check session-new-project-hidden-in-resume "cd -- '$first' && np --fixture-flag --resume" "$(session np "$DOWN$DOWN${ENTER}${TAB}${UP}${ENTER}")"
+session claude "$DOWN$DOWN${ENTER}${ESC}${ESC}" > /dev/null
 check session-no-row-without-key "no" "$(grep -qF '+ new project' "$work/screen" && echo yes || echo no)"
 # An empty projects root: the view still opens, with the pinned row selected.
 mkdir -p "$work/empty-root" "$work/menu-empty"
 printf 'projects_root: %s\nnp:\n  new_project: np {args} new\n' "$work/empty-root" > "$work/menu-empty/agents.yaml"
-# start_in: projects_root adds a first, preselected Projects root entry, then Project... and
-# Resume, with Home last; Resume opens in the projects root instead of the home folder.
-check entries-default "home,project,resume" "$(bash "$scripts/agent-menu.sh" --entries | cut -f1 | paste -sd,)"
+# The home screen is Home, Resume, Project... in either case; start_in: projects_root adds
+# Projects root last and opens Resume in the projects root instead of the home folder. Home
+# comes first, so it is the one selected when the menu opens.
+check entries-default "home,resume,project" "$(bash "$scripts/agent-menu.sh" --entries | cut -f1 | paste -sd,)"
 check entries-default-resume-home "resume	$HOME" "$(bash "$scripts/agent-menu.sh" --entries | grep '^resume')"
 cp "$AGENT_MENU_DIR/agents.yaml" "$work/agents.base"
 { echo "start_in: projects_root"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-check entries-start-in-root "root	$root|project	$root|resume	$root|home	$HOME" "$(bash "$scripts/agent-menu.sh" --entries | paste -sd'|')"
-check session-root-default "cd -- '$root' && claude --fixture-flag" "$(session claude "$ENTER")"
-check session-root-screen "yes" "$(grep -qF '> Projects root' "$work/screen" && echo yes || echo no)"
-check session-root-project "cd -- '$root/gamma' && codex $quoted" "$(session codex "${DOWN}${ENTER}gam${ENTER}")"
-check session-root-resume "cd -- '$root' && codex resume --all $quoted" "$(session codex "$DOWN$DOWN$ENTER")"
-check session-root-home "cd -- '$HOME' && claude --fixture-flag" "$(session claude "$DOWN$DOWN$DOWN$ENTER")"
+check entries-start-in-root "home	$HOME|resume	$root|project	$root|root	$root" "$(bash "$scripts/agent-menu.sh" --entries | paste -sd'|')"
+check session-root-home-first "cd -- '$HOME' && claude --fixture-flag" "$(session claude "$ENTER")"
+check session-root-screen "yes|yes" "$(grep -qF '> Home' "$work/screen" && echo yes || echo no)|$(grep -qF '   Projects root' "$work/screen" && echo yes || echo no)"
+check session-root-resume "cd -- '$root' && codex resume --all $quoted" "$(session codex "$DOWN$ENTER")"
+check session-root-project "cd -- '$root/gamma' && codex $quoted" "$(session codex "$DOWN$DOWN${ENTER}gam${ENTER}")"
+check session-root-root "cd -- '$root' && claude --fixture-flag" "$(session claude "$DOWN$DOWN$DOWN$ENTER")"
 { echo "start_in: projects_root"; echo "projects_root: $work/nope"; grep -v '^projects_root:' "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-check entries-start-in-missing-root "home,project,resume|resume	$HOME" "$(bash "$scripts/agent-menu.sh" --entries | cut -f1 | paste -sd,)|$(bash "$scripts/agent-menu.sh" --entries | grep '^resume')"
+check entries-start-in-missing-root "home,resume,project|resume	$HOME" "$(bash "$scripts/agent-menu.sh" --entries | cut -f1 | paste -sd,)|$(bash "$scripts/agent-menu.sh" --entries | grep '^resume')"
 cp "$work/agents.base" "$AGENT_MENU_DIR/agents.yaml"
-check session-new-project-empty-root "cd -- '$work/empty-root' && np new" "$(AGENT_MENU_DIR="$work/menu-empty" session np "${DOWN}${ENTER}${ENTER}")"
+check session-new-project-empty-root "cd -- '$work/empty-root' && np new" "$(AGENT_MENU_DIR="$work/menu-empty" session np "$DOWN$DOWN${ENTER}${ENTER}")"
 
 # --- 4b. The session list: fake Claude Code session files in a temp config dir. The temp
 # folder check is pointed at a fixture folder, since the whole test lives in a temp dir.
@@ -204,25 +205,25 @@ check sessions-off-for-codex "" "$(bash "$scripts/agent-menu.sh" --sessions code
 check sessions-folder-relative "alpha|$root|$work/elsewhere" "$(session_folder "$root/alpha" "$root")|$(session_folder "$root" "$root")|$(session_folder "$work/elsewhere" "$root")"
 check sessions-age "now|5m|3h|2d|3w" "$(format_age 30)|$(format_age 300)|$(format_age 10800)|$(format_age 172800)|$(format_age 1900000)"
 check sessions-unescape 'a "q" \ b c?ZZd' "$(json_unescape 'a \"q\" \\ b\nc\uZZd')"
-check session-resume-original "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai" "$(session claude "$DOWN$DOWN$ENTER$ENTER")"
+check session-resume-original "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai" "$(session claude "$DOWN$ENTER$ENTER")"
 check session-resume-screen "yes" "$(grep -q 'RESUME a chat from any folder' "$work/screen" && echo yes || echo no)"
-check session-resume-filter "cd -- '$root/gamma' && claude --fixture-flag --resume s-noai" "$(session claude "$DOWN$DOWN${ENTER}last$ENTER")"
-check session-resume-root "cd -- '$root' && claude --fixture-flag --resume s-array" "$(session claude "$DOWN$DOWN${ENTER}array$ENTER")"
-check session-resume-move "cd -- '$root/delta' && claude --fixture-flag --resume s-multi" "$(session claude "$DOWN$DOWN$ENTER$DOWN$DOWN$DOWN$UP$DOWN$ENTER")"
-check session-resume-other-folder "cd -- '$root/gamma' && claude --fixture-flag --resume s-ai" "$(session claude "$DOWN$DOWN$ENTER${TAB}gam$ENTER")"
+check session-resume-filter "cd -- '$root/gamma' && claude --fixture-flag --resume s-noai" "$(session claude "$DOWN${ENTER}last$ENTER")"
+check session-resume-root "cd -- '$root' && claude --fixture-flag --resume s-array" "$(session claude "$DOWN${ENTER}array$ENTER")"
+check session-resume-move "cd -- '$root/delta' && claude --fixture-flag --resume s-multi" "$(session claude "$DOWN$ENTER$DOWN$DOWN$DOWN$UP$DOWN$ENTER")"
+check session-resume-other-folder "cd -- '$root/gamma' && claude --fixture-flag --resume s-ai" "$(session claude "$DOWN$ENTER${TAB}gam$ENTER")"
 check session-resume-other-screen "yes" "$(grep -q 'REOPEN in a folder' "$work/screen" && echo yes || echo no)"
-check session-resume-escape "" "$(session claude "$DOWN$DOWN$ENTER$TAB")"
+check session-resume-escape "" "$(session claude "$DOWN$ENTER$TAB")"
 recent_before="$(cat "$(recent_file)")"
-session claude "$DOWN$DOWN$ENTER${TAB}gam$ENTER" > /dev/null
+session claude "$DOWN$ENTER${TAB}gam$ENTER" > /dev/null
 check session-resume-not-recorded "$recent_before" "$(cat "$(recent_file)")"
 # Opting in another block, opting out the claude block, and an empty store.
 awk '{ print } $0 == "codex:" { print "  session_list: claude" } $0 == "claude:" { print "  session_list: off" }' "$work/agents.base" > "$AGENT_MENU_DIR/agents.yaml"
-check session-list-opt-in "cd -- '$root/alpha' && codex resume $quoted s-ai" "$(session codex "$DOWN$DOWN$ENTER$ENTER")"
-check session-list-opt-out "cd -- '$HOME' && claude --fixture-flag --resume" "$(session claude "$DOWN$DOWN$ENTER")"
+check session-list-opt-in "cd -- '$root/alpha' && codex resume $quoted s-ai" "$(session codex "$DOWN$ENTER$ENTER")"
+check session-list-opt-out "cd -- '$HOME' && claude --fixture-flag --resume" "$(session claude "$DOWN$ENTER")"
 cp "$work/agents.base" "$AGENT_MENU_DIR/agents.yaml"
 mkdir -p "$work/claude-empty/projects"
-check session-list-empty-falls-back "cd -- '$HOME' && claude --fixture-flag --resume" "$(CLAUDE_CONFIG_DIR="$work/claude-empty" session claude "$DOWN$DOWN$ENTER")"
-check session-list-missing-store-falls-back "cd -- '$HOME' && claude --fixture-flag --resume" "$(CLAUDE_CONFIG_DIR="$work/no-claude" session claude "$DOWN$DOWN$ENTER")"
+check session-list-empty-falls-back "cd -- '$HOME' && claude --fixture-flag --resume" "$(CLAUDE_CONFIG_DIR="$work/claude-empty" session claude "$DOWN$ENTER")"
+check session-list-missing-store-falls-back "cd -- '$HOME' && claude --fixture-flag --resume" "$(CLAUDE_CONFIG_DIR="$work/no-claude" session claude "$DOWN$ENTER")"
 
 # --- 4c. Modes. No mode lines: no modes, --modes prints nothing, lines unchanged, no mode row.
 check modes-none "||" "$(agent_modes claude)|$(selected_mode claude)|$(bash "$scripts/agent-menu.sh" --modes claude)"
@@ -269,11 +270,11 @@ check modes-session-marker-mode "cd -- '$HOME' && export AGENT_MENU_ENTRY='mc' A
 check modes-session-row-drawn "yes" "$(grep -qF "[$alt]" "$work/screen" && grep -qF 'M mode' "$work/screen" && echo yes || echo no)"
 check modes-session-m-cycles "cd -- '$HOME' && mc --fixture-flag" "$(session mc "m$ENTER")"
 check modes-session-m-saved "First" "$(selected_mode mc)"
-check modes-session-resume-default-store "cd -- '$root/alpha' && mc --fixture-flag --resume s-ai" "$(session mc "$DOWN$DOWN$ENTER$ENTER")"
-check modes-session-shift-m-switches-store "cd -- '$root/gamma' && alt-launch --resume s-alt" "$(session mc "$DOWN$DOWN${ENTER}M$ENTER")"
+check modes-session-resume-default-store "cd -- '$root/alpha' && mc --fixture-flag --resume s-ai" "$(session mc "$DOWN$ENTER$ENTER")"
+check modes-session-shift-m-switches-store "cd -- '$root/gamma' && alt-launch --resume s-alt" "$(session mc "$DOWN${ENTER}M$ENTER")"
 check modes-session-shift-m-saved "$alt" "$(selected_mode mc)"
-check modes-session-project-shift-m "cd -- '$(list_projects "$root" | head -1 | cut -f2)' && mc --fixture-flag --resume" "$(session mc "$DOWN${ENTER}M$TAB$ENTER")"
-check modes-session-lower-m-filters "cd -- '$root/gamma' && mc --fixture-flag" "$(session mc "$DOWN${ENTER}gamm$ENTER")"
+check modes-session-project-shift-m "cd -- '$(list_projects "$root" | head -1 | cut -f2)' && mc --fixture-flag --resume" "$(session mc "$DOWN$DOWN${ENTER}M$TAB$ENTER")"
+check modes-session-lower-m-filters "cd -- '$root/gamma' && mc --fixture-flag" "$(session mc "$DOWN$DOWN${ENTER}gamm$ENTER")"
 cp "$work/agents.base" "$AGENT_MENU_DIR/agents.yaml"; rm -f "$(mode_file)"
 unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR
 
@@ -293,7 +294,7 @@ check setup-check-changes-nothing "no|no|same" "$([ -f "$AGENT_MENU_DIR/agents.y
 check setup-check-reports-flags "yes" "$(printf '%s' "$msg" | grep -qF "launches 'codex' with flags: $quoted" && printf '%s' "$msg" | grep -q 'claude-resume.toml is redundant' && echo yes || echo no)"
 msg="$(bash "$scripts/setup.sh" --carry-args --projects-root "$work/fixture root")"
 check setup-created-config "$work/fixture root" "$(projects_root)"
-check setup-template-starts-home "home|home,project,resume" "$(cfg_get "" start_in)|$(home_entries | cut -f1 | paste -sd,)"
+check setup-template-starts-home "home|home,resume,project" "$(cfg_get "" start_in)|$(home_entries | cut -f1 | paste -sd,)"
 check setup-carried-args "codex resume $quoted" "$(agent_command codex resume)"
 check setup-installed-script "yes" "$([ -f "$AGENT_MENU_DIR/agent-menu.sh" ] && echo yes || echo no)"
 check setup-installed-record-script "yes" "$([ -f "$AGENT_MENU_DIR/restore-record.sh" ] && echo yes || echo no)"
@@ -331,12 +332,12 @@ bash "$cache/1.4.0/skills/agent-menu/scripts/setup.sh" --projects-root "$root" >
 rec="$AGENT_MENU_DIR/plugin-source.txt"
 check refresh-record-written "$cache/1.4.0|terminal|1.4.0" "$(record_get "$rec" plugin)|$(record_get "$rec" name)|$(record_get "$rec" version)"
 installed="$AGENT_MENU_DIR/agent-menu.sh"
-check refresh-same-version-untouched "home,project,resume|no" "$(bash "$installed" --entries | cut -f1 | paste -sd,)|$(grep -q 'marker-1.5.0' "$installed" && echo yes || echo no)"
+check refresh-same-version-untouched "home,resume,project|no" "$(bash "$installed" --entries | cut -f1 | paste -sd,)|$(grep -q 'marker-1.5.0' "$installed" && echo yes || echo no)"
 cfg_before="$(cat "$AGENT_MENU_DIR/agents.yaml")"
 fake_plugin "$cache/1.5.0" 1.5.0 marker-1.5.0
 fake_plugin "$cache/1.3.1" 1.3.1 marker-1.3.1
 out="$(bash "$installed" --entries 2>"$work/refresh-err")"
-check refresh-newer-sibling "home,project,resume|yes|$cache/1.5.0|1.5.0" "$(printf '%s\n' "$out" | cut -f1 | paste -sd,)|$(grep -q 'marker-1.5.0' "$installed" && echo yes || echo no)|$(record_get "$rec" plugin)|$(record_get "$rec" version)"
+check refresh-newer-sibling "home,resume,project|yes|$cache/1.5.0|1.5.0" "$(printf '%s\n' "$out" | cut -f1 | paste -sd,)|$(grep -q 'marker-1.5.0' "$installed" && echo yes || echo no)|$(record_get "$rec" plugin)|$(record_get "$rec" version)"
 check refresh-record-script "yes" "$(grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/restore-record.sh" && echo yes || echo no)"
 check refresh-keeps-config "$cfg_before" "$(cat "$AGENT_MENU_DIR/agents.yaml")"
 check refresh-quiet "" "$(cat "$work/refresh-err")"
@@ -347,7 +348,7 @@ fake_plugin "$cache/1.6.0" 1.6.0 marker-1.6.0
 check refresh-garbage-version "no" "$(bash "$installed" --entries > /dev/null; grep -q 'marker-1.6.0' "$installed" && echo yes || echo no)"
 rm -rf "$work/cache"
 write_source_record "$AGENT_MENU_DIR" "$cache/1.5.0" terminal 1.5.0
-check refresh-source-gone "home,project,resume|" "$(bash "$installed" --entries 2>"$work/refresh-err" | cut -f1 | paste -sd,)|$(cat "$work/refresh-err")"
+check refresh-source-gone "home,resume,project|" "$(bash "$installed" --entries 2>"$work/refresh-err" | cut -f1 | paste -sd,)|$(cat "$work/refresh-err")"
 # A plugin folder updated in place (not named after its version): the manifest is compared.
 fake_plugin "$work/checkout" 1.5.0
 write_source_record "$AGENT_MENU_DIR" "$work/checkout" terminal 1.5.0

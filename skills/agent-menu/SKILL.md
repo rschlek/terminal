@@ -2,9 +2,9 @@
 name: agent-menu
 description: >-
   Set up the agent menu: one standing Warp tab per agent CLI (claude, codex)
-  that opens a small menu - a fresh session in the home folder, a fresh or
-  resumed session in a project, or a resume list of past chats from every
-  folder - with each agent's
+  that opens a small menu - a fresh session in the home folder, a resume list
+  of past chats from every folder, or a fresh or resumed session in a
+  project - with each agent's
   launch flags kept in one per-user config file that new-warp-chat also reads.
   Use when the user wants the agent menu, wants fewer standing Warp tab configs
   (no separate -resume tabs), or wants to change an agent's flags or model in
@@ -30,12 +30,11 @@ plus `scripts/...`; Windows: `scripts/setup.ps1`; macOS and Linux:
 To change flags, a model, or the projects root later, edit the config file;
 nothing else needs to change. An optional `new_project` line in an agent's block
 adds a `+ new project` row to the project view (the template has it commented
-out), and a top-level `start_in: projects_root` makes a fresh session in the
-projects root the menu's first, preselected entry, followed by Project... and
-Resume with Home moved to the end, and opens Resume there too, since an agent's resume list shows only the
-sessions of the folder it opens in; the list can be widened to all folders
-from inside it. Setup never rewrites an existing config, so add either by
-hand.
+out), and a top-level `start_in: projects_root` adds a last entry, a fresh
+session in the projects root, after Home, Resume and Project..., and opens
+Resume there too, since an agent's resume list shows only the sessions of the
+folder it opens in; the list can be widened to all folders from inside it.
+Setup never rewrites an existing config, so add either by hand.
 
 An agent block may also list modes (`mode: <name>` lines, with
 `<name>.new`, `<name>.resume`, `<name>.sessions` and so on overriding the

@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
   agent-menu - the menu a standing Warp tab runs for one agent CLI: a fresh
-  session in the home folder, a fresh or resumed session in a project, or the
-  agent's own resume list. Windows PowerShell 5.1.
+  session in the home folder, the agent's own resume list, or a fresh or
+  resumed session in a project. Windows PowerShell 5.1.
 
 .DESCRIPTION
   A Warp tab config runs it with one argument, the agent name:
@@ -12,16 +12,16 @@
   Esc on the home screen returns to a plain prompt without launching anything.
 
   Home screen (Up/Down, Enter, Esc):
-    Home        the agent's `new` line, in the home folder
-    Project...  the project view below
+    Home        the agent's `new` line, in the home folder; selected when the
+                menu opens
     Resume      the agent's `resume_all` line (else `resume`), in the home folder
                 (in projects_root with `start_in: projects_root`, below); for an
                 agent with a session list (below), the list of past chats instead
+    Project...  the project view below
   With `start_in: projects_root` in the config and an existing projects root, a
-  first entry `Projects root` (the agent's `new` line, in projects_root) is added
-  and selected when the menu opens, and the order becomes Projects root,
-  Project..., Resume, Home: everything in projects_root together, Home last.
-  Resume then opens in projects_root instead of the home folder.
+  last entry `Projects root` (the agent's `new` line, in projects_root) is added,
+  so the order is Home, Resume, Project..., Projects root. Resume then opens in
+  projects_root instead of the home folder.
   Project view: the directories directly under projects_root, recently opened
   first. Type to filter, Up/Down, Enter launches `new` there, Tab toggles to
   `resume` there, Esc goes back. When the agent's block has a `new_project`

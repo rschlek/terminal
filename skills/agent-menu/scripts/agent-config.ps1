@@ -19,8 +19,8 @@
   end of the line (trailing whitespace dropped). Quotes are kept and a # is part
   of the value - there are no inline comments. The one exception is
   projects_root, a path: surrounding quotes are removed and a leading ~ expands.
-  The optional top-level start_in (home | projects_root, default home) picks the
-  menu's first entry and the folder Resume opens in; see Get-HomeEntries.
+  The optional top-level start_in (home | projects_root, default home) adds a
+  Projects root entry and picks the folder Resume opens in; see Get-HomeEntries.
 
   `{args}` in a block's command lines is replaced by the block's `args` value;
   when args is empty the placeholder and the spaces before it are removed, so
@@ -176,27 +176,27 @@ function Resolve-AgentMode($Config, [string]$Agent, [string]$Name) {
 }
 
 # --- The home screen's entries, in order, as @{ Key; Dir }. Without `start_in:
-# projects_root` the menu is home, project, resume, with resume in the home folder.
-# With the key set and an existing projects root it is root (a fresh session in the
-# projects root), project, resume, home: everything in the projects root together and
-# home last. Root comes first, so it is the one selected when the menu opens, and resume
-# opens in the projects root too, where those sessions were started.
+# projects_root` the menu is home, resume, project, with resume in the home folder.
+# With the key set and an existing projects root it is home, resume, project, root (a
+# fresh session in the projects root), and resume opens in the projects root too, where
+# those sessions were started. Home comes first either way, so it is the one selected
+# when the menu opens.
 function Get-HomeEntries($Config) {
     $root = Get-ProjectsRoot $Config
     $startIn = ''
     if ($null -ne $Config -and $Config.Top.ContainsKey('start_in')) { $startIn = $Config.Top['start_in'].Trim() }
     if ($startIn -eq 'projects_root' -and $root -and (Test-Path -LiteralPath $root -PathType Container)) {
         $entries = @(
-            @{ Key = 'root'; Dir = $root },
-            @{ Key = 'project'; Dir = $root },
+            @{ Key = 'home'; Dir = $HOME },
             @{ Key = 'resume'; Dir = $root },
-            @{ Key = 'home'; Dir = $HOME }
+            @{ Key = 'project'; Dir = $root },
+            @{ Key = 'root'; Dir = $root }
         )
     } else {
         $entries = @(
             @{ Key = 'home'; Dir = $HOME },
-            @{ Key = 'project'; Dir = $root },
-            @{ Key = 'resume'; Dir = $HOME }
+            @{ Key = 'resume'; Dir = $HOME },
+            @{ Key = 'project'; Dir = $root }
         )
     }
     return , $entries
