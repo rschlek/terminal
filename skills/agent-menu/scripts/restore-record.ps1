@@ -17,7 +17,7 @@
   a Warp process above it and no other claude or codex process in between (a chat
   started from inside another chat's tool is skipped), and for Claude Code it is not
   a print session (CLAUDE_CODE_ENTRYPOINT sdk-*, or CLAUDE_CODE_SESSION_ATTENDED=0).
-  The ancestry comes from one native process snapshot walked in memory.
+  The ancestry comes from one process snapshot (CIM Win32_Process) walked in memory.
   The record keeps the folder, the agent-menu entry (AGENT_MENU_ENTRY, set by the
   agent menu and the new-warp-chat launcher; the harness name when unset) and mode
   (AGENT_MENU_MODE), the first and last start, the chat and Warp process ids with
@@ -111,48 +111,6 @@ function Read-ChatRecord([string]$File) {
 
 # --- The ancestry: one entry per process from this script's parent upward, each
 # @{ Pid; Name; Start (UTC DateTime or $null); Args }.
-function Get-NativeSnapshot {
-    # NtQuerySystemInformation(SystemProcessInformation) through a P/Invoke stub built with
-    # reflection emit: one snapshot, no compiler, no WMI.
-    $asm = [AppDomain]::CurrentDomain.DefineDynamicAssembly([Reflection.AssemblyName]::new('RestoreRecordNative'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
-    $tb = $asm.DefineDynamicModule('RestoreRecordNative').DefineType('RestoreRecordNative.Nt', 'Public, Class')
-    [void]$tb.DefinePInvokeMethod('NtQuerySystemInformation', 'ntdll.dll', 'Public, Static, PinvokeImpl', 'Standard', [int],
-        [Type[]]@([int], [IntPtr], [int], [int].MakeByRefType()), 'Winapi', 'Unicode')
-    $nt = $tb.CreateType()
-    $marshal = [Runtime.InteropServices.Marshal]
-    $size = 1MB
-    $buf = [IntPtr]::Zero
-    try {
-        while ($true) {
-            $buf = $marshal::AllocHGlobal($size)
-            $needed = 0
-            $status = $nt::NtQuerySystemInformation(5, $buf, $size, [ref]$needed)
-            if ($status -eq 0) { break }
-            $marshal::FreeHGlobal($buf); $buf = [IntPtr]::Zero
-            if ($status -ne -1073741820 -or $size -ge 256MB) { throw "NtQuerySystemInformation status $status" }   # STATUS_INFO_LENGTH_MISMATCH
-            $size = [Math]::Max($size * 2, $needed + 64KB)
-        }
-        # SYSTEM_PROCESS_INFORMATION offsets: CreateTime 0x20, ImageName 0x38 (Length, then
-        # Buffer at 0x40 / 0x3C), UniqueProcessId 0x50 / 0x44, InheritedFromUniqueProcessId 0x58 / 0x48.
-        if ([IntPtr]::Size -eq 8) { $oName = 0x40; $oPid = 0x50; $oParent = 0x58 } else { $oName = 0x3C; $oPid = 0x44; $oParent = 0x48 }
-        $procs = @{}
-        $offset = 0
-        while ($true) {
-            $p = [IntPtr]::Add($buf, $offset)
-            $next = $marshal::ReadInt32($p, 0)
-            $id = $marshal::ReadIntPtr($p, $oPid).ToInt64()
-            $nameLen = $marshal::ReadInt16($p, 0x38)
-            $name = ''
-            if ($nameLen -gt 0) { $name = $marshal::PtrToStringUni($marshal::ReadIntPtr($p, $oName), [int]($nameLen / 2)) }
-            $procs[$id] = @{ Name = $name; Parent = $marshal::ReadIntPtr($p, $oParent).ToInt64(); Created = $marshal::ReadInt64($p, 0x20) }
-            if ($next -eq 0) { break }
-            $offset += $next
-        }
-        return $procs
-    } finally {
-        if ($buf -ne [IntPtr]::Zero) { $marshal::FreeHGlobal($buf) }
-    }
-}
 function Get-CimSnapshot {
     $procs = @{}
     foreach ($p in Get-CimInstance Win32_Process -Property Name, ProcessId, ParentProcessId, CreationDate) {
@@ -172,7 +130,7 @@ function Get-Ancestry {
         }
         return , $chain
     }
-    try { $procs = Get-NativeSnapshot } catch { $script:runLog += ' (native snapshot failed, used CIM)'; $procs = Get-CimSnapshot }
+    $procs = Get-CimSnapshot
     $cur = [int64]$PID
     for ($n = 0; $n -lt 64; $n++) {
         if (-not $procs.ContainsKey($cur)) { break }
