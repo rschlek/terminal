@@ -618,7 +618,7 @@ write_source_record() { # write_source_record <menu-dir> <plugin-root> <name> <v
 # (the caller then runs the new copy); exit 1 when there is no record, nothing newer, or
 # any step fails - the menu then runs as it is, without a message.
 refresh_menu() {
-  local d="$1" rec root name version newer
+  local d="$1" rec root name version newer f
   rec="$d/plugin-source.txt"
   [ -f "$rec" ] || return 1
   root="$(record_get "$rec" plugin)" && version="$(record_get "$rec" version)" || return 1
@@ -627,10 +627,11 @@ refresh_menu() {
   newer="$(newer_plugin "$root" "$name" "$version")" || return 1
   cp -f "$newer/skills/agent-menu/scripts/agent-menu.sh" "$d/agent-menu.sh.tmp.$$" 2>/dev/null &&
     mv -f "$d/agent-menu.sh.tmp.$$" "$d/agent-menu.sh" || { rm -f "$d/agent-menu.sh.tmp.$$"; return 1; }
-  if [ -f "$newer/skills/agent-menu/scripts/restore-record.sh" ]; then
-    cp -f "$newer/skills/agent-menu/scripts/restore-record.sh" "$d/restore-record.sh.tmp.$$" 2>/dev/null &&
-      mv -f "$d/restore-record.sh.tmp.$$" "$d/restore-record.sh" || rm -f "$d/restore-record.sh.tmp.$$"
-  fi
+  for f in restore-record.sh restore-due.sh; do
+    [ -f "$newer/skills/agent-menu/scripts/$f" ] || continue
+    cp -f "$newer/skills/agent-menu/scripts/$f" "$d/$f.tmp.$$" 2>/dev/null &&
+      mv -f "$d/$f.tmp.$$" "$d/$f" || rm -f "$d/$f.tmp.$$"
+  done
   write_source_record "$d" "$newer" "$(manifest_field "$newer" name || true)" "$(manifest_field "$newer" version)" 2>/dev/null || true
   return 0
 }

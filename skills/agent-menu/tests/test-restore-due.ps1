@@ -1,0 +1,326 @@
+<#
+.SYNOPSIS
+  Tests for restore-due.ps1, the selector that picks which recorded chats are due back when
+  Warp starts fresh: each kind of close (a single X, a quit, a window close, one of two
+  windows, the only tab, a force-kill, a Windows restart), an X close before a quit or a
+  force-kill, a failed end hook, a /clear in a tab, a chat already resumed into the current
+  Warp, carry-over across starts, first-start order, the burst window's edge, files that are
+  not records, pruning, the output format, and the functions the menu can reuse.
+
+.DESCRIPTION
+  Each case writes fixture records into its own temp folder (AGENT_MENU_DIR points at it)
+  and runs the script the way the restore does, in a new powershell.exe; no real record is
+  read or touched.
+  Run under Windows PowerShell 5.1: powershell -NoProfile -File test-restore-due.ps1
+#>
+[CmdletBinding()]
+param(
+    [string]$WorkDir = (Join-Path $env:TEMP ("restore-due-tests-" + [guid]::NewGuid().ToString("N").Substring(0, 8)))
+)
+$ErrorActionPreference = "Stop"
+$due = (Resolve-Path (Join-Path $PSScriptRoot "..\scripts\restore-due.ps1")).ProviderPath
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+
+$failures = 0
+$total = 0
+function Report([string]$name, [bool]$ok, [string]$detail) {
+    $script:total++
+    if ($ok) { Write-Output ("PASS  {0}" -f $name) }
+    else { $script:failures++; Write-Output ("FAIL  {0}" -f $name); if ($detail) { Write-Output ("      {0}" -f $detail) } }
+}
+function Check([string]$name, [string]$expected, [string]$actual) {
+    Report $name ($expected -ceq $actual) ("expected: <$expected>`n      got:      <$actual>")
+}
+
+# --- Fixtures. Three Warp instances, an hour or two apart; t <HH:mm:ss.fff> is a time on
+# the fixture day.
+function t([string]$Clock) { return "2026-11-20T$($Clock)Z" }
+$W1 = @{ Pid = 1000; Start = (t '08:00:00.250') }
+$W2 = @{ Pid = 2000; Start = (t '10:00:00.500') }
+$W3 = @{ Pid = 3000; Start = (t '12:00:00.750') }
+$keys = 'version', 'session_id', 'harness', 'folder', 'entry', 'mode', 'first_start', 'last_start', 'last_start_source',
+    'chat_pid', 'chat_start', 'warp_pid', 'warp_start', 'end', 'end_reason'
+function ConvertTo-JsonValue($v) {
+    if ($null -eq $v) { return 'null' }
+    if ($v -is [int] -or $v -is [long]) { return [string]$v }
+    return '"' + (([string]$v).Replace('\', '\\').Replace('"', '\"')) + '"'
+}
+$script:chatPid = 5000
+# A record in the format restore-record writes. Every chat gets its own chat process unless
+# ChatPid and ChatStart are given.
+function Write-Rec([string]$Case, [string]$Id, [string]$First, $Warp, [hashtable]$Set = @{}) {
+    $script:chatPid++
+    $r = [ordered]@{
+        version = 1; session_id = $Id; harness = 'claude'; folder = "C:\work\$Id"; entry = 'claude'; mode = $null
+        first_start = $First; last_start = $First; last_start_source = 'startup'
+        chat_pid = $script:chatPid; chat_start = $First; warp_pid = $Warp.Pid; warp_start = $Warp.Start
+        end = $null; end_reason = $null
+    }
+    foreach ($k in $Set.Keys) { $r[$k] = $Set[$k] }
+    if ($null -ne $r['end'] -and -not $Set.ContainsKey('end_reason')) { $r['end_reason'] = 'other' }
+    $lines = for ($i = 0; $i -lt $keys.Count; $i++) {
+        '  "{0}": {1}{2}' -f $keys[$i], (ConvertTo-JsonValue $r[$keys[$i]]), $(if ($i -lt $keys.Count - 1) { ',' } else { '' })
+    }
+    Write-Raw $Case "$Id.json" ("{`n" + ($lines -join "`n") + "`n}`n")
+}
+function Write-Raw([string]$Case, [string]$Name, [string]$Text) {
+    $dir = Join-Path $WorkDir "$Case\open-chats"
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    [System.IO.File]::WriteAllText((Join-Path $dir $Name), $Text, $utf8)
+}
+function Get-RecText([string]$Case, [string]$Id) {
+    $p = Join-Path $WorkDir "$Case\open-chats\$Id.json"
+    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    return [System.IO.File]::ReadAllText($p, $utf8)
+}
+function Get-Folder([string]$Case) {
+    $dir = Join-Path $WorkDir "$Case\open-chats"
+    return ((Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Name } | Sort-Object) -join ',')
+}
+
+# Run the script like the restore: a new powershell.exe, AGENT_MENU_DIR at the case folder.
+function Invoke-Due([string]$Case, $Warp, [string[]]$Extra = @(), $PidText = $null, $StartText = $null) {
+    if ($null -eq $PidText) { $PidText = [string]$Warp.Pid }
+    if ($null -eq $StartText) { $StartText = $Warp.Start }
+    $argList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$due`""
+    if ($PidText -ne '') { $argList += " -WarpPid $PidText" }
+    if ($StartText -ne '') { $argList += " -WarpStart $StartText" }
+    foreach ($e in $Extra) { $argList += " $e" }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe', $argList
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $utf8
+    $psi.EnvironmentVariables['AGENT_MENU_DIR'] = (Join-Path $WorkDir $Case)
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    return @{ Exit = $p.ExitCode; Out = $out; Err = $err }
+}
+# The due session ids, in output order, comma-joined.
+function Get-DueIds([string]$Case, $Warp) {
+    $r = Invoke-Due $Case $Warp
+    if ($r.Exit -ne 0 -or $r.Err) { return "exit $($r.Exit) err [$($r.Err)]" }
+    return ((@($r.Out -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split "`t")[0] }) -join ',')
+}
+# Each record's verdict, comma-joined as id=verdict in output order.
+function Get-Verdicts([string]$Case, $Warp, [string[]]$Extra = @()) {
+    $r = Invoke-Due $Case $Warp (@('-Explain') + $Extra)
+    if ($r.Exit -ne 0 -or $r.Err) { return "exit $($r.Exit) err [$($r.Err)]" }
+    return ((@($r.Out -split "`n") | Where-Object { $_ } | ForEach-Object { $f = $_ -split "`t"; "$($f[1])=$($f[0])" }) -join ',')
+}
+function Get-Reason([string]$Case, $Warp, [string]$Id) {
+    $r = Invoke-Due $Case $Warp @('-Explain')
+    foreach ($l in @($r.Out -split "`n")) { $f = $l -split "`t"; if ($f.Count -ge 3 -and $f[1] -ceq $Id) { return $f[2] } }
+    return ''
+}
+
+# --- 1. Each kind of close.
+# A single X while Warp runs on: the chats are under the current Warp, so nothing is due.
+Write-Rec 'single-x' 'a' (t '08:10:00.000') $W1
+Write-Rec 'single-x' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'single-x' 'c' (t '08:12:00.000') $W1
+Check "single-x-nothing-due" 'a=current,b=current,c=current' (Get-Verdicts 'single-x' $W1)
+# A quit: every chat ends within 0.3 s.
+Write-Rec 'quit' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'quit' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.150') }
+Write-Rec 'quit' 'c' (t '08:12:00.000') $W1 @{ end = (t '09:00:00.300') }
+Check "quit-all-due" 'a,b,c' (Get-DueIds 'quit' $W2)
+# Closing the only window: every chat ends within 25 ms.
+Write-Rec 'window-close' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.010') }
+Write-Rec 'window-close' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'window-close' 'c' (t '08:12:00.000') $W1 @{ end = (t '09:00:00.025') }
+Check "window-close-all-due" 'a,b,c' (Get-DueIds 'window-close' $W2)
+# One of two windows closed, then a quit: the closed window's chats stay closed.
+Write-Rec 'two-windows' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'two-windows' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.020') }
+Write-Rec 'two-windows' 'c' (t '08:12:00.000') $W1 @{ end = (t '09:01:00.000') }
+Write-Rec 'two-windows' 'd' (t '08:13:00.000') $W1 @{ end = (t '09:01:00.200') }
+Check "one-of-two-windows" 'a=closed,b=closed,c=due,d=due' (Get-Verdicts 'two-windows' $W2)
+# The only tab closed: Warp quits with it, so the chat comes back.
+Write-Rec 'only-tab' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Check "only-tab-due" 'a' (Get-DueIds 'only-tab' $W2)
+# Two tabs closed one by one: the first was an X, the last one quit Warp.
+Write-Rec 'last-tab' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'last-tab' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:30.000') }
+Check "last-tab-due-first-closed" 'a=closed,b=due' (Get-Verdicts 'last-tab' $W2)
+# A force-kill: no chat has an end.
+Write-Rec 'force-kill' 'a' (t '08:10:00.000') $W1
+Write-Rec 'force-kill' 'b' (t '08:11:00.000') $W1
+Write-Rec 'force-kill' 'c' (t '08:12:00.000') $W1
+Check "force-kill-all-due" 'a,b,c' (Get-DueIds 'force-kill' $W2)
+# A Windows restart: no ends, and the new Warp may get the old one's process id back.
+Write-Rec 'restart' 'a' (t '08:10:00.000') $W1
+Write-Rec 'restart' 'b' (t '08:11:00.000') $W1
+Check "restart-all-due-same-pid" 'a,b' (Get-DueIds 'restart' @{ Pid = 1000; Start = (t '09:30:00.000') })
+
+# --- 2. Mixed closes.
+# An X close, then a quit 22 s later (as measured live).
+Write-Rec 'x-then-quit' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'x-then-quit' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:22.000') }
+Write-Rec 'x-then-quit' 'c' (t '08:12:00.000') $W1 @{ end = (t '09:00:22.300') }
+Check "x-then-quit" 'a=closed,b=due,c=due' (Get-Verdicts 'x-then-quit' $W2)
+Check "x-then-quit-reason" "ended 22.0 s before the last burst: closed with its tab's X or its window" (Get-Reason 'x-then-quit' $W2 'a')
+# An X close, then a force-kill: the X-closed chat has the only end, and stays closed.
+Write-Rec 'x-then-kill' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'x-then-kill' 'b' (t '08:11:00.000') $W1
+Write-Rec 'x-then-kill' 'c' (t '08:12:00.000') $W1
+Check "x-during-force-kill" 'a=closed,b=due,c=due' (Get-Verdicts 'x-then-kill' $W2)
+# A quit where one chat's end hook failed: the burst and the chat with no end all come back.
+Write-Rec 'failed-hook' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'failed-hook' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.200') }
+Write-Rec 'failed-hook' 'c' (t '08:12:00.000') $W1
+Check "quit-with-failed-hook" 'a=due,b=due,c=due' (Get-Verdicts 'failed-hook' $W2)
+# A window closed, a new chat started afterwards, then a force-kill: the window stays closed.
+Write-Rec 'window-then-kill' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'window-then-kill' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.020') }
+Write-Rec 'window-then-kill' 'c' (t '08:12:00.000') $W1
+Write-Rec 'window-then-kill' 'd' (t '09:05:00.000') $W1
+Check "window-then-new-chat-then-kill" 'a=closed,b=closed,c=due,d=due' (Get-Verdicts 'window-then-kill' $W2)
+
+# --- 3. A /clear in one tab: two records, one chat process. The old id (no end, as an
+# in-chat /resume leaves it) is superseded and does not make the quit look like a cut-off.
+$tab = @{ chat_pid = 4242; chat_start = (t '08:09:58.000') }
+Write-Rec 'clear' 's1' (t '08:10:00.000') $W1 $tab
+Write-Rec 'clear' 's2' (t '08:10:00.000') $W1 ($tab + @{ last_start = (t '08:40:00.000'); last_start_source = 'clear'; end = (t '09:00:00.100') })
+Write-Rec 'clear' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'clear' 'x' (t '08:12:00.000') $W1 @{ end = (t '08:30:00.000') }
+Check "clear-one-tab" 's1=superseded,s2=due,b=due,x=closed' (Get-Verdicts 'clear' $W2)
+# The old id ended at the /clear: still superseded, not a closed chat of its own.
+$tab = @{ chat_pid = 4343; chat_start = (t '08:09:58.000') }
+Write-Rec 'clear-ended' 's1' (t '08:10:00.000') $W1 ($tab + @{ end = (t '08:40:00.000'); end_reason = 'clear' })
+Write-Rec 'clear-ended' 's2' (t '08:10:00.000') $W1 ($tab + @{ last_start = (t '08:40:00.500'); last_start_source = 'clear'; end = (t '09:00:00.000') })
+Check "clear-old-id-ended" 's1=superseded,s2=due' (Get-Verdicts 'clear-ended' $W2)
+# Two chat processes that share a pid but started apart are two tabs.
+Write-Rec 'pid-reuse' 'a' (t '08:10:00.000') $W1 @{ chat_pid = 4444; chat_start = (t '08:10:00.000'); end = (t '09:00:00.000') }
+Write-Rec 'pid-reuse' 'b' (t '08:20:00.000') $W1 @{ chat_pid = 4444; chat_start = (t '08:20:00.000'); last_start = (t '08:30:00.000'); end = (t '09:00:00.100') }
+Check "chat-pid-reuse-two-tabs" 'a=due,b=due' (Get-Verdicts 'pid-reuse' $W2)
+
+# --- 4. A chat resumed into the current Warp already (by hand, or by an earlier restore).
+Write-Rec 'resumed' 'a' (t '08:10:00.000') $W2 @{ last_start = (t '10:00:40.000'); last_start_source = 'resume' }
+Write-Rec 'resumed' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'resumed' 'c' (t '10:05:00.000') $W2 @{ end = (t '10:30:00.000') }
+Check "resumed-into-current-excluded" 'a=current,b=due,c=current' (Get-Verdicts 'resumed' $W2)
+# Start times recorded in whole seconds (restore-record.sh) still match the current Warp.
+Write-Rec 'whole-seconds' 'a' (t '08:10:00.000') @{ Pid = 1000; Start = (t '08:00:00.000') }
+Write-Rec 'whole-seconds' 'b' (t '08:11:00.000') @{ Pid = 1000; Start = (t '08:00:03.000') }
+Check "start-time-tolerance" 'a=current,b=due' (Get-Verdicts 'whole-seconds' $W1)
+
+# --- 5. Carry-over. The first fresh start (W2) prunes W1: the X-closed chat goes, the due
+# ones lose their end. One comes back into W2; the other two do not. At the next fresh
+# start (W3) those two are still due, beside W2's own quit, all in first-start order.
+Write-Rec 'carry' 'x' (t '08:05:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'carry' 'p' (t '08:10:00.000') $W1 @{ end = (t '09:00:30.000') }
+Write-Rec 'carry' 'q' (t '08:20:00.000') $W1 @{ end = (t '09:00:30.200') }
+Write-Rec 'carry' 'r' (t '08:30:00.000') $W1
+$r = Invoke-Due 'carry' $W2 @('-Prune')
+$qText = Get-RecText 'carry' 'q'
+Check "carry-first-start-due" 'p,q,r' ((@($r.Out -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split "`t")[0] }) -join ',')
+Check "carry-first-start-pruned" 'p.json,q.json,r.json' (Get-Folder 'carry')
+Report "carry-end-cleared-reason-kept" ($qText -match '"end": null,' -and $qText -match '"end_reason": "other"' -and $qText -match '"first_start": "2026-11-20T08:20:00.000Z"') $qText
+Write-Rec 'carry' 'p' (t '08:10:00.000') $W2 @{ last_start = (t '10:01:00.000'); last_start_source = 'resume'; end = (t '11:00:00.000') }
+Write-Rec 'carry' 's' (t '10:30:00.000') $W2 @{ end = (t '11:00:00.300') }
+Check "carry-over-next-start" 'p,q,r,s' (Get-DueIds 'carry' $W3)
+Check "carry-over-reason" 'carried over: due at an earlier Warp start and not reopened yet' (Get-Reason 'carry' $W3 'q')
+# Without the first prune, the same leftovers would read as a lone X close before a cut-off.
+Write-Rec 'no-prune' 'q' (t '08:20:00.000') $W1 @{ end = (t '09:00:30.200') }
+Write-Rec 'no-prune' 'r' (t '08:30:00.000') $W1
+Check "carry-needs-prune" 'q=closed,r=due' (Get-Verdicts 'no-prune' $W3)
+
+# --- 6. First-start order across instances, whatever the file names.
+Write-Rec 'order' 'zz-first' (t '07:00:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'order' 'aa-third' (t '09:30:00.000') $W2
+Write-Rec 'order' 'mm-second' (t '08:00:00.000') $W1 @{ end = (t '09:00:00.100') }
+Write-Rec 'order' 'bb-tie' (t '09:30:00.000') $W2
+Check "first-start-order" 'zz-first,mm-second,aa-third,bb-tie' (Get-DueIds 'order' $W3)
+
+# --- 7. The burst window's edge: 4.9 s apart is one burst, 5.1 s is two.
+Write-Rec 'edge-in' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'edge-in' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:04.900') }
+Check "burst-window-4.9s-one-burst" 'a=due,b=due' (Get-Verdicts 'edge-in' $W2)
+Write-Rec 'edge-out' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'edge-out' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:05.100') }
+Check "burst-window-5.1s-two-bursts" 'a=closed,b=due' (Get-Verdicts 'edge-out' $W2)
+
+# --- 8. Files that are not records are skipped, and the rest still works.
+Write-Rec 'garbage' 'good' (t '08:10:00.000') $W1
+Write-Raw 'garbage' 'empty.json' ''
+Write-Raw 'garbage' 'words.json' 'this is not json {{{'
+Write-Raw 'garbage' 'partial.json' "{`n  `"version`": 1,`n  `"session_id`": `"partial`",`n  `"harness`": `"claude`",`n  `"folder`": `"C:\\wo"
+Write-Raw 'garbage' 'array.json' '[1, 2, 3]'
+Write-Raw 'garbage' 'no-id.json' '{"harness": "claude", "folder": "C:\\x", "first_start": "2026-11-20T08:00:00.000Z", "last_start": "2026-11-20T08:00:00.000Z", "warp_pid": 1000}'
+Write-Raw 'garbage' 'bad-id.json' '{"session_id": "..\\evil", "harness": "claude", "folder": "C:\\x", "first_start": "2026-11-20T08:00:00.000Z", "last_start": "2026-11-20T08:00:00.000Z", "warp_pid": 1000}'
+Write-Raw 'garbage' 'no-warp.json' '{"session_id": "no-warp", "harness": "claude", "folder": "C:\\x", "first_start": "2026-11-20T08:00:00.000Z", "last_start": "2026-11-20T08:00:00.000Z"}'
+Write-Raw 'garbage' 'bad-time.json' '{"session_id": "bad-time", "harness": "claude", "folder": "C:\\x", "first_start": "yesterday", "last_start": "2026-11-20T08:00:00.000Z", "warp_pid": 1000}'
+Write-Raw 'garbage' 'tab.json' '{"session_id": "tab", "harness": "claude", "folder": "C:\\a\tb", "first_start": "2026-11-20T08:00:00.000Z", "last_start": "2026-11-20T08:00:00.000Z", "warp_pid": 1000}'
+Write-Raw 'garbage' '.good.123.tmp' '{"session_id": "tmp"'
+$before = Get-Folder 'garbage'
+$r = Invoke-Due 'garbage' $W2 @('-Explain', '-Prune')
+$expected = @('due', 'good', 'skipped`tarray.json`tnot a whole JSON object', 'skipped`tbad-id.json`tno usable session_id', 'skipped`tbad-time.json`tunreadable first_start or last_start',
+    'skipped`tempty.json`tnot a whole JSON object', 'skipped`tno-id.json`tno usable session_id', 'skipped`tno-warp.json`tno warp_pid',
+    'skipped`tpartial.json`tnot a whole JSON object', 'skipped`ttab.json`ta field holds a tab or line break', 'skipped`twords.json`tnot a whole JSON object')
+$got = @($r.Out -split "`n" | Where-Object { $_ })
+$gotShort = @($got | ForEach-Object { $f = $_ -split "`t"; if ($f[0] -eq 'skipped') { $_ } else { $f[0]; $f[1] } })
+Check "garbage-skipped" ((($expected -join '|') -replace '`t', "`t")) ($gotShort -join '|')
+Check "garbage-not-pruned" $before (Get-Folder 'garbage')
+Check "garbage-exit-quiet" '0|' ("$($r.Exit)|$($r.Err)")
+
+# --- 9. Pruning: only with -Prune, only earlier instances, only what cannot be due.
+$tab = @{ chat_pid = 4545; chat_start = (t '08:09:58.000') }
+Write-Rec 'prune' 'closed' (t '08:05:00.000') $W1 @{ end = (t '08:30:00.000') }
+Write-Rec 'prune' 'old-id' (t '08:10:00.000') $W1 $tab
+Write-Rec 'prune' 'new-id' (t '08:10:00.000') $W1 ($tab + @{ last_start = (t '08:20:00.000'); end = (t '09:00:00.000'); end_reason = 'prompt_input_exit' })
+Write-Rec 'prune' 'quit' (t '08:15:00.000') $W1 @{ end = (t '09:00:00.200') }
+Write-Rec 'prune' 'expired' '2026-10-11T09:00:00.000Z' @{ Pid = 900; Start = '2026-10-11T08:00:00.000Z' }
+Write-Rec 'prune' 'recent' '2026-10-25T09:00:00.000Z' @{ Pid = 901; Start = '2026-10-25T08:00:00.000Z' }
+Write-Rec 'prune' 'running' (t '10:10:00.000') $W2
+Write-Rec 'prune' 'x-now' (t '10:11:00.000') $W2 @{ end = (t '10:20:00.000') }
+Write-Raw 'prune' 'garbage.json' 'not a record'
+$texts = @{}; foreach ($id in 'closed', 'old-id', 'new-id', 'quit', 'expired', 'recent', 'running', 'x-now') { $texts[$id] = Get-RecText 'prune' $id }
+Check "prune-verdicts" 'expired=expired,recent=due,closed=closed,new-id=due,old-id=superseded,quit=due,running=current,x-now=current,garbage.json=skipped' (Get-Verdicts 'prune' $W2)
+$same = $true; foreach ($id in $texts.Keys) { if ((Get-RecText 'prune' $id) -cne $texts[$id]) { $same = $false } }
+Report "no-prune-flag-changes-nothing" $same ""
+Check "prune-due-ids" 'recent,new-id,quit' ((@((Invoke-Due 'prune' $W2 @('-Prune')).Out -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split "`t")[0] }) -join ',')
+Check "prune-deleted" 'garbage.json,new-id.json,quit.json,recent.json,running.json,x-now.json' (Get-Folder 'prune')
+Check "prune-cleared-end" ($texts['new-id'].Replace('"end": "2026-11-20T09:00:00.000Z",', '"end": null,')) (Get-RecText 'prune' 'new-id')
+Report "prune-kept-reason" ((Get-RecText 'prune' 'new-id') -match '"end_reason": "prompt_input_exit"') ""
+Report "prune-current-untouched" (((Get-RecText 'prune' 'running') -ceq $texts['running']) -and ((Get-RecText 'prune' 'x-now') -ceq $texts['x-now']) -and ((Get-RecText 'prune' 'recent') -ceq $texts['recent'])) ""
+Check "prune-again-stable" 'recent,new-id,quit' (Get-DueIds 'prune' $W2)
+
+# --- 10. The output format: TSV, UTF-8, the mode empty when there is none.
+Write-Rec 'format' 'f-1' (t '08:10:00.000') $W1 @{ folder = ("C:\work\caf" + [char]0xE9 + " `"q`" it's"); entry = 'claude-personal'; mode = 'alt.example/v1'; end = (t '09:00:00.000') }
+Write-Raw 'format' 'f-2.json' (((Get-Content -Raw -LiteralPath (Join-Path $WorkDir 'quit\open-chats\a.json')) -replace '"a"', '"f-2"' -replace '"C:\\\\work\\\\a"', '"C:\\work\\caf\u00e9"' -replace '"harness": "claude"', '"harness": "codex"'))
+$r = Invoke-Due 'format' $W2
+$want = "f-1`tclaude`tC:\work\caf" + [char]0xE9 + " `"q`" it's`tclaude-personal`talt.example/v1`n" + "f-2`tcodex`tC:\work\caf" + [char]0xE9 + "`tclaude`t`n"
+Check "output-format" $want $r.Out
+Check "output-quiet" '0|' ("$($r.Exit)|$($r.Err)")
+
+# --- 11. Arguments and an empty or missing folder.
+$r = Invoke-Due 'none' $W2 @() '' ''
+Report "usage-no-args" ($r.Exit -eq 2 -and $r.Out -eq '' -and $r.Err -like '*usage*') "exit $($r.Exit) [$($r.Err)]"
+$r = Invoke-Due 'none' $W2 @() '1000' 'yesterday'
+Report "usage-bad-start" ($r.Exit -eq 2 -and $r.Out -eq '') "exit $($r.Exit)"
+$r = Invoke-Due 'none' $W2 @() 'x1' $null
+Report "usage-bad-pid" ($r.Exit -eq 2 -and $r.Out -eq '') "exit $($r.Exit)"
+$r = Invoke-Due 'missing-folder' $W2 @('-Prune')
+Report "missing-folder-nothing-due" ($r.Exit -eq 0 -and $r.Out -eq '' -and $r.Err -eq '' -and -not (Test-Path (Join-Path $WorkDir 'missing-folder'))) "exit $($r.Exit) [$($r.Out)] [$($r.Err)]"
+
+# --- 12. The functions the menu can reuse, dot-sourced.
+. $due
+$recs = @(Read-OpenChats (Join-Path $WorkDir 'clear\open-chats'))
+Check "fn-read-open-chats" 'b,s1,s2,x' (($recs | ForEach-Object { $_.session_id }) -join ',')
+$tabs = @(Get-ChatTabs $recs)
+Check "fn-chat-tabs" 'b,s2,x|s1>s2' ((($tabs | ForEach-Object { $_.session_id }) -join ',') + '|' + (($recs | Where-Object { $_.superseded_by } | ForEach-Object { "$($_.session_id)>$($_.superseded_by)" }) -join ','))
+$w1ms = ConvertTo-EpochMs $W1.Start
+Check "fn-same-process" 'True|True|False|False|True' ((@(
+    (Test-SameProcess 1000 $w1ms 1000 ($w1ms + 2000)), (Test-SameProcess 1000 $w1ms 1000 ($w1ms - 1500)),
+    (Test-SameProcess 1000 $w1ms 1000 ($w1ms + 2001)), (Test-SameProcess 1000 $w1ms 1001 $w1ms), (Test-SameProcess 1000 $null 1000 $w1ms)) | ForEach-Object { "$_" }) -join '|')
+Check "fn-epoch-ms" '1795980109679|1795980109000|' ("$(ConvertTo-EpochMs '2026-11-29T19:21:49.679Z')|$(ConvertTo-EpochMs '2026-11-29T19:21:49Z')|$(ConvertTo-EpochMs '2026-02-30T00:00:00.000Z')")
+$dueRecs = @(Get-DueChats @(Read-OpenChats (Join-Path $WorkDir 'x-then-quit\open-chats')) $W2.Pid (ConvertTo-EpochMs $W2.Start))
+Check "fn-due-chats" 'b:C:\work\b:claude:,c:C:\work\c:claude:' (($dueRecs | ForEach-Object { "$($_.session_id):$($_.folder):$($_.entry):$($_.mode)" }) -join ',')
+
+Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
+if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }
+Write-Output "All $total cases passed."

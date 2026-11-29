@@ -305,7 +305,7 @@ $cfg = Read-AgentConfig $newConfig
 Report "setup-created-config" ((Test-Path $newConfig) -and ((Get-ProjectsRoot $cfg) -ceq 'D:\fixture root')) $msg
 Report "setup-template-starts-home" (((Get-HomeEntries $cfg) | ForEach-Object { $_.Key }) -join ',' -ceq 'home,resume,project') ""
 Report "setup-carried-args" (((Get-AgentCommand $cfg 'codex' 'resume') -ceq "codex resume $quoted") -and ((Get-AgentCommand $cfg 'claude' 'new') -ceq 'claude --fixture-flag')) (Get-AgentCommand $cfg 'codex' 'resume')
-Report "setup-installed-scripts" ((Test-Path $installedMenu) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'agent-config.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1'))) ""
+Report "setup-installed-scripts" ((Test-Path $installedMenu) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'agent-config.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-due.ps1'))) ""
 $bytes = [System.IO.File]::ReadAllBytes((Join-Path $tabs 'claude.toml'))
 Report "setup-tab-config-no-bom" (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) ""
 $m = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $tabs 'codex.toml')), '(?m)^commands = \["((?:[^"\\]|\\.)*)"\]')
@@ -349,6 +349,7 @@ function New-FakePlugin([string]$Dir, [string]$Version, [string]$Marker = '', [s
     if ($Marker) {
         Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\agent-menu.ps1') -Value "# $Marker"
         Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\restore-record.ps1') -Value "# $Marker"
+        Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\restore-due.ps1') -Value "# $Marker"
     }
 }
 function Get-Record { return (Read-AgentConfig (Join-Path $env:AGENT_MENU_DIR 'plugin-source.txt')).Top }
@@ -370,6 +371,7 @@ $out = ($all | Where-Object { $_ -is [string] } | ForEach-Object { ($_ -split "`
 $rec = Get-Record
 Report "refresh-newer-sibling" (($out -ceq 'home,resume,project') -and (Test-Marker 'marker-1.5.0') -and ($rec['plugin'] -ceq (Join-Path $cache '1.5.0')) -and ($rec['version'] -ceq '1.5.0')) "$out | $($rec['plugin']) $($rec['version'])"
 Report "refresh-record-script" ([bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') -SimpleMatch 'marker-1.5.0' -Quiet)) ""
+Report "refresh-due-script" ([bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'restore-due.ps1') -SimpleMatch 'marker-1.5.0' -Quiet)) ""
 Report "refresh-quiet"(@($all | Where-Object { $_ -isnot [string] }).Count -eq 0) (($all | Where-Object { $_ -isnot [string] }) -join ' | ')
 Report "refresh-keeps-config" ([System.IO.File]::ReadAllText((Join-Path $env:AGENT_MENU_DIR 'agents.yaml')) -ceq $cfgBefore) ""
 Report "refresh-env-cleared" (-not $env:AGENT_MENU_REFRESHED) ""
