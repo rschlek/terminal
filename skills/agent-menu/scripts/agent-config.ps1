@@ -526,6 +526,18 @@ function Get-SessionResumeCommand($Config, [string]$Agent, [string]$SessionId, [
     return "$line $SessionId"
 }
 
+# --- Run one composed command line in the menu's own session with the open-chat record's
+# markers set: AGENT_MENU_ENTRY (the agents.yaml block) and AGENT_MENU_MODE (its mode, unset
+# without one). The chat inherits them, a launcher script run with & included, and its
+# SessionStart hook (restore-record.ps1) records them. They are removed when the line
+# returns, so a command typed later in the same tab does not carry them.
+function Invoke-AgentLine([string]$Line, [string]$Agent, [string]$AgentMode = '') {
+    $env:AGENT_MENU_ENTRY = $Agent
+    $env:AGENT_MENU_MODE = $AgentMode
+    try { Invoke-Expression $Line }
+    finally { Remove-Item Env:\AGENT_MENU_ENTRY, Env:\AGENT_MENU_MODE -ErrorAction SilentlyContinue }
+}
+
 # --- Self-refresh. Setup writes plugin-source.txt next to the installed scripts:
 #   plugin: <the plugin folder the scripts were copied from>
 #   name: <the plugin's name>       version: <its version>
@@ -611,8 +623,9 @@ function Update-InstalledMenu([string]$MenuDir) {
         $scripts = 'skills\agent-menu\scripts'
         $newer = Find-NewerPlugin $root $name $version "$scripts\agent-menu.ps1"
         if ($null -eq $newer) { return $false }
-        foreach ($f in @('agent-config.ps1', 'agent-menu.ps1')) {
+        foreach ($f in @('agent-config.ps1', 'agent-menu.ps1', 'restore-record.ps1')) {
             $src = Join-Path (Join-Path $newer.Root $scripts) $f
+            if ($f -eq 'restore-record.ps1' -and -not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
             $tmp = Join-Path $MenuDir "$f.new"
             Copy-Item -LiteralPath $src -Destination $tmp -Force
             Move-Item -LiteralPath $tmp -Destination (Join-Path $MenuDir $f) -Force

@@ -43,6 +43,11 @@
   new_project and the session list all follow it. The choice is remembered per
   agent in modes.tsv. A block with no mode lines shows no mode line.
 
+  Open-chat record: the launch sets AGENT_MENU_ENTRY (the agent's block name) and
+  AGENT_MENU_MODE (the mode, if any) for the command it runs, so the chat's SessionStart
+  hook (restore-record.ps1) can record which entry started it; both are removed when
+  the command returns.
+
   Self-refresh: the installed copy carries plugin-source.txt (written by setup).
   When the plugin it came from has a newer version, the menu copies the newer
   scripts over itself and runs them; on any failure it runs as it is. agents.yaml
@@ -458,4 +463,4 @@ if ($NoLaunch) {
 Set-Location -LiteralPath $launchDir
 if ($agentMode) { Write-Host "[$agentMode] " -ForegroundColor (Get-ModeColor) -NoNewline }
 Write-Host "$launchDir> $line" -ForegroundColor DarkGray
-Invoke-Expression $line
+Invoke-AgentLine $line $Agent $agentMode

@@ -261,6 +261,25 @@ Remove-Item -LiteralPath (Get-ModeStatePath) -Force
 $env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude-none"
 Remove-Item Env:\AGENT_MENU_TEMP_DIR
 
+# --- 4d. The open-chat record's markers: the menu launches through Invoke-AgentLine, which
+# sets AGENT_MENU_ENTRY and AGENT_MENU_MODE for the line and removes them afterwards. The
+# line here is a launcher script run with & (the shape of an entry that signs in as another
+# account), and the native process it starts must still see both.
+$markerOut = Join-Path $WorkDir 'marker.txt'
+$launcherScript = Join-Path $WorkDir 'fixture launcher.ps1'
+Write-Text $launcherScript @'
+param([string]$Out)
+& powershell.exe -NoProfile -Command "[IO.File]::WriteAllText('$Out', [string]`$env:AGENT_MENU_ENTRY + '|' + [string]`$env:AGENT_MENU_MODE)"
+'@
+$launchLine = "& '$launcherScript' '$markerOut'"
+$env:AGENT_MENU_ENTRY = 'leaked'
+Invoke-AgentLine $launchLine 'claude-personal' 'alt.example/v1'
+Report "marker-reaches-launcher-child" ([System.IO.File]::ReadAllText($markerOut) -ceq 'claude-personal|alt.example/v1') ([System.IO.File]::ReadAllText($markerOut))
+Report "marker-removed-after-launch" ((-not $env:AGENT_MENU_ENTRY) -and (-not $env:AGENT_MENU_MODE)) "$env:AGENT_MENU_ENTRY|$env:AGENT_MENU_MODE"
+Invoke-AgentLine $launchLine 'claude' ''
+Report "marker-no-mode" ([System.IO.File]::ReadAllText($markerOut) -ceq 'claude|') ([System.IO.File]::ReadAllText($markerOut))
+Report "menu-launches-through-marker" ([bool](Select-String -LiteralPath (Join-Path $scripts 'agent-menu.ps1') -SimpleMatch 'Invoke-AgentLine $line $Agent $agentMode' -Quiet)) ""
+
 # --- 5. Setup, against temp folders only.
 $tabs = $env:WARP_TAB_CONFIGS_DIR
 $env:AGENT_MENU_DIR = Join-Path $WorkDir "menu2"
@@ -286,7 +305,7 @@ $cfg = Read-AgentConfig $newConfig
 Report "setup-created-config" ((Test-Path $newConfig) -and ((Get-ProjectsRoot $cfg) -ceq 'D:\fixture root')) $msg
 Report "setup-template-starts-home" (((Get-HomeEntries $cfg) | ForEach-Object { $_.Key }) -join ',' -ceq 'home,project,resume') ""
 Report "setup-carried-args" (((Get-AgentCommand $cfg 'codex' 'resume') -ceq "codex resume $quoted") -and ((Get-AgentCommand $cfg 'claude' 'new') -ceq 'claude --fixture-flag')) (Get-AgentCommand $cfg 'codex' 'resume')
-Report "setup-installed-scripts" ((Test-Path $installedMenu) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'agent-config.ps1'))) ""
+Report "setup-installed-scripts" ((Test-Path $installedMenu) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'agent-config.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1'))) ""
 $bytes = [System.IO.File]::ReadAllBytes((Join-Path $tabs 'claude.toml'))
 Report "setup-tab-config-no-bom" (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) ""
 $m = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $tabs 'codex.toml')), '(?m)^commands = \["((?:[^"\\]|\\.)*)"\]')
@@ -327,7 +346,10 @@ function New-FakePlugin([string]$Dir, [string]$Version, [string]$Marker = '', [s
     Write-Text (Join-Path $Dir '.claude-plugin\plugin.json') "{`n  `"name`": `"$Name`",`n  `"version`": `"$Version`"`n}`n"
     Copy-Item -Recurse -LiteralPath $scripts -Destination (Join-Path $Dir 'skills\agent-menu\scripts')
     Copy-Item -Recurse -LiteralPath (Join-Path $PSScriptRoot '..\templates') -Destination (Join-Path $Dir 'skills\agent-menu\templates')
-    if ($Marker) { Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\agent-menu.ps1') -Value "# $Marker" }
+    if ($Marker) {
+        Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\agent-menu.ps1') -Value "# $Marker"
+        Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\restore-record.ps1') -Value "# $Marker"
+    }
 }
 function Get-Record { return (Read-AgentConfig (Join-Path $env:AGENT_MENU_DIR 'plugin-source.txt')).Top }
 function Test-Marker([string]$m) { return [bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'agent-menu.ps1') -SimpleMatch $m -Quiet) }
@@ -347,7 +369,8 @@ $all = @(& $installed claude -Entries 6>&1 3>&1 2>&1)
 $out = ($all | Where-Object { $_ -is [string] } | ForEach-Object { ($_ -split "`t")[0] }) -join ','
 $rec = Get-Record
 Report "refresh-newer-sibling" (($out -ceq 'home,project,resume') -and (Test-Marker 'marker-1.5.0') -and ($rec['plugin'] -ceq (Join-Path $cache '1.5.0')) -and ($rec['version'] -ceq '1.5.0')) "$out | $($rec['plugin']) $($rec['version'])"
-Report "refresh-quiet" (@($all | Where-Object { $_ -isnot [string] }).Count -eq 0) (($all | Where-Object { $_ -isnot [string] }) -join ' | ')
+Report "refresh-record-script" ([bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') -SimpleMatch 'marker-1.5.0' -Quiet)) ""
+Report "refresh-quiet"(@($all | Where-Object { $_ -isnot [string] }).Count -eq 0) (($all | Where-Object { $_ -isnot [string] }) -join ' | ')
 Report "refresh-keeps-config" ([System.IO.File]::ReadAllText((Join-Path $env:AGENT_MENU_DIR 'agents.yaml')) -ceq $cfgBefore) ""
 Report "refresh-env-cleared" (-not $env:AGENT_MENU_REFRESHED) ""
 & $installed claude -Entries | Out-Null

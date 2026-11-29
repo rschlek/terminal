@@ -42,6 +42,10 @@
   it runs the command, for any CLI; without it the tab opens where Warp puts
   it (the current tab's folder).
 
+  The tab sets AGENT_MENU_ENTRY to the agents.yaml block it launches from (the
+  <LaunchCmd> block, when the config has one; cleared otherwise) and clears
+  AGENT_MENU_MODE, for the open-chat record's SessionStart hook.
+
   Each caller names its tab via -TabName; the config self-deletes as the tab's
   first command (Warp has already read it - race-free), so no entry lingers in
   Warp's + menu. The tab name may not collide with a standing config name.
@@ -216,13 +220,25 @@ if ($StartIn) {
     $cdPart = "Set-Location -LiteralPath '" + ($startDir -replace $quoteClass, '$0$0') + "' -ErrorAction Stop; "
 }
 
-# --- Compose the tab command: delete this config first (Warp has already read it,
-# so it is race-free and leaves no lingering entry in the + menu), change to the
-# -StartIn folder if one was given, then run the command with the baked seed.
+# --- The open-chat record's marker: the agent menu entry this tab launches from, so the
+# chat's SessionStart hook can record it. It is the <LaunchCmd> block of agents.yaml when
+# there is one (this launcher ignores modes, so AGENT_MENU_MODE is cleared); otherwise
+# both are cleared, so a marker inherited from the chat that opened the tab never leaks in.
+$entryMarker = ""
+if (Test-Path -LiteralPath $agentConfigPath) {
+    . (Join-Path $PSScriptRoot "..\..\agent-menu\scripts\agent-config.ps1")
+    $menuConfig = Read-AgentConfig $agentConfigPath
+    if ($null -ne $menuConfig -and $menuConfig.Blocks.ContainsKey($LaunchCmd)) { $entryMarker = $LaunchCmd }
+}
+$markerPart = "`$env:AGENT_MENU_ENTRY = '" + ($entryMarker -replace "'", "''") + "'; `$env:AGENT_MENU_MODE = ''; "
+
+# --- Compose the tab command: set the marker, delete this config (Warp has already
+# read it, so it is race-free and leaves no lingering entry in the + menu), change to
+# the -StartIn folder if one was given, then run the command with the baked seed.
 if (-not (Test-Path $TabConfigsDir)) { New-Item -ItemType Directory -Path $TabConfigsDir -Force | Out-Null }
 $cfgPath = Join-Path $TabConfigsDir "$TabName.toml"
 $qCfg    = "'" + ($cfgPath -replace "'", "''") + "'"
-$tabCmd  = "Remove-Item -LiteralPath $qCfg -ErrorAction SilentlyContinue; $cdPart$launch"
+$tabCmd  = "${markerPart}Remove-Item -LiteralPath $qCfg -ErrorAction SilentlyContinue; $cdPart$launch"
 
 # --- Embed in a TOML basic string: escape backslashes first, then double quotes.
 $tabCmdToml = ($tabCmd -replace '\\', '\\') -replace '"', '\"'

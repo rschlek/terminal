@@ -5,7 +5,8 @@
 
 .DESCRIPTION
   Safe to re-run. It:
-    1. copies agent-menu.ps1 and agent-config.ps1 to <AGENT_MENU_DIR> (refreshed
+    1. copies agent-menu.ps1, agent-config.ps1 and restore-record.ps1 (the open-chat
+       record's hook script) to <AGENT_MENU_DIR> (refreshed
        every run; AGENT_MENU_DIR defaults to %LOCALAPPDATA%\agent-menu), so the
        tab configs never point into the versioned plugin directory, and records
        the plugin folder and version in plugin-source.txt there, so the menu can
@@ -131,7 +132,7 @@ if ($Check) { Say "check only - nothing changed"; return }
 
 # --- 1. The menu scripts, refreshed every run.
 if (-not (Test-Path -LiteralPath $menuDir)) { New-Item -ItemType Directory -Force -Path $menuDir | Out-Null }
-foreach ($f in @('agent-menu.ps1', 'agent-config.ps1')) {
+foreach ($f in @('agent-menu.ps1', 'agent-config.ps1', 'restore-record.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $menuDir $f) -Force
 }
 Say "installed the menu at $menuPath"

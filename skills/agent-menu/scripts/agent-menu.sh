@@ -4,13 +4,17 @@
 # list. macOS and Linux; bash 3.2 or later, nothing beyond coreutils, sed and awk.
 #
 # A child process cannot change its parent shell's directory, so the menu does not run
-# the agent itself. It draws on /dev/tty and prints ONE shell line on stdout, which the
-# tab config evals in the tab's own shell (bash or zsh):
+# the agent itself. It draws on /dev/tty and prints the launch on stdout, which the tab
+# config evals in the tab's own shell (bash or zsh):
 #
 #   eval "$(bash '<AGENT_MENU_DIR>/agent-menu.sh' claude)"
 #
-# The printed line is `cd -- '<folder>' && <command line>`, so when the agent exits the
-# user is at a prompt in that folder. Esc on the home screen prints nothing: plain prompt.
+# The printed launch is `cd -- '<folder>' && export AGENT_MENU_ENTRY='<agent>'
+# AGENT_MENU_MODE='<mode>' && <command line>` on one line and `unset AGENT_MENU_ENTRY
+# AGENT_MENU_MODE` on a second, so when the agent exits the user is at a prompt in that
+# folder, and the two markers (read by the open-chat record's SessionStart hook,
+# restore-record.sh) reach only the command. Esc on the home screen prints nothing: plain
+# prompt.
 #
 #   agent-menu.sh <agent>                    interactive; prints the line to eval
 #   agent-menu.sh --print <agent> <mode>     print the composed command line (new|resume|resume_all|new_project)
@@ -623,6 +627,10 @@ refresh_menu() {
   newer="$(newer_plugin "$root" "$name" "$version")" || return 1
   cp -f "$newer/skills/agent-menu/scripts/agent-menu.sh" "$d/agent-menu.sh.tmp.$$" 2>/dev/null &&
     mv -f "$d/agent-menu.sh.tmp.$$" "$d/agent-menu.sh" || { rm -f "$d/agent-menu.sh.tmp.$$"; return 1; }
+  if [ -f "$newer/skills/agent-menu/scripts/restore-record.sh" ]; then
+    cp -f "$newer/skills/agent-menu/scripts/restore-record.sh" "$d/restore-record.sh.tmp.$$" 2>/dev/null &&
+      mv -f "$d/restore-record.sh.tmp.$$" "$d/restore-record.sh" || rm -f "$d/restore-record.sh.tmp.$$"
+  fi
   write_source_record "$d" "$newer" "$(manifest_field "$newer" name || true)" "$(manifest_field "$newer" version)" 2>/dev/null || true
   return 0
 }
@@ -1054,7 +1062,9 @@ EOF
   [ -z "$sid" ] || line="$line $sid"
   if [ -n "$MODE" ]; then printf '[%s] %s> %s\n' "$MODE" "$dir" "$line" >&3
   else printf '%s> %s\n' "$dir" "$line" >&3; fi
-  printf 'cd -- %s && %s\n' "$(shell_quote "$dir")" "$line"
+  # The open-chat record's markers, for the command only: the second line unsets them.
+  printf 'cd -- %s && export AGENT_MENU_ENTRY=%s AGENT_MENU_MODE=%s && %s\nunset AGENT_MENU_ENTRY AGENT_MENU_MODE\n' \
+    "$(shell_quote "$dir")" "$(shell_quote "$AGENT")" "$(shell_quote "$MODE")" "$line"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

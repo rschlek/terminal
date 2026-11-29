@@ -9,7 +9,8 @@
   order explicit > agents.yaml > standing tab config > documented default,
   including -Resume for claude and codex with no -resume.toml present. The
   fourth covers -StartIn: the tab changes to the folder (spaces, quotes, $,
-  backtick, brackets, a curly apostrophe) before the command runs.
+  backtick, brackets, a curly apostrophe) before the command runs. The fifth
+  covers the open-chat record's marker (AGENT_MENU_ENTRY, AGENT_MENU_MODE).
 
 .DESCRIPTION
   For each edge-case seed, the harness runs the launcher with -NoLaunch, decodes
@@ -41,6 +42,8 @@ $cfgDir = Join-Path $WorkDir "tab_configs"
 $savedAgentMenuDir = $env:AGENT_MENU_DIR
 $agentMenuDir = Join-Path $WorkDir "agent-menu"
 $env:AGENT_MENU_DIR = $agentMenuDir
+# The tab commands run in this process and set the open-chat record's markers; put them back at the end.
+$savedMarkers = @{ AGENT_MENU_ENTRY = $env:AGENT_MENU_ENTRY; AGENT_MENU_MODE = $env:AGENT_MENU_MODE }
 
 # The probe stands in for the launched CLI: it records how many args it received
 # and each arg verbatim, one per line (seeds are single-line by the time they are
@@ -400,6 +403,41 @@ $threw = $false
 try { & $launcher -TabName "nwc-test" -LaunchCmd claude -LaunchArgs "" -StartIn (Join-Path $WorkDir "no-such-dir") -TabConfigsDir $cfgDir -NoLaunch | Out-Null } catch { $threw = $true }
 Report "startin-missing-folder-refused" ($threw -and -not (Test-Path (Join-Path $cfgDir "nwc-test.toml"))) ""
 
+# ---------------------------------------------------------------------------
+# The open-chat record's marker: the tab sets AGENT_MENU_ENTRY to the <cmd> block it
+# launches from and clears AGENT_MENU_MODE; with no block both are cleared, so a marker
+# inherited from the opening chat never reaches the new one. Executed: a probe records
+# what the launched process sees.
+# ---------------------------------------------------------------------------
+$probeEnv = Join-Path $WorkDir "probe-env.ps1"
+@'
+[System.IO.File]::WriteAllText($args[0], "ENTRY=$env:AGENT_MENU_ENTRY|MODE=$env:AGENT_MENU_MODE")
+'@ | Set-Content -Path $probeEnv -Encoding Ascii
+function Invoke-MarkerTab([hashtable]$launcherArgs, [string]$outFile) {
+    & $launcher -TabName "nwc-test" -LaunchCmd powershell -TabConfigsDir $cfgDir -NoLaunch @launcherArgs | Out-Null
+    $cmd = Decode-TomlCommand (Join-Path $cfgDir "nwc-test.toml")
+    $env:AGENT_MENU_ENTRY = "leaked"; $env:AGENT_MENU_MODE = "leaked-mode"
+    Invoke-Expression $cmd
+    return @{ Cmd = $cmd; Got = [System.IO.File]::ReadAllText($outFile) }
+}
+$i++; $outFile = Join-Path $WorkDir "out$i.txt"
+Write-AgentsYaml "powershell:`n  args:`n  new: powershell -NoProfile -ExecutionPolicy Bypass -File $probeEnv $outFile`n"
+$r = Invoke-MarkerTab @{} $outFile
+Report "marker-entry-from-block" (($r.Got -ceq "ENTRY=powershell|MODE=") -and
+    ($r.Cmd -clike "`$env:AGENT_MENU_ENTRY = 'powershell'; `$env:AGENT_MENU_MODE = ''; Remove-Item *")) ("got: " + $r.Got + "`n      cmd: " + $r.Cmd)
+$i++; $outFile = Join-Path $WorkDir "out$i.txt"
+Write-AgentsYaml "codex:`n  new: codex {args}`n"
+$r = Invoke-MarkerTab @{ LaunchArgs = "-NoProfile -ExecutionPolicy Bypass -File $probeEnv $outFile" } $outFile
+Report "marker-cleared-without-block" ($r.Got -ceq "ENTRY=|MODE=") ("got: " + $r.Got + "`n      cmd: " + $r.Cmd)
+$i++; $outFile = Join-Path $WorkDir "out$i.txt"
+Remove-Item -LiteralPath $agentsYaml -ErrorAction SilentlyContinue
+$r = Invoke-MarkerTab @{ LaunchArgs = "-NoProfile -ExecutionPolicy Bypass -File $probeEnv $outFile" } $outFile
+Report "marker-cleared-without-config" ($r.Got -ceq "ENTRY=|MODE=") ("got: " + $r.Got + "`n      cmd: " + $r.Cmd)
+
+foreach ($name in 'AGENT_MENU_ENTRY', 'AGENT_MENU_MODE') {
+    if ($null -ne $savedMarkers[$name]) { [Environment]::SetEnvironmentVariable($name, $savedMarkers[$name]) }
+    else { Remove-Item "Env:\$name" -ErrorAction SilentlyContinue }
+}
 if ($null -ne $savedAgentMenuDir) { $env:AGENT_MENU_DIR = $savedAgentMenuDir } else { Remove-Item Env:\AGENT_MENU_DIR -ErrorAction SilentlyContinue }
 Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
 if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }

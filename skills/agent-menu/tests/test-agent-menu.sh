@@ -93,9 +93,14 @@ check menu-list-key-absent-unchanged "$(bash "$scripts/agent-menu.sh" --list)" "
 
 # --- 4. Scripted sessions: keys from a file, the drawing to another, stdout = the eval line.
 UP=$'\033[A'; DOWN=$'\033[B'; ENTER=$'\n'; TAB=$'\t'; ESC=$'\033'
-session() { # session <agent> <keys>
+session_raw() { # session_raw <agent> <keys>: the launch exactly as the menu prints it
   printf '%s' "$2" > "$work/keys"
   AGENT_MENU_TTY_IN="$work/keys" AGENT_MENU_TTY_OUT="$work/screen" bash "$scripts/agent-menu.sh" "$1"
+}
+# session <agent> <keys>: the launch line without the open-chat record's markers (the
+# export before the command and the unset line after it), checked on their own below.
+session() {
+  session_raw "$@" | sed -e "1s/ && export AGENT_MENU_ENTRY='[^']*' AGENT_MENU_MODE='[^']*' && / \&\& /" -e '/^unset AGENT_MENU_ENTRY AGENT_MENU_MODE$/d'
 }
 check session-home "cd -- '$HOME' && claude --fixture-flag" "$(session claude "$ENTER")"
 check session-resume-all "cd -- '$HOME' && codex resume --all $quoted" "$(session codex "$DOWN$DOWN$ENTER")"
@@ -112,6 +117,12 @@ chmod +x "$work/bin/codex"
 line="$(session codex "${DOWN}${ENTER}gam${ENTER}")"
 ( PATH="$work/bin:$PATH"; eval "$line" )
 check session-eval-runs-in-folder "$(cd "$root/gamma" && pwd)|--fixture-flag|--model|fixture-model|--config|model_reasoning_effort=\"high\"" "$(paste -sd'|' "$work/ran")"
+# The open-chat record's markers: exported for the command, unset on the second line.
+check session-marker-lines "cd -- '$HOME' && export AGENT_MENU_ENTRY='claude' AGENT_MENU_MODE='' && claude --fixture-flag
+unset AGENT_MENU_ENTRY AGENT_MENU_MODE" "$(session_raw claude "$ENTER")"
+printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "${AGENT_MENU_ENTRY-unset}" "${AGENT_MENU_MODE-unset}" > "%s"\n' "$work/marker" > "$work/bin/codex"
+line="$(session_raw codex "${DOWN}${ENTER}gam${ENTER}")"
+check session-marker-reaches-agent "codex||unset|unset" "$(PATH="$work/bin:$PATH"; AGENT_MENU_ENTRY=leaked; eval "$line"; printf '%s|%s|%s' "$(cat "$work/marker")" "${AGENT_MENU_ENTRY-unset}" "${AGENT_MENU_MODE-unset}")"
 
 # The pinned `+ new project` row (np has a new_project line; claude does not).
 first="$(list_projects "$root" | head -1 | cut -f2)"
@@ -254,6 +265,7 @@ check modes-list-pinned-row-follows-mode "+ new project" "$(bash "$scripts/agent
 # Scripted sessions: the remembered mode's lines, M on the home screen cycles and is
 # remembered, Shift+M in the session list switches stores, lower-case m filters there.
 check modes-session-new-remembered "cd -- '$HOME' && alt-launch" "$(session mc "$ENTER")"
+check modes-session-marker-mode "cd -- '$HOME' && export AGENT_MENU_ENTRY='mc' AGENT_MENU_MODE='$alt' && alt-launch" "$(session_raw mc "$ENTER" | head -1)"
 check modes-session-row-drawn "yes" "$(grep -qF "[$alt]" "$work/screen" && grep -qF 'M mode' "$work/screen" && echo yes || echo no)"
 check modes-session-m-cycles "cd -- '$HOME' && mc --fixture-flag" "$(session mc "m$ENTER")"
 check modes-session-m-saved "First" "$(selected_mode mc)"
@@ -284,6 +296,7 @@ check setup-created-config "$work/fixture root" "$(projects_root)"
 check setup-template-starts-home "home|home,project,resume" "$(cfg_get "" start_in)|$(home_entries | cut -f1 | paste -sd,)"
 check setup-carried-args "codex resume $quoted" "$(agent_command codex resume)"
 check setup-installed-script "yes" "$([ -f "$AGENT_MENU_DIR/agent-menu.sh" ] && echo yes || echo no)"
+check setup-installed-record-script "yes" "$([ -f "$AGENT_MENU_DIR/restore-record.sh" ] && echo yes || echo no)"
 check setup-tab-command "commands = [\"eval \\\"\$(bash '$AGENT_MENU_DIR/agent-menu.sh' codex)\\\"\"]" "$(grep '^commands' "$tabs/codex.toml")"
 check setup-kept-resume-file "yes" "$([ -f "$tabs/claude-resume.toml" ] && echo yes || echo no)"
 check setup-backed-up-old-tab "$before" "$(cat "$AGENT_MENU_DIR"/backup/claude.*.toml)"
@@ -309,7 +322,7 @@ fake_plugin() { # fake_plugin <folder> <version> [marker]: a copy of this plugin
   rm -rf "$d"; mkdir -p "$d/.claude-plugin" "$d/skills/agent-menu"
   printf '{\n  "name": "terminal",\n  "version": "%s"\n}\n' "$2" > "$d/.claude-plugin/plugin.json"
   cp -R "$scripts" "$d/skills/agent-menu/scripts"; cp -R "$here/../templates" "$d/skills/agent-menu/templates"
-  [ -z "${3:-}" ] || printf '# %s\n' "$3" >> "$d/skills/agent-menu/scripts/agent-menu.sh"
+  [ -z "${3:-}" ] || printf '# %s\n' "$3" | tee -a "$d/skills/agent-menu/scripts/agent-menu.sh" >> "$d/skills/agent-menu/scripts/restore-record.sh"
 }
 export AGENT_MENU_DIR="$work/menu4"
 cache="$work/cache/terminal"
@@ -324,6 +337,7 @@ fake_plugin "$cache/1.5.0" 1.5.0 marker-1.5.0
 fake_plugin "$cache/1.3.1" 1.3.1 marker-1.3.1
 out="$(bash "$installed" --entries 2>"$work/refresh-err")"
 check refresh-newer-sibling "home,project,resume|yes|$cache/1.5.0|1.5.0" "$(printf '%s\n' "$out" | cut -f1 | paste -sd,)|$(grep -q 'marker-1.5.0' "$installed" && echo yes || echo no)|$(record_get "$rec" plugin)|$(record_get "$rec" version)"
+check refresh-record-script "yes" "$(grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/restore-record.sh" && echo yes || echo no)"
 check refresh-keeps-config "$cfg_before" "$(cat "$AGENT_MENU_DIR/agents.yaml")"
 check refresh-quiet "" "$(cat "$work/refresh-err")"
 check refresh-not-again "1" "$(bash "$installed" --entries > /dev/null; grep -c 'marker-1.5.0' "$installed")"
