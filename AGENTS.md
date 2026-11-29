@@ -82,16 +82,24 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   (Windows) and `agent-menu.sh` (macOS, Linux), the menu a standing Warp tab
   runs, plus `setup.ps1` / `setup.sh`. `agent-config.ps1` is the one reader of
   the per-user `agents.yaml`; the Windows launcher dot-sources it too.
-  `templates/` holds the shipped config and tab config templates.
+  `restore-record.ps1` / `restore-record.sh` keep the open-chat record from
+  Claude Code's session hooks. `templates/` holds the shipped config and tab
+  config templates.
 - `skills/warp-setup/assets/`: the Warp settings it merges (`settings.toml`
   plus the Windows and Linux overlays). `skills/wezterm-setup/assets/wezterm.lua`:
   the WezTerm managed block. Both skills are prose plus assets, no scripts.
 
-### Two harnesses, no hooks
+### Two harnesses, no plugin hooks
 
 Every skill must work in Claude Code and Codex from the same `SKILL.md`. Refer
-to bundled files by paths relative to the skill's directory, add no hooks, and
-keep skill bodies short and harness-neutral.
+to bundled files by paths relative to the skill's directory and keep skill
+bodies short and harness-neutral.
+
+The plugin ships no hooks of its own. Agent-menu setup may add the open-chat
+record's SessionStart and SessionEnd hooks to the user's own Claude Code (and
+later Codex) settings: a plugin hook would fire for every user of the plugin,
+with or without Warp, while a hook that setup adds runs only for people who
+set up the agent menu.
 
 ### Checks
 
@@ -105,6 +113,10 @@ keep skill bodies short and harness-neutral.
   under Windows PowerShell 5.1 and `bash skills/agent-menu/tests/test-agent-menu.sh`
   (also under Git Bash), and the launcher test above. They use temp folders
   only.
+- After a change to `restore-record.ps1` or `restore-record.sh`, run
+  `powershell -NoProfile -File skills/agent-menu/tests/test-restore-record.ps1`
+  and `bash skills/agent-menu/tests/test-restore-record.sh`. They feed the
+  scripts fake hook input and a fake process ancestry in a temp folder.
 - After a change to a pane helper, check its syntax (`bash -n` for
   `pane.sh`, the PowerShell parser for `pane.ps1`) and try it end to end on a
   desktop session.

@@ -22,6 +22,10 @@ In that folder:
 - `agent-menu.ps1` + `agent-config.ps1` (Windows) or `agent-menu.sh` - the
   menu, copied from the plugin and refreshed on every setup run, and by the
   menu itself when the plugin is updated (below).
+- `restore-record.ps1` or `restore-record.sh` - the open-chat record's hook
+  script, copied and refreshed with the menu.
+- `open-chats/` - the open-chat record: one `<session id>.json` per chat in a
+  Warp tab, written from Claude Code's SessionStart and SessionEnd hooks.
 - `plugin-source.txt` - written by setup: the plugin folder the menu was
   copied from, the plugin's name and its version. Safe to delete; the menu
   then stops refreshing itself until setup runs again.
@@ -252,8 +256,16 @@ unless `WARP_TAB_CONFIGS_DIR` is set. The command each tab runs:
 - macOS, Linux (bash or zsh):
   `eval "$(bash '<menu folder>/agent-menu.sh' claude)"`.
   A child process cannot change its parent's directory, so the menu draws on
-  the terminal and prints one line, `cd -- '<folder>' && <command>`, which the
-  tab's own shell evaluates. fish needs a different form and is not covered.
+  the terminal and prints two lines, `cd -- '<folder>' && export
+  AGENT_MENU_ENTRY='<agent>' AGENT_MENU_MODE='<mode>' && <command>` and
+  `unset AGENT_MENU_ENTRY AGENT_MENU_MODE`, which the tab's own shell
+  evaluates. fish needs a different form and is not covered.
+
+Every launch, on every platform, carries two environment variables to the
+chat: `AGENT_MENU_ENTRY` (the agent block it was launched from) and
+`AGENT_MENU_MODE` (the mode, empty without one). The open-chat record's
+SessionStart hook stores them. The menu clears them once the chat exits; the
+`new-warp-chat` launcher sets them for its tab.
 
 An existing tab config that already launches the agent with flags is reported
 by setup, which can carry those flags into the new config's `args`.
@@ -286,3 +298,10 @@ themselves run in one.
 The bash test also scripts whole menu sessions by feeding keys from a file
 (`AGENT_MENU_TTY_IN` / `AGENT_MENU_TTY_OUT`, test-only) and evaluates the
 printed line. The PowerShell key loop needs a real console and is not covered.
+
+`tests/test-restore-record.ps1` and `tests/test-restore-record.sh` cover the
+open-chat record scripts: they feed fake hook input on stdin, with
+`AGENT_MENU_RECORD_ANCESTRY` (test-only) standing in for the process ancestry,
+and check the record file for a start, a resume and a compaction, an end, a
+new session id in the same chat, the entry marker, the skipped cases (no Warp,
+nested, print session), SessionEnds at once, and bad input.

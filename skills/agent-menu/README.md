@@ -12,10 +12,25 @@ another project). Each agent's launch lines live in one per-user config file
 model change is one edit. The installed menu refreshes its own scripts when
 the plugin it came from is updated.
 
+## Open-chat record
+
+`scripts/restore-record.ps1` (Windows) and `scripts/restore-record.sh` (macOS,
+Linux) keep a record of the chats open in Warp tabs, so a later restore can
+reopen them. Claude Code runs the script from its SessionStart and SessionEnd
+hooks. Each chat gets one small JSON file in `open-chats/` inside the
+agent-menu folder, named by its session id: the folder, the agent-menu entry
+it was opened from, when it first and last started, the chat and Warp process
+ids, and when and why it ended. Chats outside Warp, chats started from inside
+another chat, and print sessions are not recorded. The record holds no
+secrets: no prompts, no transcript text, no keys. Setup installs the script
+next to the menu; registering the hooks comes with setup in a later release.
+
 ## Prerequisites
 
 Warp installed. Windows: Windows PowerShell 5.1 with an execution policy that
 allows local scripts. macOS and Linux: bash 3.2 or later as the menu's
 interpreter, and bash or zsh as the tab's shell. Run
 `tests/test-agent-menu.ps1` (Windows PowerShell 5.1) and
-`tests/test-agent-menu.sh` (bash) after any change to the scripts.
+`tests/test-agent-menu.sh` (bash) after any change to the scripts, and
+`tests/test-restore-record.ps1` and `tests/test-restore-record.sh` after a
+change to the record scripts.
