@@ -43,9 +43,12 @@ profile from the same tab; the menu then shows a mode line and M cycles it.
 
 For the `claude` block, Resume lists past chats from every folder (read from
 Claude Code's session store) and reopens the picked one in the folder it was
-started in, or, with Tab, in another project; `session_list: off` in a block
-turns that off, `session_list: claude` turns it on for another block. Setup
-records which plugin folder the menu came from, and the menu refreshes its own
-scripts when that plugin is updated; a menu installed by an older version
-starts doing so after setup runs once more. Paths, format, keys, and platform
-notes: [references/menu-details.md](references/menu-details.md).
+started in, or, with Tab, in another project. It marks chats still running in
+another tab "(open)" and starts on the newest chat that is not, so a tab closed
+by accident comes back with Resume and Enter; picking an open chat asks first.
+`session_list: off` in a block turns that off, `session_list: claude` turns it
+on for another block. Setup records which plugin folder the menu came from,
+and the menu refreshes its own scripts when that plugin is updated; a menu
+installed by an older version starts doing so after setup runs once more.
+Paths, format, keys, and platform notes:
+[references/menu-details.md](references/menu-details.md).

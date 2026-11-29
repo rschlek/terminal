@@ -194,6 +194,13 @@ own picker for `claude` too. Existing configs need no change.
   root. Nothing is recorded in `recent.tsv`.
 - With no readable chats (no store, or nothing left after the skips below),
   Resume runs `resume_all` (else `resume`) in its folder, as without the list.
+- A chat still running in another tab shows `(open)` before its title. The
+  list starts on the newest chat that is not open: after a tab is closed by
+  accident that is the chat just closed, so Resume and Enter bring it back.
+- **Enter** or **Tab** on an `(open)` chat asks first: `y` opens a second
+  copy anyway, any other key goes back to the list. A Warp tab cannot be
+  focused from a script, and a second copy writes to the same transcript, so
+  the menu neither refuses nor opens it silently.
 
 How the store is read (Claude Code's on-disk format): the store is
 `<config dir>/projects`, the config dir being `CLAUDE_CONFIG_DIR` or
@@ -207,6 +214,22 @@ title is the last `ai-title` in the tail, else the last `last-prompt`, else the
 first user message's text, cut to 60 characters. The newest 40 chats by file
 time are listed. Left out: a file with no user message, a chat whose folder no
 longer exists, and chats in temp folders or the Windows system folder.
+
+How `(open)` is decided: from the open-chat record (`open-chats/`, read with
+restore-due's functions) and one process snapshot (CIM `Win32_Process` on
+Windows, one `ps -A` call elsewhere), matched in memory. A chat is open when
+its record is the newest of its chat process (not superseded after a /clear
+or an in-chat /resume), has no `end`, and a live process has the record's
+`chat_pid` with a start time within 2 s of `chat_start` (a missing start
+matches on the process id alone), so a process id reused by a later process
+does not count. A chat whose process is an ancestor of the menu itself is the
+menu's own tab and is never marked. With no records folder, no restore-due
+script next to the menu, or no record that could be open, nothing is marked
+and no snapshot is taken. Git Bash's `ps` has no `-o`, so the bash menu marks
+nothing there. The marks are read each time Resume is picked; on Windows the
+snapshot is taken on a background runspace while the session store is read,
+since the CIM query alone takes about half a second. Only this list is
+marked: an agent without it (Codex by default) shows its own picker.
 
 ### Self-refresh
 
@@ -231,7 +254,8 @@ Non-interactive modes, for checking a config edit:
 the pinned row comes first), `agent-menu.ps1 <agent> -Entries` (the home
 screen's entries in order, `<key><TAB><folder>`; the `resume` row's folder is
 where Resume opens), `agent-menu.ps1 <agent> -Sessions` (the session list,
-`<id><TAB><folder><TAB><branch><TAB><title>`, empty when the list is off),
+`<id><TAB><folder><TAB><branch><TAB><title>`, with `(open) ` before the title
+of a chat open in another tab, empty when the list is off),
 `agent-menu.ps1 <agent> -Modes` (the agent's modes in order,
 `<mode><TAB><* when remembered, else empty><TAB><session store>`),
 `agent-menu.ps1 <agent> -NoLaunch` (runs the menu, prints instead of
@@ -377,10 +401,17 @@ missing-folder chats, a subagent transcript) and a fake plugin cache for the
 self-refresh (a newer sibling version, a checkout updated in place, a gone
 source, an unparsable version, another plugin's folder). `AGENT_MENU_TEMP_DIR`
 (test-only) replaces the temp folders the session list skips, since the tests
-themselves run in one.
+themselves run in one. The `(open)` mark is checked on fixture records with a
+fake process snapshot (`AGENT_MENU_PROCESS_SNAPSHOT`, test-only, one
+`<pid><TAB><parent pid><TAB><start>` line per process): two chats open and one
+just closed, a superseded record, a dead process with no end, a reused process
+id, an ended chat whose process lingers, the menu's own ancestry, and no
+records folder.
 The bash test also scripts whole menu sessions by feeding keys from a file
 (`AGENT_MENU_TTY_IN` / `AGENT_MENU_TTY_OUT`, test-only) and evaluates the
-printed line. The PowerShell key loop needs a real console and is not covered.
+printed line, including Enter alone reopening the chat just closed and picking
+an `(open)` chat (asked, declined, confirmed with Enter and with Tab). The
+PowerShell key loop needs a real console and is not covered.
 
 `tests/test-restore-record.ps1` and `tests/test-restore-record.sh` cover the
 open-chat record scripts: they feed fake hook input on stdin, with
