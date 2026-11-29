@@ -24,8 +24,11 @@ In that folder:
   menu itself when the plugin is updated (below).
 - `restore-record.ps1` or `restore-record.sh` - the open-chat record's hook
   script, copied and refreshed with the menu.
+- `restore-due.ps1` or `restore-due.sh` - picks the recorded chats that are due back
+  at a fresh Warp start (below), copied and refreshed with the menu.
 - `open-chats/` - the open-chat record: one `<session id>.json` per chat in a
-  Warp tab, written from Claude Code's SessionStart and SessionEnd hooks.
+  Warp tab, written from Claude Code's SessionStart and SessionEnd hooks, and
+  tidied by restore-due's prune step.
 - `plugin-source.txt` - written by setup: the plugin folder the menu was
   copied from, the plugin's name and its version. Safe to delete; the menu
   then stops refreshing itself until setup runs again.
@@ -268,6 +271,88 @@ SessionStart hook stores them. The menu clears them once the chat exits; the
 An existing tab config that already launches the agent with flags is reported
 by setup, which can carry those flags into the new config's `args`.
 
+## Which chats are due back
+
+`restore-due.ps1` (Windows) and `restore-due.sh` (macOS, Linux) read the open-chat
+record and print the chats a fresh Warp start reopens. The caller passes the Warp
+instance running now: its process id and its start time in UTC ISO-8601, the pair the
+record keeps in `warp_pid` and `warp_start`.
+
+`restore-due.ps1 -WarpPid <pid> -WarpStart <start> [-Prune] [-Explain]`,
+`restore-due.sh --warp-pid <pid> --warp-start <start> [--prune] [--explain]`. Each due
+chat is one line, `<session id><TAB><harness><TAB><folder><TAB><entry><TAB><mode>` (the
+mode empty when there is none), UTF-8 with LF line ends. `-Explain` prints
+`<verdict><TAB><session id><TAB><why>` for every record instead, then
+`skipped<TAB><file><TAB><why>` for each file that is not a record. Exit code 0, or 2 on a
+bad argument.
+
+The rule:
+
+1. **Records.** Each `*.json` in `open-chats/` that is a whole JSON object with a usable
+   session id, harness, folder, first and last start and Warp process id is a record.
+   Anything else (empty, partial, garbage) is skipped and never deleted. So is a record
+   whose session id, harness, folder, entry or mode holds a tab or a line break, which
+   the output cannot carry. An end time that cannot be read counts as no end.
+2. **One chat per tab.** Records with the same chat process (`chat_pid` and
+   `chat_start`) are one tab: a /clear, an in-chat /resume or a fork gives the tab a new
+   session id and leaves the old record behind, often with no end. The record with the
+   latest `last_start` is the tab's chat; the others are superseded, never due.
+3. **Warp instances.** A record belongs to the Warp instance of its `warp_pid` and
+   `warp_start`. Start times within 2 s count as the same, since restore-record.sh
+   records whole seconds; a missing start matches on the process id alone. A new Warp
+   that gets the old one's process id back (common after a restart) is a new instance.
+   Records under the current instance are running or were reopened already, so they are
+   never due.
+4. **Each earlier instance on its own:**
+   - A chat with no end is due: Warp was force-killed, crashed, lost power or went down
+     with a Windows restart (none of these fires SessionEnd), or the chat's end hook
+     failed.
+   - The last burst is the instance's latest end plus every end within 5 s before it.
+     The laptop test measured three chats ending within 0.3 s on a quit and within 25 ms
+     on a window close, and five ends at once took about 0.55 s under the record script.
+     A tab's X fires its end 1 to 2 s after the click, and a live X close ended 22 s
+     before the quit that followed. 5 s is about nine times the widest spread measured
+     and well inside that gap. A tab closed less than 5 s before a quit comes back,
+     which costs one click; a narrower window risks leaving out a chat of the quit.
+   - When every chat has an end, Warp was quit (or its last window or its only tab was
+     closed, or it updated itself): the chats in the last burst are due. An earlier end
+     was a tab's X or one of several windows, so that chat stays closed. The only open
+     tab closed is a burst of one, so it comes back.
+   - When some chats have no end, Warp was cut off. A lone end in the last burst was a
+     tab's X before the cut-off and stays closed. Two or more ends in the last burst are
+     read as a quit in which the other chats' end hooks failed, so they come back,
+     unless a chat with no end started after the burst began: Warp then ran on, the
+     burst was a window being closed, and it stays closed. A quit of two chats where one
+     end hook failed looks exactly like an X close before a force-kill; it is read as
+     the X close, and the ended chat is still in Resume.
+5. **Age.** A record of an earlier instance last active (its later of last start and
+   end) more than 30 days before the current Warp started is expired, due or not:
+   Claude Code keeps a chat's transcript for 30 days by default (`cleanupPeriodDays`)
+   and cannot resume it after.
+6. **Order.** The due chats of every instance come back in the order they were first
+   opened (`first_start`, a tie by session id).
+
+**Pruning and carry-over.** `-Prune` (`--prune`) acts on the same verdicts: it deletes
+the closed, superseded and expired records of earlier instances and clears `end` (not
+`end_reason`) on each due one. Records under the current instance, files that are not
+records, and a file a hook rewrote after it was read are left alone. The restore passes
+it once per fresh Warp start, and that is what keeps carry-over right: a reopened chat's
+record moves to the new instance, so a later start may see only part of an old instance,
+and once its closed records are gone and its due ones have no end, whatever is left of it
+is due however much came back. A chat that fails to come back is therefore due again at
+the next fresh start, until it comes back or expires. `-Explain` calls a record with no
+`end` but an `end_reason` "carried over". Without `-Prune` the script only reads.
+
+Dot-sourced (`. restore-due.ps1`) or sourced (`. restore-due.sh`), the script only
+defines its functions, for the menu to reuse: `Read-OpenChats [<folder>]` (the records as
+objects), `Get-ChatTabs <records>` (one per tab; sets `superseded_by` on the rest),
+`Test-SameProcess <pid> <start ms> <pid> <start ms>`, `Get-ChatVerdicts` and
+`Get-DueChats <records> <warp pid> <warp start ms>`, `Invoke-ChatPrune <verdicts>` and
+`ConvertTo-EpochMs <time>`; in bash `rd_read_open_chats <folder>` (fills the `CR_*`
+arrays), `rd_chat_tabs` (sets `CR_SUP`), `rd_same_process`, `rd_verdicts <warp pid>
+<warp start ms>` (sets `CR_VERDICT` and `CR_REASON`), `rd_order`, `rd_prune` and
+`rd_iso_ms`. The script's header lists the fields.
+
 ## Platform notes
 
 - On bash 3.2 (the macOS default) a lone Esc takes about a second to register,
@@ -303,3 +388,12 @@ open-chat record scripts: they feed fake hook input on stdin, with
 and check the record file for a start, a resume and a compaction, an end, a
 new session id in the same chat, the entry marker, the skipped cases (no Warp,
 nested, print session), SessionEnds at once, and bad input.
+
+`tests/test-restore-due.ps1` and `tests/test-restore-due.sh` cover the selector on
+fixture records in a temp folder: each kind of close (a single X, a quit, a window
+close, one of two windows, the only tab, a force-kill, a Windows restart), an X close
+before a quit and before a force-kill, a failed end hook, a window closed before a
+force-kill, a /clear in a tab, a chat already resumed into the current Warp, start times
+in whole seconds, carry-over across two starts, first-start order, both sides of the
+burst window, files that are not records, pruning, the output format, bad arguments, and
+the reusable functions.

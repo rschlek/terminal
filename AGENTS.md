@@ -83,8 +83,9 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   runs, plus `setup.ps1` / `setup.sh`. `agent-config.ps1` is the one reader of
   the per-user `agents.yaml`; the Windows launcher dot-sources it too.
   `restore-record.ps1` / `restore-record.sh` keep the open-chat record from
-  Claude Code's session hooks. `templates/` holds the shipped config and tab
-  config templates.
+  Claude Code's session hooks; `restore-due.ps1` / `restore-due.sh` pick the
+  recorded chats due back at a fresh Warp start. `templates/` holds the shipped
+  config and tab config templates.
 - `skills/warp-setup/assets/`: the Warp settings it merges (`settings.toml`
   plus the Windows and Linux overlays). `skills/wezterm-setup/assets/wezterm.lua`:
   the WezTerm managed block. Both skills are prose plus assets, no scripts.
@@ -117,6 +118,10 @@ set up the agent menu.
   `powershell -NoProfile -File skills/agent-menu/tests/test-restore-record.ps1`
   and `bash skills/agent-menu/tests/test-restore-record.sh`. They feed the
   scripts fake hook input and a fake process ancestry in a temp folder.
+- After a change to `restore-due.ps1` or `restore-due.sh`, run
+  `powershell -NoProfile -File skills/agent-menu/tests/test-restore-due.ps1`
+  under Windows PowerShell 5.1 and `bash skills/agent-menu/tests/test-restore-due.sh`
+  (also under Git Bash). They run the selector on fixture records in a temp folder.
 - After a change to a pane helper, check its syntax (`bash -n` for
   `pane.sh`, the PowerShell parser for `pane.ps1`) and try it end to end on a
   desktop session.

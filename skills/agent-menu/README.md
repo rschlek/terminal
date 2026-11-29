@@ -24,6 +24,8 @@ ids, and when and why it ended. Chats outside Warp, chats started from inside
 another chat, and print sessions are not recorded. The record holds no
 secrets: no prompts, no transcript text, no keys. Setup installs the script
 next to the menu; registering the hooks comes with setup in a later release.
+`scripts/restore-due.ps1` and `scripts/restore-due.sh` read the record and pick
+the chats due back when Warp starts fresh, in the order they were first opened.
 
 ## Prerequisites
 
@@ -33,4 +35,5 @@ interpreter, and bash or zsh as the tab's shell. Run
 `tests/test-agent-menu.ps1` (Windows PowerShell 5.1) and
 `tests/test-agent-menu.sh` (bash) after any change to the scripts, and
 `tests/test-restore-record.ps1` and `tests/test-restore-record.sh` after a
-change to the record scripts.
+change to the record scripts, and `tests/test-restore-due.ps1` and
+`tests/test-restore-due.sh` after a change to the selector.
