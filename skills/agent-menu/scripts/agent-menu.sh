@@ -22,8 +22,9 @@
 #                                            (with an agent whose block has new_project, the
 #                                            pinned `+ new project` row comes first)
 #   agent-menu.sh --entries                  print the home screen's entries: key TAB folder
-#   agent-menu.sh --sessions <agent>         print the session list: id TAB folder TAB branch TAB title
-#                                            (nothing when the agent's list is off)
+#   agent-menu.sh --sessions <agent>         print the session list: id TAB folder TAB branch TAB title,
+#                                            `(open) ` before the title of a chat open in another
+#                                            tab (nothing when the agent's list is off)
 #
 # Home screen: Home (`new` in $HOME, selected when the menu opens), Resume (`resume_all`,
 # else `resume`, in $HOME), Project... (the project view). With `start_in: projects_root`
@@ -38,7 +39,10 @@
 # Claude Code's session store: title, folder, age, branch. Type to filter, Enter reopens the
 # chat in the folder it was started in (the `resume` line plus the session id), Tab picks
 # another folder from the project view and reopens it there, Esc goes back. With no readable
-# chats, Resume runs the plain resume line as before.
+# chats, Resume runs the plain resume line as before. A chat still running in another tab (the
+# open-chat record plus a live process check) is marked "(open)"; the list starts on the newest
+# chat that is not, and Enter or Tab on an open one asks first: y opens a second copy, any
+# other key goes back.
 #
 # Self-refresh: the installed copy carries plugin-source.txt (written by setup). When the
 # plugin it came from has a newer version, the menu copies the newer script over itself and
@@ -536,6 +540,74 @@ session_folder() {
   printf '%s\n' "$c"
 }
 
+# --- Chats open in another tab. The session list marks a chat "(open)" when the open-chat
+# record (restore-record.sh) shows it running in a Warp tab now: its record is the newest of
+# its chat process (not superseded), has no end, and its chat process is alive - a process
+# with the record's chat_pid whose start time matches chat_start, within restore-due.sh's
+# tolerance (a missing start matches on the process id alone). A chat whose process is an
+# ancestor of the menu itself is the current tab and is never marked. The record is read
+# through restore-due.sh, installed next to this script; without it, or with no record that
+# could be open, nothing is marked and no process snapshot is taken.
+
+# process_snapshot: one `<pid> TAB <parent pid> TAB <start>` line per process from a single
+# `ps` call, the start being ps's lstart text. AGENT_MENU_PROCESS_SNAPSHOT (tests only) names
+# a file standing in for it, the start in UTC ISO-8601 (or -). Git Bash's ps has no -o, so
+# there the snapshot is empty and nothing is marked.
+process_snapshot() {
+  if [ -n "${AGENT_MENU_PROCESS_SNAPSHOT:-}" ]; then cat "$AGENT_MENU_PROCESS_SNAPSHOT" 2>/dev/null; return 0; fi
+  LC_ALL=C ps -A -o pid= -o ppid= -o lstart= 2>/dev/null |
+    awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { print $1 "\t" $2 "\t" $3 " " $4 " " $5 " " $6 " " $7 }'
+}
+
+# start_ms <start>: REPLY = a process start (UTC ISO-8601, or lstart text, which goes through
+# `date` as restore-record.sh reads it) in milliseconds since 1970; exit 1 when unreadable.
+start_ms() {
+  local e
+  case "$1" in ''|-) return 1 ;; [0-9][0-9][0-9][0-9]-*T*) rd_iso_ms "$1"; return ;; esac
+  e="$(LC_ALL=C date -d "$1" +%s 2>/dev/null)" || e="$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$1" +%s 2>/dev/null)" || return 1
+  [[ "$e" =~ ^[0-9]+$ ]] || return 1
+  REPLY=$((e * 1000))
+}
+
+# open_chat_ids <open-chats folder> [<self pid>]: the session ids of the chats open in another
+# tab, one per line. The self pid (default: this shell) is where the current tab's ancestry
+# starts; tests pass another.
+open_chat_ids() {
+  local dir="$1" self="${2:-$$}" here="." i want="" alive pid st ms
+  case "${BASH_SOURCE[0]}" in */*) here="${BASH_SOURCE[0]%/*}" ;; esac
+  [ -d "$dir" ] && [ -f "$here/restore-due.sh" ] || return 0
+  # shellcheck source=restore-due.sh
+  . "$here/restore-due.sh" || return 0
+  rd_read_open_chats "$dir"
+  rd_chat_tabs
+  for ((i = 0; i < CR_N; i++)); do
+    [ -z "${CR_SUP[i]}" ] && [ -z "${CR_END_MS[i]}" ] && [ -n "${CR_CPID[i]}" ] && want="$want ${CR_CPID[i]}"
+  done
+  [ -n "$want" ] || return 0
+  # The wanted chat processes that are alive and outside the current tab: `pid TAB start`.
+  alive="$(process_snapshot | awk -F $'\t' -v self="$self" -v want="$want" '
+    { ppid[$1] = $2; st[$1] = $3 }
+    END {
+      p = self
+      for (n = 0; n < 64 && (p in ppid); n++) { mine[p] = 1; if (ppid[p] == p) break; p = ppid[p] }
+      k = split(want, w, " ")
+      for (j = 1; j <= k; j++) if ((w[j] in ppid) && !(w[j] in mine) && !(w[j] in done)) { done[w[j]] = 1; print w[j] "\t" st[w[j]] }
+    }')"
+  [ -n "$alive" ] || return 0
+  for ((i = 0; i < CR_N; i++)); do
+    [ -z "${CR_SUP[i]}" ] && [ -z "${CR_END_MS[i]}" ] && [ -n "${CR_CPID[i]}" ] || continue
+    while IFS=$'\t' read -r pid st; do
+      [ "$pid" = "${CR_CPID[i]}" ] || continue
+      ms=""; start_ms "$st" && ms="$REPLY"
+      rd_same_process "${CR_CPID[i]}" "${CR_CSTART_MS[i]}" "$pid" "$ms" && printf '%s\n' "${CR_ID[i]}"
+      break
+    done <<EOF
+$alive
+EOF
+  done
+  return 0
+}
+
 # --- Self-refresh. Setup writes plugin-source.txt next to the installed script:
 #   plugin: <the plugin folder it was copied from>   name: <plugin>   version: <version>
 # At start the installed menu looks for a newer copy of that plugin: the recorded folder
@@ -877,10 +949,13 @@ EOF
 # session_picker: the session list (SESSIONS, list_sessions rows). Sets SESSION_IDX (an
 # index into SESSIONS) and SESSION_OTHER (1: Tab, pick another folder), or SESSION_IDX=""
 # on Esc; SESSION_RELOAD=1 when Shift+M changed the mode (the caller reloads and reopens).
-# Filters on title and folder.
+# Filters on title and folder. A chat in OPEN_IDS (still running in another tab; newline
+# separated, newline first and last) is marked "(open)"; the list starts on the newest chat
+# that is not, and Enter or Tab on an open one asks first: only y goes on.
+OPEN_IDS=$'\n'
 session_picker() {
   SESSION_RELOAD=0
-  local ids=() cwds=() branches=() ages=() titles=() folders=() line rest now
+  local ids=() cwds=() branches=() ages=() titles=() folders=() opens=() line rest now
   now="$(date +%s)"
   for line in "${SESSIONS[@]}"; do
     ids+=("${line%%	*}"); rest="${line#*	}"
@@ -888,8 +963,12 @@ session_picker() {
     branches+=("${rest%%	*}"); rest="${rest#*	}"
     ages+=("$(format_age $((now - ${rest%%	*})))"); titles+=("${rest#*	}")
     folders+=("$(session_folder "${cwds[${#cwds[@]} - 1]}" "$ROOT")")
+    case "$OPEN_IDS" in *$'\n'"${line%%	*}"$'\n'*) opens+=(1) ;; *) opens+=(0) ;; esac
   done
-  local filter="" sel=0 offset=0 nrows i r j view=() rows more text
+  local filter="" sel=0 offset=0 nrows i r j view=() rows more text title asking=""
+  # After a tab is closed by accident the newest chat not open is the one just closed, so
+  # Enter alone brings it back.
+  for ((i = 0; i < ${#ids[@]}; i++)); do [ "${opens[$i]}" = 0 ] && { sel=$i; break; }; done
   nrows=$((TTY_H - 8)); [ "$nrows" -gt 15 ] && nrows=15; [ "$nrows" -lt 3 ] && nrows=3
   shopt -s nocasematch
   while :; do
@@ -905,7 +984,8 @@ session_picker() {
       i=$((offset + r))
       if [ "$i" -lt "${#view[@]}" ]; then
         j="${view[$i]}"
-        text="$(printf '%-50s %-24s %4s  %s' "${titles[$j]}" "${folders[$j]}" "${ages[$j]}" "${branches[$j]}")"
+        title="${titles[$j]}"; [ "${opens[$j]}" = 1 ] && title="(open) $title"
+        text="$(printf '%-50s %-24s %4s  %s' "$title" "${folders[$j]}" "${ages[$j]}" "${branches[$j]}")"
         if [ "$i" = "$sel" ]; then rows+=(" > $text"); else rows+=("   $text"); fi
       else
         rows+=("")
@@ -916,10 +996,21 @@ session_picker() {
     elif [ "${#ids[@]}" -eq 0 ]; then rows+=("   no chats in this mode's store")
     elif [ "${#view[@]}" -eq 0 ]; then rows+=("   no match")
     else rows+=(""); fi
-    rows+=(" filter: ${filter}_" " type to filter   Up/Down move   Enter reopen in its folder   Tab another folder   ${MODE_KEY_PICK}Esc back")
+    if [ -n "$asking" ]; then rows+=(" filter: ${filter}_" " this chat is open in another tab:   y open a second copy here   any other key back")
+    else rows+=(" filter: ${filter}_" " type to filter   Up/Down move   Enter reopen in its folder   Tab another folder   ${MODE_KEY_PICK}Esc back"); fi
     with_mode_row "Shift+M: next mode" "${rows[@]}"
     draw "${ROWS[@]}"
     read_key
+    # A second copy of a running chat would write to the same transcript: y opens it anyway (a
+    # Warp tab cannot be focused from here), any other key goes back.
+    if [ -n "$asking" ]; then
+      if [ "$KEY" = char:y ] || [ "$KEY" = char:Y ]; then
+        shopt -u nocasematch; clear_region
+        SESSION_IDX="${view[$sel]}"; SESSION_OTHER=0; [ "$asking" = tab ] && SESSION_OTHER=1
+        return
+      fi
+      asking=""; continue
+    fi
     case "$KEY" in
       up) [ "$sel" -gt 0 ] && sel=$((sel - 1)) ;;
       down) [ "$sel" -lt $(( ${#view[@]} - 1 )) ] && sel=$((sel + 1)) ;;
@@ -927,6 +1018,7 @@ session_picker() {
       esc) shopt -u nocasematch; clear_region; SESSION_IDX=""; return ;;
       enter|tab)
         if [ "${#view[@]}" -gt 0 ]; then
+          if [ "${opens[${view[$sel]}]}" = 1 ]; then asking="$KEY"; continue; fi
           shopt -u nocasematch; clear_region
           SESSION_IDX="${view[$sel]}"; SESSION_OTHER=0; [ "$KEY" = tab ] && SESSION_OTHER=1
           return
@@ -994,10 +1086,13 @@ EOF
       [ -n "${2:-}" ] || { echo "usage: agent-menu.sh --sessions <agent>" >&2; return 2; }
       cfg_has_block "$2" || return 0
       if [ -n "$(session_list_kind "$2" "$am")" ]; then
+        local open_ids
+        open_ids=$'\n'"$(open_chat_ids "$(menu_dir)/open-chats")"$'\n'
         list_sessions 40 "$(sessions_dir "$2" "$am")" | while IFS= read -r line; do
-          local id="${line%%	*}" rest="${line#*	}" cwd branch
-          cwd="${rest%%	*}"; rest="${rest#*	}"; branch="${rest%%	*}"; rest="${rest#*	}"
-          printf '%s\t%s\t%s\t%s\n' "$id" "$cwd" "$branch" "${rest#*	}"
+          local id="${line%%	*}" rest="${line#*	}" cwd branch title
+          cwd="${rest%%	*}"; rest="${rest#*	}"; branch="${rest%%	*}"; rest="${rest#*	}"; title="${rest#*	}"
+          case "$open_ids" in *$'\n'"$id"$'\n'*) title="(open) $title" ;; esac
+          printf '%s\t%s\t%s\t%s\n' "$id" "$cwd" "$branch" "$title"
         done
       fi
       return 0 ;;
@@ -1029,6 +1124,8 @@ EOF
       resume)
         if [ -n "$SESSION_KIND" ]; then
           load_sessions
+          # The "(open)" marks, read once per Resume.
+          OPEN_IDS=$'\n'"$(open_chat_ids "$(menu_dir)/open-chats")"$'\n'
           if [ "${#SESSIONS[@]}" -gt 0 ]; then
             while :; do
               session_picker

@@ -13,7 +13,7 @@ scripts="$here/../scripts"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" AGENT_MENU_DIR="$work/menu" WARP_TAB_CONFIGS_DIR="$work/tab_configs"
-unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED
+unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED AGENT_MENU_PROCESS_SNAPSHOT
 mkdir -p "$HOME" "$AGENT_MENU_DIR" "$WARP_TAB_CONFIGS_DIR"
 # shellcheck source=../scripts/agent-menu.sh
 . "$scripts/agent-menu.sh"
@@ -224,6 +224,64 @@ cp "$work/agents.base" "$AGENT_MENU_DIR/agents.yaml"
 mkdir -p "$work/claude-empty/projects"
 check session-list-empty-falls-back "cd -- '$HOME' && claude --fixture-flag --resume" "$(CLAUDE_CONFIG_DIR="$work/claude-empty" session claude "$DOWN$ENTER")"
 check session-list-missing-store-falls-back "cd -- '$HOME' && claude --fixture-flag --resume" "$(CLAUDE_CONFIG_DIR="$work/no-claude" session claude "$DOWN$ENTER")"
+
+# --- 4b2. Chats open in another tab: fixture open-chat records beside a fake process snapshot
+# (AGENT_MENU_PROCESS_SNAPSHOT). Each record is open only while it is its chat process's
+# newest, has no end, and a live process has its chat_pid and chat_start.
+printf '%s\n' "7000	1	2026-11-29T09:00:00.000Z" "9101	8101	2026-11-29T10:00:00.400Z" "9102	8102	2026-11-29T10:00:02.000Z" \
+  "9104	8104	2026-11-29T11:00:00.000Z" "9105	8105	2026-11-29T10:00:05.000Z" "8101	7000	-" "8102	7000	-" "8104	7000	-" \
+  "8105	7000	-" "501	9105	2026-11-29T10:30:00.000Z" "500	501	2026-11-29T10:30:01.000Z" > "$work/snapshot.tsv"
+# 9101 and 9102 are chats (9101's record has whole seconds), 9104 got a closed chat's pid back,
+# and 9105 is a chat above the menu's own process 500 (the current tab).
+export AGENT_MENU_PROCESS_SNAPSHOT="$work/snapshot.tsv"
+ocrec() { # ocrec <dir> <id> <chat pid> <chat start> <last start> [<end>]: one open-chat record
+  local end=null reason=null
+  [ -z "${6:-}" ] || { end="\"$6\""; reason='"prompt_input_exit"'; }
+  mkdir -p "$1"
+  printf '{\n  "version": 1,\n  "session_id": "%s",\n  "harness": "claude",\n  "folder": "%s",\n  "entry": "claude",\n  "mode": null,\n  "first_start": "2026-11-29T10:00:01.000Z",\n  "last_start": "%s",\n  "last_start_source": "startup",\n  "chat_pid": %s,\n  "chat_start": "%s",\n  "warp_pid": 7000,\n  "warp_start": "2026-11-29T09:00:00.000Z",\n  "end": %s,\n  "end_reason": %s\n}\n' \
+    "$2" "$(jesc "$root")" "$5" "$3" "$4" "$end" "$reason" > "$1/$2.json"
+}
+open_list() { open_chat_ids "$1" "${2:-12345}" | LC_ALL=C sort | paste -sd, -; }
+# Two chats open, one just closed: the two are marked, the closed one is the top unmarked row
+# and the row the list starts on, so Enter alone reopens it.
+oc="$AGENT_MENU_DIR/open-chats"
+ocrec "$oc" s-ai 9101 2026-11-29T10:00:00.000Z 2026-11-29T10:00:01.000Z
+ocrec "$oc" s-noai 9102 2026-11-29T10:00:02.000Z 2026-11-29T10:00:03.000Z
+ocrec "$oc" s-array 9103 2026-11-29T10:00:04.000Z 2026-11-29T10:00:05.000Z 2026-11-29T10:20:00.000Z
+check open-two-open-one-closed "s-ai	$root/alpha	feature/x	(open) Second title
+s-noai	$root/gamma		(open) the last prompt
+s-array	$root		array text with newline
+$(printf '%s\n' "$expected" | tail -n 4)" "$(bash "$scripts/agent-menu.sh" --sessions claude)"
+check open-ids "s-ai,s-noai" "$(open_list "$oc")"
+check session-open-starts-on-closed "cd -- '$root' && claude --fixture-flag --resume s-array" "$(session claude "$DOWN$ENTER$ENTER")"
+check session-open-marked-screen "yes" "$(grep -qF '(open) Second title' "$work/screen" && grep -qF '(open) the last prompt' "$work/screen" && echo yes || echo no)"
+# Picking an open chat asks first: any key but y goes back to the list, y opens it anyway,
+# with Enter in its own folder or with Tab in another.
+check session-open-asks-then-back "cd -- '$root' && claude --fixture-flag --resume s-array" "$(session claude "$DOWN$ENTER$UP$UP${ENTER}n$DOWN$DOWN$ENTER")"
+check session-open-asks-screen "yes" "$(grep -qF 'this chat is open in another tab' "$work/screen" && echo yes || echo no)"
+check session-open-confirmed "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai" "$(session claude "$DOWN$ENTER$UP$UP${ENTER}y")"
+check session-open-tab-confirmed "cd -- '$root/gamma' && claude --fixture-flag --resume s-ai" "$(session claude "$DOWN$ENTER$UP$UP${TAB}ygam$ENTER")"
+# A /clear or in-chat /resume in one tab: the older session id of the same chat process is
+# superseded, not open; the tab's newest id is.
+ocrec "$work/oc-superseded" s-old 9102 2026-11-29T10:00:02.000Z 2026-11-29T10:01:00.000Z
+ocrec "$work/oc-superseded" s-new 9102 2026-11-29T10:00:02.000Z 2026-11-29T10:05:00.000Z
+check open-superseded "s-new" "$(open_list "$work/oc-superseded")"
+# A dead process with no end (Warp cut off, or a failed end hook): not open.
+ocrec "$work/oc-dead" s-dead 9103 2026-11-29T10:00:04.000Z 2026-11-29T10:00:05.000Z
+check open-dead-process "" "$(open_list "$work/oc-dead")"
+# The chat's pid reused by a later process (start time an hour off): not open.
+ocrec "$work/oc-reused" s-reused 9104 2026-11-29T10:00:00.000Z 2026-11-29T10:00:01.000Z
+check open-pid-reused "" "$(open_list "$work/oc-reused")"
+# An end recorded while the process lingers: closed, not open.
+ocrec "$work/oc-ended" s-ended 9102 2026-11-29T10:00:02.000Z 2026-11-29T10:00:03.000Z 2026-11-29T10:10:00.000Z
+check open-ended-alive "" "$(open_list "$work/oc-ended")"
+# The chat in the current tab's own ancestry is never marked; seen from elsewhere it is.
+ocrec "$work/oc-self" s-self 9105 2026-11-29T10:00:05.000Z 2026-11-29T10:00:06.000Z
+check open-own-ancestry "|s-self" "$(open_list "$work/oc-self" 500)|$(open_list "$work/oc-self" 12345)"
+# No records folder: nothing is marked and the list is as before.
+rm -rf "$oc"
+check open-no-records-folder "|$expected" "$(open_list "$oc")|$(bash "$scripts/agent-menu.sh" --sessions claude)"
+unset AGENT_MENU_PROCESS_SNAPSHOT
 
 # --- 4c. Modes. No mode lines: no modes, --modes prints nothing, lines unchanged, no mode row.
 check modes-none "||" "$(agent_modes claude)|$(selected_mode claude)|$(bash "$scripts/agent-menu.sh" --modes claude)"

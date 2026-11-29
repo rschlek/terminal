@@ -29,7 +29,9 @@
   An agent block may carry `session_list` (claude | off): with `claude` the menu's
   Resume lists past chats from every folder, read from Claude Code's session
   store; a block named `claude` gets it by default, every other block `off`.
-  `sessions` names that store's projects folder when it is not the default.
+  `sessions` names that store's projects folder when it is not the default. The
+  list marks a chat still running in another tab "(open)", from the open-chat
+  record and the live processes; see Get-OpenChatIds.
 
   MODES. A block may list `mode: <name>` lines, one per mode, in the order the
   menu cycles them (M on the home screen, Shift+M in the pickers). The first
@@ -516,6 +518,117 @@ function Format-SessionFolder([string]$Cwd, [string]$Root) {
         if ($rel -ne '') { return $rel }
     }
     return $Cwd
+}
+
+# --- Chats open in another tab. The session list marks a chat "(open)" when the open-chat
+# record (restore-record.ps1) shows it running in a Warp tab now: its record is the newest of
+# its chat process (not superseded), has no end, and its chat process is alive - a process
+# with the record's chat_pid whose start time matches chat_start, within restore-due.ps1's
+# tolerance (a missing start matches on the process id alone). A chat whose process is an
+# ancestor of the menu itself is the current tab and is never marked. The record is read
+# through restore-due.ps1, installed next to this file; without it, or with no record that
+# could be open, nothing is marked and no process snapshot is taken.
+
+# One process snapshot, @{ <pid as Int64> = @{ Parent; StartMs } } (StartMs: milliseconds
+# since 1970 UTC, or $null): one CIM Win32_Process query, matched in memory afterwards.
+# AGENT_MENU_PROCESS_SNAPSHOT (tests only) names a file standing in for it, one
+# `<pid><TAB><parent pid><TAB><start, UTC ISO-8601 or ->` line per process.
+function ConvertTo-UnixMs([datetime]$Utc) { return [int64][Math]::Floor(($Utc.Ticks - 621355968000000000) / 10000) }
+function Get-ProcessSnapshot {
+    $snap = @{}
+    if ($env:AGENT_MENU_PROCESS_SNAPSHOT) {
+        foreach ($line in [System.IO.File]::ReadAllLines($env:AGENT_MENU_PROCESS_SNAPSHOT)) {
+            $f = $line.Split("`t")
+            if ($f.Count -lt 2 -or $f[0] -notmatch '^\d+$' -or $f[1] -notmatch '^\d+$') { continue }
+            $start = $null
+            if ($f.Count -gt 2 -and $f[2] -match '^\d{4}-') {
+                $start = ConvertTo-UnixMs ([datetime]::Parse($f[2], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal'))
+            }
+            $snap[[int64]$f[0]] = @{ Parent = [int64]$f[1]; StartMs = $start }
+        }
+        return $snap
+    }
+    foreach ($p in Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate) {
+        $start = $null
+        if ($p.CreationDate) { $start = ConvertTo-UnixMs $p.CreationDate.ToUniversalTime() }
+        $snap[[int64]$p.ProcessId] = @{ Parent = [int64]$p.ParentProcessId; StartMs = $start }
+    }
+    return $snap
+}
+
+# The session ids of the chats open in another tab, as an ordinal set. -Dir is the open-chats
+# folder; -SelfPid the process whose ancestry is the current tab (tests pass another).
+function Get-OpenChatIds([string]$Dir = (Join-Path (Get-AgentMenuDir) 'open-chats'), [int64]$SelfPid = $PID) {
+    $open = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    try {
+        $due = Join-Path $PSScriptRoot 'restore-due.ps1'
+        if (-not [System.IO.Directory]::Exists($Dir) -or -not [System.IO.File]::Exists($due)) { return , $open }
+        . $due      # defines Read-OpenChats, Get-ChatTabs and Test-SameProcess here; runs nothing
+        $live = @(Get-ChatTabs @(Read-OpenChats $Dir) | Where-Object { $null -eq $_.end_ms -and $null -ne $_.chat_pid })
+        if ($live.Count -eq 0) { return , $open }
+        $snap = Get-ProcessSnapshot
+        # The current tab: the menu's own process and its parents. On Windows a parent id can
+        # outlive its process and be reused, so the walk stops at a parent younger than its child.
+        $mine = New-Object 'System.Collections.Generic.HashSet[int64]'
+        $cur = $SelfPid
+        for ($n = 0; $n -lt 64 -and $snap.ContainsKey($cur); $n++) {
+            [void]$mine.Add($cur)
+            $parent = $snap[$cur].Parent
+            if ($parent -eq $cur -or -not $snap.ContainsKey($parent)) { break }
+            if ($null -ne $snap[$parent].StartMs -and $null -ne $snap[$cur].StartMs -and $snap[$parent].StartMs -gt $snap[$cur].StartMs) { break }
+            $cur = $parent
+        }
+        foreach ($r in $live) {
+            $chatPid = [int64]$r.chat_pid
+            if (-not $snap.ContainsKey($chatPid) -or $mine.Contains($chatPid)) { continue }
+            if (Test-SameProcess $chatPid $r.chat_start_ms $chatPid $snap[$chatPid].StartMs) { [void]$open.Add($r.session_id) }
+        }
+    } catch { }
+    return , $open
+}
+
+# Get-OpenChatIds takes about half a second on Windows, most of it the CIM query, so the menu
+# starts it on a background runspace when Resume is picked and collects it once the session
+# store has been read; the two overlap. Receive-OpenChatIds returns the set, and runs
+# Get-OpenChatIds in line when the runspace could not be started or failed.
+function Start-OpenChatIds {
+    try {
+        $shell = [powershell]::Create()
+        [void]$shell.AddScript('param($Config, $SelfPid) . $Config; foreach ($id in (Get-OpenChatIds -SelfPid $SelfPid)) { $id }')
+        [void]$shell.AddArgument((Join-Path $PSScriptRoot 'agent-config.ps1')).AddArgument([int64]$PID)
+        return @{ Shell = $shell; Pending = $shell.BeginInvoke() }
+    } catch { return $null }
+}
+function Receive-OpenChatIds($Started) {
+    if ($null -ne $Started) {
+        try {
+            $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+            foreach ($id in $Started.Shell.EndInvoke($Started.Pending)) { [void]$set.Add([string]$id) }
+            if (-not $Started.Shell.HadErrors) { return , $set }
+        } catch { } finally { $Started.Shell.Dispose() }
+    }
+    return , (Get-OpenChatIds)
+}
+
+# Sets Open on each session row (open in another tab) and returns the row the list starts on:
+# the newest one that is not open. After a tab is closed by accident that is the chat just
+# closed, so Enter alone brings it back. 0 when every row is open.
+function Set-OpenChatMarks($Rows, $OpenIds) {
+    $start = -1
+    $i = 0
+    foreach ($row in @($Rows)) {
+        $isOpen = ($null -ne $OpenIds -and $OpenIds.Contains([string]$row.Id))
+        $row | Add-Member -NotePropertyName Open -NotePropertyValue $isOpen -Force
+        if ($start -lt 0 -and -not $isOpen) { $start = $i }
+        $i++
+    }
+    return [Math]::Max(0, $start)
+}
+
+# A row's title as the list shows it, "(open) " in front for a chat open in another tab.
+function Format-SessionRowTitle($Row) {
+    if ($Row.Open) { return "(open) $($Row.Title)" }
+    return $Row.Title
 }
 
 # The line that reopens one chat: the agent's `resume` line (the mode's, with a mode)

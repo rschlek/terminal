@@ -19,8 +19,8 @@ $ErrorActionPreference = "Stop"
 $scripts = Join-Path $PSScriptRoot "..\scripts"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED }
-Remove-Item Env:\AGENT_MENU_REFRESHED -ErrorAction SilentlyContinue
+$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED; AGENT_MENU_PROCESS_SNAPSHOT = $env:AGENT_MENU_PROCESS_SNAPSHOT }
+Remove-Item Env:\AGENT_MENU_REFRESHED, Env:\AGENT_MENU_PROCESS_SNAPSHOT -ErrorAction SilentlyContinue
 # Never read the user's real session store: point Claude Code's config dir into the temp folder.
 $env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude-none"
 $env:AGENT_MENU_DIR = Join-Path $WorkDir "menu"
@@ -197,6 +197,83 @@ $kinds += "|$(Get-SessionListKind $c3 'claude')|$(Get-SessionListKind $c3 'codex
 Report "sessions-kind-default-and-keys" ($kinds -ceq 'claude|||claude') $kinds
 $env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude-empty"
 Report "sessions-missing-store" (@(& $menu claude -Sessions).Count -eq 0) ""
+
+# --- 4b2. Chats open in another tab: fixture open-chat records beside a fake process snapshot
+# (AGENT_MENU_PROCESS_SNAPSHOT). Each record is open only while it is its chat process's
+# newest, has no end, and a live process has its chat_pid and chat_start.
+$env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude"
+$snapFile = Join-Path $WorkDir 'snapshot.tsv'
+Write-Text $snapFile ((@(
+    "7000`t1`t2026-11-29T09:00:00.000Z",          # Warp
+    "9101`t8101`t2026-11-29T10:00:00.400Z",       # a chat; its record has whole seconds
+    "9102`t8102`t2026-11-29T10:00:02.000Z",       # a chat
+    "9104`t8104`t2026-11-29T11:00:00.000Z",       # a process that got a closed chat's pid back
+    "9105`t8105`t2026-11-29T10:00:05.000Z",       # a chat above the menu (the current tab)
+    "8101`t7000`t-", "8102`t7000`t-", "8104`t7000`t-", "8105`t7000`t-",
+    "501`t9105`t2026-11-29T10:30:00.000Z", "500`t501`t2026-11-29T10:30:01.000Z"
+) -join "`n") + "`n")
+$env:AGENT_MENU_PROCESS_SNAPSHOT = $snapFile
+function New-OpenChat([string]$Dir, [string]$Id, [int64]$ChatPid, [string]$ChatStart, [string]$LastStart, [string]$End = '') {
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $endJson = 'null'; $reason = 'null'
+    if ($End) { $endJson = "`"$End`""; $reason = '"prompt_input_exit"' }
+    Write-Text (Join-Path $Dir "$Id.json") (@('{', "  `"version`": 1,", "  `"session_id`": `"$Id`",", '  "harness": "claude",',
+        "  `"folder`": `"$(JEsc $root)`",", '  "entry": "claude",', '  "mode": null,', '  "first_start": "2026-11-29T10:00:01.000Z",',
+        "  `"last_start`": `"$LastStart`",", '  "last_start_source": "startup",', "  `"chat_pid`": $ChatPid,", "  `"chat_start`": `"$ChatStart`",",
+        '  "warp_pid": 7000,', '  "warp_start": "2026-11-29T09:00:00.000Z",', "  `"end`": $endJson,", "  `"end_reason`": $reason", '}') -join "`n")
+}
+function Get-OpenList([string]$Dir, [int64]$SelfPid = 12345) { $set = Get-OpenChatIds $Dir $SelfPid; return ((@($set) | Sort-Object) -join ',') }
+# Two chats open, one just closed: the two are marked, the closed one is the top unmarked row
+# and the row the list starts on, so Enter alone reopens it.
+$oc = Join-Path $env:AGENT_MENU_DIR 'open-chats'
+New-OpenChat $oc 's-ai' 9101 '2026-11-29T10:00:00.000Z' '2026-11-29T10:00:01.000Z'
+New-OpenChat $oc 's-noai' 9102 '2026-11-29T10:00:02.000Z' '2026-11-29T10:00:03.000Z'
+New-OpenChat $oc 's-array' 9103 '2026-11-29T10:00:04.000Z' '2026-11-29T10:00:05.000Z' '2026-11-29T10:20:00.000Z'
+$got = @(& $menu claude -Sessions)
+$want = @("s-ai`t$ra`tfeature/x`t(open) Second title", "s-noai`t$rg`t`t(open) the last prompt", "s-array`t$root`t`tarray text with newline") + $expected[3..6]
+Report "open-two-open-one-closed" (($got -join "`n") -ceq ($want -join "`n")) ($got -join ' | ')
+Report "open-ids" ((Get-OpenList $oc) -ceq 's-ai,s-noai') (Get-OpenList $oc)
+# The menu reads them on a background runspace while it reads the store; same answer, and in
+# line when there is no runspace.
+$bg = Receive-OpenChatIds (Start-OpenChatIds); $inline = Receive-OpenChatIds $null
+Report "open-ids-background" (((@($bg) | Sort-Object) -join ',') -ceq 's-ai,s-noai' -and ((@($inline) | Sort-Object) -join ',') -ceq 's-ai,s-noai') "$(@($bg) -join ',') / $(@($inline) -join ',')"
+$rowsO = Get-ClaudeSessions $P
+$startRow = Set-OpenChatMarks $rowsO (Get-OpenChatIds $oc 12345)
+Report "open-starts-on-closed" (($startRow -eq 2) -and ($rowsO[2].Id -ceq 's-array') -and -not $rowsO[2].Open) "start $startRow"
+Report "open-row-title" (((Format-SessionRowTitle $rowsO[0]) -ceq '(open) Second title') -and ((Format-SessionRowTitle $rowsO[2]) -ceq 'array text with newline')) (Format-SessionRowTitle $rowsO[0])
+$allOpen = New-Object 'System.Collections.Generic.HashSet[string]'
+foreach ($r in $rowsO) { [void]$allOpen.Add($r.Id) }
+Report "open-all-open-starts-first" ((Set-OpenChatMarks $rowsO $allOpen) -eq 0) ""
+# A /clear or in-chat /resume in one tab: the older session id of the same chat process is
+# superseded, not open; the tab's newest id is.
+$d = Join-Path $WorkDir 'oc-superseded'
+New-OpenChat $d 's-old' 9102 '2026-11-29T10:00:02.000Z' '2026-11-29T10:01:00.000Z'
+New-OpenChat $d 's-new' 9102 '2026-11-29T10:00:02.000Z' '2026-11-29T10:05:00.000Z'
+Report "open-superseded" ((Get-OpenList $d) -ceq 's-new') (Get-OpenList $d)
+# A dead process with no end (Warp cut off, or a failed end hook): not open.
+$d = Join-Path $WorkDir 'oc-dead'
+New-OpenChat $d 's-dead' 9103 '2026-11-29T10:00:04.000Z' '2026-11-29T10:00:05.000Z'
+Report "open-dead-process" ((Get-OpenList $d) -ceq '') (Get-OpenList $d)
+# The chat's pid reused by a later process (start time an hour off): not open.
+$d = Join-Path $WorkDir 'oc-reused'
+New-OpenChat $d 's-reused' 9104 '2026-11-29T10:00:00.000Z' '2026-11-29T10:00:01.000Z'
+Report "open-pid-reused" ((Get-OpenList $d) -ceq '') (Get-OpenList $d)
+# An end recorded while the process lingers: closed, not open.
+$d = Join-Path $WorkDir 'oc-ended'
+New-OpenChat $d 's-ended' 9102 '2026-11-29T10:00:02.000Z' '2026-11-29T10:00:03.000Z' '2026-11-29T10:10:00.000Z'
+Report "open-ended-alive" ((Get-OpenList $d) -ceq '') (Get-OpenList $d)
+# The chat in the current tab's own ancestry is never marked; seen from elsewhere it is.
+$d = Join-Path $WorkDir 'oc-self'
+New-OpenChat $d 's-self' 9105 '2026-11-29T10:00:05.000Z' '2026-11-29T10:00:06.000Z'
+Report "open-own-ancestry" (((Get-OpenList $d 500) -ceq '') -and ((Get-OpenList $d 12345) -ceq 's-self')) "$(Get-OpenList $d 500) / $(Get-OpenList $d 12345)"
+# No records folder: nothing is marked and the list is as before.
+Remove-Item -Recurse -Force -LiteralPath $oc
+Report "open-no-records-folder" (((Get-OpenList $oc) -ceq '') -and ((@(& $menu claude -Sessions) -join "`n") -ceq ($expected -join "`n"))) ""
+Remove-Item Env:\AGENT_MENU_PROCESS_SNAPSHOT
+# Picking an "(open)" chat asks first and only y goes on; the key loop needs a console, so the
+# scripted bash sessions cover it, and here the menu is checked to route picks through it.
+$menuText = [System.IO.File]::ReadAllText((Join-Path $scripts 'agent-menu.ps1'))
+Report "open-pick-asks-first" ($menuText.Contains('if ($pick.Item.Open) { $asking = $pick }') -and $menuText.Contains('if ("$($key.KeyChar)" -ieq ''y'') { Close-Region; return $asking }')) ""
 
 # --- 4c. Modes. No mode lines: no modes, -Modes prints nothing, the lines are unchanged.
 $env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude"

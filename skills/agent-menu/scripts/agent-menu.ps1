@@ -34,7 +34,10 @@
   to filter, Enter reopens the chat in the folder it was started in (the
   `resume` line plus the session id), Tab picks another folder from the project
   view and reopens it there, Esc goes back. With no readable chats, Resume runs
-  the plain resume line as before.
+  the plain resume line as before. A chat still running in another tab (the
+  open-chat record plus a live process check) is marked "(open)"; the list
+  starts on the newest chat that is not, and Enter or Tab on an open one asks
+  first: y opens a second copy, any other key goes back.
 
   Modes: when the agent's block lists `mode:` lines, a mode line at the top of
   every screen shows the modes, the selected one in brackets (the first mode in
@@ -67,7 +70,8 @@
                                    one `<key><TAB><folder>` row each
     -Sessions                      print the agent's session list, one
                                    `<id><TAB><folder><TAB><branch><TAB><title>` row
-                                   each (nothing when the list is off)
+                                   each, `(open) ` before the title of a chat open in
+                                   another tab (nothing when the list is off)
     -Modes                         print the agent's modes in order, one
                                    `<mode><TAB><selected><TAB><session store>` row
                                    each, <selected> being `*` for the remembered one
@@ -156,8 +160,10 @@ if ($Entries) {
 }
 if ($Sessions) {
     if ($sessionKind -eq 'claude') {
+        $openStart = Start-OpenChatIds
         $sessionRows = Get-ClaudeSessions (Get-SessionsDir $config $Agent $agentMode)
-        foreach ($s in $sessionRows) { "{0}`t{1}`t{2}`t{3}" -f $s.Id, $s.Cwd, $s.Branch, $s.Title }
+        [void](Set-OpenChatMarks $sessionRows (Receive-OpenChatIds $openStart))
+        foreach ($s in $sessionRows) { "{0}`t{1}`t{2}`t{3}" -f $s.Id, $s.Cwd, $s.Branch, (Format-SessionRowTitle $s) }
     }
     return
 }
@@ -347,18 +353,21 @@ function Show-ProjectPicker([object[]]$Items, [string]$PickFor = '') {
 }
 
 # --- The session list. Returns @{ Item; Other } (Other: Tab, pick another folder), or
-# $null on Esc. Filters on title and folder.
-function Show-SessionPicker {
+# $null on Esc. Filters on title and folder. A chat in $OpenIds (still running in another
+# tab) is marked "(open)"; Enter or Tab on one asks first, and only y goes on.
+function Show-SessionPicker($OpenIds) {
     $rows = [Math]::Max(3, [Math]::Min(15, [Console]::WindowHeight - 8))
     Open-Region ($rows + 5)
     $filter = ''
     $sel = 0
     $offset = 0
     $Items = $null
+    $asking = $null          # the pick of an "(open)" chat, waiting for y
     [Console]::CursorVisible = $false
     try {
         while ($true) {
-            # (Re)load the selected mode's list: on entry, and after Shift+M.
+            # (Re)load the selected mode's list: on entry, and after Shift+M. It starts on the
+            # newest chat that is not open.
             if ($null -eq $Items) {
                 $Items = Get-ModeSessions
                 $now = [DateTime]::UtcNow
@@ -366,6 +375,7 @@ function Show-SessionPicker {
                     $it | Add-Member -NotePropertyName Folder -NotePropertyValue (Format-SessionFolder $it.Cwd $root) -Force
                     $it | Add-Member -NotePropertyName Age -NotePropertyValue (Format-Age ($now - $it.Modified).TotalSeconds) -Force
                 }
+                $sel = Set-OpenChatMarks $Items $OpenIds
             }
             $view = @($Items | Where-Object { $filter -eq '' -or $_.Title.IndexOf($filter, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $_.Folder.IndexOf($filter, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
             if ($sel -ge $view.Count) { $sel = [Math]::Max(0, $view.Count - 1) }
@@ -378,7 +388,7 @@ function Show-SessionPicker {
                 $i = $offset + $r
                 if ($i -lt $view.Count) {
                     $it = $view[$i]
-                    $text = '{0,-50} {1,-24} {2,4}  {3}' -f $it.Title, $it.Folder, $it.Age, $it.Branch
+                    $text = '{0,-50} {1,-24} {2,4}  {3}' -f (Format-SessionRowTitle $it), $it.Folder, $it.Age, $it.Branch
                     if ($i -eq $sel) { Write-Row (2 + $r) (" > $text") 'White' } else { Write-Row (2 + $r) ("   $text") 'DarkGray' }
                 } else {
                     Write-Row (2 + $r) ''
@@ -390,15 +400,27 @@ function Show-SessionPicker {
             elseif ($view.Count -eq 0) { Write-Row ($rows + 2) '   no match' 'DarkGray' }
             else { Write-Row ($rows + 2) '' }
             Write-Row ($rows + 3) " filter: ${filter}_" 'Green'
-            Write-Row ($rows + 4) " type to filter   Up/Down move   Enter reopen in its folder   Tab another folder   ${modeKeyPick}Esc back" 'DarkGray'
+            if ($null -ne $asking) { Write-Row ($rows + 4) " this chat is open in another tab:   y open a second copy here   any other key back" 'Yellow' }
+            else { Write-Row ($rows + 4) " type to filter   Up/Down move   Enter reopen in its folder   Tab another folder   ${modeKeyPick}Esc back" 'DarkGray' }
 
             $key = [Console]::ReadKey($true)
+            # A second copy of a running chat would write to the same transcript: y opens it
+            # anyway (a Warp tab cannot be focused from here), any other key goes back.
+            if ($null -ne $asking) {
+                if ("$($key.KeyChar)" -ieq 'y') { Close-Region; return $asking }
+                $asking = $null
+                continue
+            }
             if ($key.Key -eq 'UpArrow') { if ($sel -gt 0) { $sel-- } }
             elseif ($key.Key -eq 'DownArrow') { if ($sel -lt $view.Count - 1) { $sel++ } }
             elseif ($key.Key -eq 'Backspace') { if ($filter.Length -gt 0) { $filter = $filter.Substring(0, $filter.Length - 1); $sel = 0 } }
             elseif ($key.Key -eq 'Escape') { Close-Region; return $null }
-            elseif ($key.Key -eq 'Enter') { if ($view.Count -gt 0) { Close-Region; return @{ Item = $view[$sel]; Other = $false } } }
-            elseif ($key.Key -eq 'Tab') { if ($view.Count -gt 0) { Close-Region; return @{ Item = $view[$sel]; Other = $true } } }
+            elseif ($key.Key -eq 'Enter' -or $key.Key -eq 'Tab') {
+                if ($view.Count -gt 0) {
+                    $pick = @{ Item = $view[$sel]; Other = ($key.Key -eq 'Tab') }
+                    if ($pick.Item.Open) { $asking = $pick } else { Close-Region; return $pick }
+                }
+            }
             elseif ("$($key.KeyChar)" -ceq 'M' -and $agentModes.Count -gt 1) { if (Step-AgentMode) { $Items = $null; $sel = 0; $offset = 0 } }
             elseif ("$($key.KeyChar)" -match '^[A-Za-z0-9._ -]$') { $filter += $key.KeyChar; $sel = 0 }
         }
@@ -418,10 +440,14 @@ while ($true) {
     if ($pick -eq 'root') { $launchDir = $root; $launchMode = 'new'; break }
     if ($pick -eq 'home') { $launchDir = $HOME; $launchMode = 'new'; break }
     if ($pick -eq 'resume' -and $sessionKind) {
-        if ((Get-ModeSessions).Count -gt 0) {
+        # The "(open)" marks, read once per Resume while the session store is read.
+        $openStart = Start-OpenChatIds
+        $haveSessions = (Get-ModeSessions).Count -gt 0
+        $openIds = Receive-OpenChatIds $openStart
+        if ($haveSessions) {
             $chosen = $null
             while ($true) {
-                $s = Show-SessionPicker
+                $s = Show-SessionPicker $openIds
                 if ($null -eq $s) { break }
                 if (-not $s.Other) { $chosen = @{ Dir = $s.Item.Cwd; Id = $s.Item.Id }; break }
                 if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
