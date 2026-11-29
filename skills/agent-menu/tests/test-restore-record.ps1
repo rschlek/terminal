@@ -1,0 +1,205 @@
+<#
+.SYNOPSIS
+  Tests for restore-record.ps1, the open-chat record's hook script: a SessionStart
+  writes the record, a resume keeps its first start, a SessionEnd writes the end time
+  and reason, the agent-menu entry comes from AGENT_MENU_ENTRY (the harness name
+  without it), chats with no Warp process above them, chats started inside another
+  chat and print sessions are skipped, two SessionEnds at once never share a file,
+  and bad input exits 0 with no file.
+
+.DESCRIPTION
+  Everything runs in a temp folder: AGENT_MENU_DIR points into it, and the process
+  ancestry comes from a fixture file (AGENT_MENU_RECORD_ANCESTRY), so no real chat,
+  Warp process or record is touched. Each case runs the script the way a harness
+  does, in a new powershell.exe with the hook JSON on stdin.
+  Run under Windows PowerShell 5.1: powershell -NoProfile -File test-restore-record.ps1
+#>
+[CmdletBinding()]
+param(
+    [string]$WorkDir = (Join-Path $env:TEMP ("restore-record-tests-" + [guid]::NewGuid().ToString("N").Substring(0, 8)))
+)
+$ErrorActionPreference = "Stop"
+$record = (Resolve-Path (Join-Path $PSScriptRoot "..\scripts\restore-record.ps1")).ProviderPath
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+$menuDir = Join-Path $WorkDir "menu"
+$chats = Join-Path $menuDir "open-chats"
+
+$failures = 0
+$total = 0
+function Report([string]$name, [bool]$ok, [string]$detail) {
+    $script:total++
+    if ($ok) { Write-Output ("PASS  {0}" -f $name) }
+    else { $script:failures++; Write-Output ("FAIL  {0}" -f $name); if ($detail) { Write-Output ("      {0}" -f $detail) } }
+}
+function Write-Text([string]$path, [string]$text) { [System.IO.File]::WriteAllText($path, $text, $utf8) }
+
+# An ancestry fixture: one `<pid> TAB <name> TAB <start> TAB <args>` line per process,
+# from the hook's parent upward.
+function New-Ancestry([string]$Name, [string[]]$Lines) {
+    $path = Join-Path $WorkDir "$Name.txt"
+    Write-Text $path (($Lines -join "`n") + "`n")
+    return $path
+}
+$warpChain = New-Ancestry 'warp-chain' @(
+    "100`tbash.exe`t2026-11-28T10:00:02.000Z`t",
+    "200`tclaude.exe`t2026-11-28T10:00:01.500Z`t",
+    "300`tpowershell.exe`t2026-11-28T10:00:01.000Z`t",
+    "400`twarp.exe`t2026-11-28T09:00:00.250Z`t"
+)
+
+# Run the script like a harness: a new powershell.exe, the hook JSON on stdin, a clean set
+# of markers. Start-Record returns the process; Wait-Record its exit code and output.
+$clearVars = 'CLAUDE_PID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED', 'AGENT_MENU_ENTRY', 'AGENT_MENU_MODE', 'AGENT_MENU_RECORD_LOG'
+function Start-Record([string]$Payload, [string]$Harness = 'claude', [hashtable]$Vars = @{}, [string]$Ancestry = $warpChain) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe', ("-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$record`" $Harness")
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($v in $clearVars) { $psi.EnvironmentVariables.Remove($v) }
+    $psi.EnvironmentVariables['AGENT_MENU_DIR'] = $menuDir
+    $psi.EnvironmentVariables['AGENT_MENU_RECORD_ANCESTRY'] = $Ancestry
+    foreach ($k in $Vars.Keys) { $psi.EnvironmentVariables[$k] = $Vars[$k] }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $bytes = $utf8.GetBytes($Payload)
+    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $p.StandardInput.Close()
+    return $p
+}
+function Wait-Record($Proc) {
+    $out = $Proc.StandardOutput.ReadToEnd()
+    $err = $Proc.StandardError.ReadToEnd()
+    $Proc.WaitForExit()
+    return @{ Exit = $Proc.ExitCode; Out = $out + $err }
+}
+function Invoke-Record([string]$Payload, [string]$Harness = 'claude', [hashtable]$Vars = @{}, [string]$Ancestry = $warpChain) {
+    return Wait-Record (Start-Record $Payload $Harness $Vars $Ancestry)
+}
+function Get-Record([string]$Id) {
+    $path = Join-Path $chats "$Id.json"
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    return ([System.IO.File]::ReadAllText($path, $utf8) | ConvertFrom-Json)
+}
+function Start-Payload([string]$Id, [string]$Source = 'startup', [string]$CwdJson = '"C:\\work\\proj"') {
+    return "{`"session_id`":`"$Id`",`"transcript_path`":`"C:\\t\\$Id.jsonl`",`"cwd`":$CwdJson,`"hook_event_name`":`"SessionStart`",`"source`":`"$Source`",`"model`":{`"id`":`"m`"}}"
+}
+function End-Payload([string]$Id, [string]$Reason = 'other') {
+    return "{`"session_id`":`"$Id`",`"cwd`":`"C:\\work\\proj`",`"prompt_id`":`"p`",`"hook_event_name`":`"SessionEnd`",`"reason`":`"$Reason`"}"
+}
+$iso = '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$'
+function Test-Quiet($r) { return ($r.Exit -eq 0 -and $r.Out -eq '') }
+
+# --- 1. SessionStart writes the record.
+$r = Invoke-Record (Start-Payload 's-start' 'startup' '"C:\\work\\it''s \"q\" caf\u00e9"')
+$rec = Get-Record 's-start'
+$ok = (Test-Quiet $r) -and $null -ne $rec -and $rec.version -eq 1 -and $rec.session_id -ceq 's-start' -and $rec.harness -ceq 'claude' -and
+      $rec.folder -ceq ("C:\work\it's `"q`" caf" + [char]0xE9) -and $rec.last_start_source -ceq 'startup' -and
+      $rec.first_start -match $iso -and $rec.last_start -ceq $rec.first_start -and
+      $rec.chat_pid -eq 200 -and $rec.chat_start -ceq '2026-11-28T10:00:01.500Z' -and
+      $rec.warp_pid -eq 400 -and $rec.warp_start -ceq '2026-11-28T09:00:00.250Z' -and
+      $null -eq $rec.end -and $null -eq $rec.end_reason -and $null -eq $rec.mode
+Report "start-writes-record" $ok ("exit $($r.Exit) out [$($r.Out)] " + ([System.IO.File]::ReadAllText((Join-Path $chats 's-start.json'))))
+$text = [System.IO.File]::ReadAllText((Join-Path $chats 's-start.json'), $utf8)
+Report "start-file-format" (($text.StartsWith("{`n  `"version`": 1,`n  `"session_id`": `"s-start`",")) -and $text.EndsWith("`"end_reason`": null`n}`n") -and -not $text.Contains("`r")) $text
+Report "start-no-temp-files" (@(Get-ChildItem -LiteralPath $chats -Force -Filter '*.tmp').Count -eq 0) ""
+
+# --- 2. The entry: no marker gives the harness's default entry; a marker gives its entry and mode.
+Report "no-marker-default-entry" ($rec.entry -ceq 'claude') "$($rec.entry)"
+$r = Invoke-Record (Start-Payload 's-codex') 'codex' @{} (New-Ancestry 'codex-chain' @("110`tcodex.exe`t2026-11-28T10:00:01.000Z`t", "120`tpwsh.exe`t2026-11-28T10:00:00.000Z`t", "130`tWarp.exe`t2026-11-28T09:00:00.000Z`t"))
+$rec = Get-Record 's-codex'
+Report "no-marker-default-entry-codex" ((Test-Quiet $r) -and $rec.entry -ceq 'codex' -and $rec.harness -ceq 'codex' -and $rec.chat_pid -eq 110 -and $rec.warp_pid -eq 130) "$($rec.entry) $($rec.chat_pid)"
+$r = Invoke-Record (Start-Payload 's-marker') 'claude' @{ AGENT_MENU_ENTRY = 'claude-personal'; AGENT_MENU_MODE = 'alt.example/v1' }
+$rec = Get-Record 's-marker'
+Report "marker-gives-entry" ((Test-Quiet $r) -and $rec.entry -ceq 'claude-personal' -and $rec.mode -ceq 'alt.example/v1') "$($rec.entry) $($rec.mode)"
+
+# --- 3. A resume (same session id) keeps the first start and clears the earlier end.
+$before = Get-Record 's-start'
+$r = Invoke-Record (End-Payload 's-start' 'other')
+Start-Sleep -Milliseconds 20
+$r = Invoke-Record (Start-Payload 's-start' 'resume' '"C:\\work\\moved"') 'claude' @{ AGENT_MENU_ENTRY = 'claude-personal' }
+$rec = Get-Record 's-start'
+$ok = (Test-Quiet $r) -and $rec.first_start -ceq $before.first_start -and $rec.last_start -match $iso -and
+      [string]::CompareOrdinal($rec.last_start, $before.last_start) -gt 0 -and $rec.last_start_source -ceq 'resume' -and
+      $null -eq $rec.end -and $null -eq $rec.end_reason -and $rec.folder -ceq 'C:\work\moved' -and $rec.entry -ceq 'claude-personal'
+Report "resume-keeps-first-start" $ok ([System.IO.File]::ReadAllText((Join-Path $chats 's-start.json')))
+$r = Invoke-Record (Start-Payload 's-start' 'compact')
+$rec = Get-Record 's-start'
+Report "compact-keeps-first-start" ((Test-Quiet $r) -and $rec.first_start -ceq $before.first_start -and $rec.last_start_source -ceq 'compact') ""
+
+# --- 4. SessionEnd writes the end time and reason, and nothing else changes.
+$before = Get-Record 's-marker'
+$r = Invoke-Record (End-Payload 's-marker' 'prompt_input_exit')
+$rec = Get-Record 's-marker'
+$ok = (Test-Quiet $r) -and $rec.end -match $iso -and $rec.end_reason -ceq 'prompt_input_exit' -and
+      $rec.first_start -ceq $before.first_start -and $rec.entry -ceq 'claude-personal' -and $rec.chat_pid -eq 200
+Report "end-writes-time-and-reason" $ok ([System.IO.File]::ReadAllText((Join-Path $chats 's-marker.json')))
+$r = Invoke-Record (End-Payload 's-never-started')
+Report "end-without-record-writes-nothing" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-never-started.json'))) ""
+
+# --- 5. A new session id in the same chat process (after /clear) takes that chat's first start.
+$old = Get-Record 's-start'
+$r = Invoke-Record (End-Payload 's-start' 'clear')
+$r = Invoke-Record (Start-Payload 's-cleared' 'clear')
+$rec = Get-Record 's-cleared'
+Report "clear-new-id-keeps-tab-place" ((Test-Quiet $r) -and $rec.first_start -ceq $old.first_start -and $rec.last_start_source -ceq 'clear' -and (Get-Record 's-start').end_reason -ceq 'clear') "$($rec.first_start) vs $($old.first_start)"
+$otherChat = New-Ancestry 'other-chat' @("101`tbash.exe`t2026-11-28T11:00:02.000Z`t", "201`tclaude.exe`t2026-11-28T11:00:01.000Z`t", "300`tpowershell.exe`t2026-11-28T10:00:01.000Z`t", "400`twarp.exe`t2026-11-28T09:00:00.250Z`t")
+$r = Invoke-Record (Start-Payload 's-other' 'startup') 'claude' @{} $otherChat
+$rec = Get-Record 's-other'
+Report "other-chat-gets-own-first-start" ((Test-Quiet $r) -and $rec.first_start -cne $old.first_start -and $rec.first_start -ceq $rec.last_start) ""
+
+# --- 6. Skipped: no Warp above the chat, a chat inside another chat, print sessions.
+$r = Invoke-Record (Start-Payload 's-nowarp') 'claude' @{} (New-Ancestry 'no-warp' @("100`tbash.exe`t2026-11-28T10:00:02.000Z`t", "200`tclaude.exe`t2026-11-28T10:00:01.500Z`t", "300`tpowershell.exe`t2026-11-28T10:00:01.000Z`t", "350`texplorer.exe`t2026-11-28T08:00:00.000Z`t"))
+Report "no-warp-ancestor-skipped" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-nowarp.json'))) ""
+$nested = New-Ancestry 'nested' @(
+    "100`tbash.exe`t2026-11-28T10:00:05.000Z`t", "150`tclaude.exe`t2026-11-28T10:00:04.000Z`t",
+    "160`tbash.exe`t2026-11-28T10:00:03.000Z`t", "200`tclaude.exe`t2026-11-28T10:00:01.500Z`t",
+    "300`tpowershell.exe`t2026-11-28T10:00:01.000Z`t", "400`twarp.exe`t2026-11-28T09:00:00.250Z`t")
+$r = Invoke-Record (Start-Payload 's-nested') 'claude' @{} $nested
+Report "nested-agent-ancestor-skipped" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-nested.json'))) ""
+$r = Invoke-Record (Start-Payload 's-nested-pid') 'claude' @{ CLAUDE_PID = '150' } $nested
+Report "nested-agent-ancestor-skipped-claude-pid" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-nested-pid.json'))) ""
+$r = Invoke-Record (Start-Payload 's-nested-codex') 'codex' @{} (New-Ancestry 'nested-codex' @("100`tbash.exe`t2026-11-28T10:00:05.000Z`t", "110`tcodex.exe`t2026-11-28T10:00:04.000Z`t", "160`tbash.exe`t2026-11-28T10:00:03.000Z`t", "200`tclaude.exe`t2026-11-28T10:00:01.500Z`t", "400`twarp.exe`t2026-11-28T09:00:00.250Z`t"))
+Report "nested-codex-under-claude-skipped" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-nested-codex.json'))) ""
+$r = Invoke-Record (Start-Payload 's-print') 'claude' @{ CLAUDE_CODE_ENTRYPOINT = 'sdk-cli' }
+$r2 = Invoke-Record (Start-Payload 's-print2') 'claude' @{ CLAUDE_CODE_SESSION_ATTENDED = '0' }
+Report "print-session-skipped" ((Test-Quiet $r) -and (Test-Quiet $r2) -and -not (Test-Path (Join-Path $chats 's-print.json')) -and -not (Test-Path (Join-Path $chats 's-print2.json'))) ""
+$r = Invoke-Record (Start-Payload 's-interactive') 'claude' @{ CLAUDE_CODE_ENTRYPOINT = 'cli'; CLAUDE_CODE_SESSION_ATTENDED = '1'; CLAUDE_PID = '200' }
+Report "interactive-chat-recorded" ((Test-Quiet $r) -and (Get-Record 's-interactive').chat_pid -eq 200) ""
+# An npm-installed agent: a node wrapper right above the chat is part of it, not a nested agent.
+$r = Invoke-Record (Start-Payload 's-wrapped') 'codex' @{} (New-Ancestry 'wrapped' @("100`tcmd.exe`t2026-11-28T10:00:05.000Z`t", "110`tcodex.exe`t2026-11-28T10:00:04.000Z`t", "120`tnode.exe`t2026-11-28T10:00:03.000Z`tnode C:\npm\node_modules\@openai\codex\bin\codex.js", "130`tpwsh.exe`t2026-11-28T10:00:00.000Z`t", "140`twarp.exe`t2026-11-28T09:00:00.000Z`t"))
+Report "node-wrapper-is-part-of-chat" ((Test-Quiet $r) -and (Get-Record 's-wrapped').chat_pid -eq 110) ""
+
+# --- 7. Two SessionEnds at once (a Warp quit ends every chat within a second) never share a file.
+$burst = 'b-one', 'b-two', 'b-three', 'b-four', 'b-five'
+foreach ($id in $burst) { [void](Invoke-Record (Start-Payload $id)) }
+$procs = @(foreach ($id in $burst) { Start-Record (End-Payload $id "other") })
+$results = @(foreach ($p in $procs) { Wait-Record $p })
+$ok = $true
+foreach ($id in $burst) { $rec = Get-Record $id; if ($null -eq $rec -or $rec.end -notmatch $iso -or $rec.end_reason -cne 'other' -or $rec.session_id -cne $id) { $ok = $false } }
+foreach ($res in $results) { if (-not (Test-Quiet $res)) { $ok = $false } }
+Report "concurrent-ends-do-not-clobber" ($ok -and @(Get-ChildItem -LiteralPath $chats -Force -Filter '*.tmp').Count -eq 0) (($burst | ForEach-Object { "$_=" + (Get-Record $_).end_reason }) -join ' ')
+
+# --- 8. Bad input exits 0 and writes nothing.
+$countBefore = @(Get-ChildItem -LiteralPath $chats -Force).Count
+$bad = @(
+    @{ Name = 'garbage-stdin'; Payload = 'this is not json {{{' },
+    @{ Name = 'empty-stdin'; Payload = '' },
+    @{ Name = 'no-session-id'; Payload = '{"hook_event_name":"SessionStart","source":"startup","cwd":"C:\\x"}' },
+    @{ Name = 'path-session-id'; Payload = (Start-Payload '..\\evil') },
+    @{ Name = 'truncated-json'; Payload = '{"session_id":"s-trunc","hook_event_name":"SessionStart","cwd":"C:\\' }
+)
+foreach ($b in $bad) {
+    $r = Invoke-Record $b.Payload
+    Report "bad-input-$($b.Name)" ((Test-Quiet $r) -and @(Get-ChildItem -LiteralPath $chats -Force).Count -eq $countBefore) "exit $($r.Exit) out [$($r.Out)]"
+}
+$r = Invoke-Record (Start-Payload 's-harness') 'gemini'
+Report "unknown-harness-ignored" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-harness.json'))) ""
+# A debug log, when asked for, says why a session was skipped.
+$log = Join-Path $WorkDir 'record.log'
+[void](Invoke-Record (Start-Payload 's-logged') 'claude' @{ AGENT_MENU_RECORD_LOG = $log } $nested)
+Report "debug-log-says-why" ((Test-Path $log) -and ([System.IO.File]::ReadAllText($log) -like '*SessionStart s-logged skipped: nested under claude.exe 200*')) $(if (Test-Path $log) { [System.IO.File]::ReadAllText($log) })
+
+Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
+if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }
+Write-Output "All $total cases passed."
