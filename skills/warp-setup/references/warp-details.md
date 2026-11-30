@@ -33,7 +33,10 @@ key is written at the asset value and wins on conflict - most importantly
 `default_tab_config_path`, which a configured Warp already points at some other
 tab. Every key and section that is not managed is preserved. An overlay for
 another OS is ignored and its keys stay user-owned. Read the existing file
-first and keep that copy to prove nothing was dropped.
+first and keep that copy to prove nothing was dropped. `[general]
+restore_session` is not in the assets: the agent-menu setup (step 2) sets it
+to `false`, since the menu reopens chats itself, and the merge keeps it like
+any other unmanaged key.
 
 **The token.** `default_tab_config_path` ships as `'{{DEFAULT_TAB_CONFIG_PATH}}'`.
 Replace it, as a plain string replace, with the absolute path to

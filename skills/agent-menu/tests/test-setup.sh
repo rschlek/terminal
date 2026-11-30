@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# Tests for what the agent-menu setup changes outside its own folder on macOS and Linux (also
+# runs under Git Bash on Windows): the open-chat record's hooks in Claude Code's
+# settings.json and restore_session = false in Warp's settings.toml (setup.sh with
+# user-settings.sh).
+#
+# Every case runs setup, or the editing functions it uses, against a temp folder: HOME,
+# AGENT_MENU_DIR, CLAUDE_CONFIG_DIR, WARP_SETTINGS_FILE and WARP_TAB_CONFIGS_DIR point into
+# it, so no real settings file, tab config or Warp tab is touched. Covered: a first run
+# (hooks and the Warp key added, exact text), a second run changing nothing (same bytes,
+# same file, no duplicate, no new backup), --check, the hooks already installed by hand
+# (slash direction and case ignored), a settings file with other settings and hooks (kept
+# byte for byte), one event missing, a BOM with CRLF and tabs, a minified file, files that
+# are not usable JSON, no Claude Code folder, and each Warp case (true, false, missing key,
+# no [general], a dotted key, CRLF, a comment, no file, an empty file).
+#   bash test-setup.sh
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+scripts="$here/../scripts"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export HOME="$work/home"
+unset XDG_CONFIG_HOME XDG_DATA_HOME AGENT_MENU_REFRESHED
+mkdir -p "$HOME"
+# shellcheck source=../scripts/user-settings.sh
+. "$scripts/user-settings.sh"
+
+total=0; failures=0
+check() { # check <name> <expected> <actual>
+  total=$((total + 1))
+  if [ "$2" = "$3" ]; then echo "PASS  $1"
+  else failures=$((failures + 1)); echo "FAIL  $1"; echo "      expected: <$2>"; echo "      got:      <$3>"; fi
+}
+ok() { if "$@"; then echo yes; else echo no; fi; }
+has() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+bytes() { if [ -f "$1" ]; then od -An -tx1 "$1" | tr -d ' \n'; else echo '<none>'; fi; }
+inode() { ls -di "$1" | awk '{print $1}'; }
+
+# use_case <name>: a fresh temp folder for one case, with the overrides pointing into it and
+# Claude Code's folder and Warp's settings folder present (empty).
+use_case() {
+  local d="$work/$1"
+  export AGENT_MENU_DIR="$d/menu" CLAUDE_CONFIG_DIR="$d/claude" WARP_SETTINGS_FILE="$d/warp/settings.toml"
+  export WARP_TAB_CONFIGS_DIR="$d/tab_configs"
+  mkdir -p "$CLAUDE_CONFIG_DIR" "$d/warp"
+  json="$CLAUDE_CONFIG_DIR/settings.json"; toml="$WARP_SETTINGS_FILE"; hook="$AGENT_MENU_DIR/restore-record.sh"
+}
+run_setup() { bash "$scripts/setup.sh" "$@" 2>&1; }
+leftovers() { find "$CLAUDE_CONFIG_DIR" "$(dirname "$toml")" -name '*-agent-menu*' ! -name '*.bak-agent-menu' | wc -l | tr -d ' '; }
+# fill <text>: REPLY = the text with {e} and {smile} (raw UTF-8), {esc} (the JSON escape
+# backslash-u-00e9, kept escaped in the file) and {path} filled in.
+e="$(printf '\303\251')"; smile="$(printf '\360\237\230\200')"; esc="$(printf '\\')u00e9"
+fill() {
+  local t="$1"
+  t="${t//\{e\}/$e}"; t="${t//\{smile\}/$smile}"; t="${t//\{esc\}/$esc}"; t="${t//\{path\}/${hook:-}}"
+  REPLY="$t"
+}
+
+warp_base='[appearance]
+theme = "fixture"
+
+[general]
+default_session_mode = "tab_config"
+default_tab_config_path = "/fixture/claude.toml"
+
+[terminal.input]
+honor_ps1 = true
+'
+warp_after='[appearance]
+theme = "fixture"
+
+[general]
+default_session_mode = "tab_config"
+default_tab_config_path = "/fixture/claude.toml"
+restore_session = false
+
+[terminal.input]
+honor_ps1 = true
+'
+
+# The two groups setup writes into a file that has no hooks, at two spaces per level.
+fresh_json='{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": [
+              "{path}",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": [
+              "{path}",
+              "claude"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+'
+
+# --- 1. A first run on a machine with neither, then a second run.
+use_case fresh
+printf '%s' "$warp_base" > "$toml"
+msg="$(run_setup --check)"
+check check-changes-nothing "no yes yes" "$(ok test -e "$json") $(ok test "$(cat "$toml"; printf x)" = "${warp_base}x") $(ok has "$msg" 'check only')"
+check check-reports "yes yes" "$(ok has "$msg" "would add the open-chat record's Claude Code hooks (SessionStart, SessionEnd) to $json") $(ok has "$msg" "would turn off Warp's own session restore (restore_session under [general]) in $toml")"
+
+msg="$(run_setup)"
+fill "$fresh_json"; check first-run-hooks-exact "${REPLY}x" "$(cat "$json" 2>/dev/null; printf x)"
+check first-run-hook-script-installed yes "$(ok test -f "$hook")"
+check first-run-no-backup-of-new-file no "$(ok test -e "$json.bak-agent-menu")"
+check first-run-warp-off "${warp_after}x" "$(cat "$toml"; printf x)"
+check first-run-warp-backup "${warp_base}x" "$(cat "$toml.bak-agent-menu" 2>/dev/null; printf x)"
+check first-run-reports "yes yes yes" "$(ok has "$msg" "added the open-chat record's Claude Code hooks (SessionStart, SessionEnd) to $json") $(ok has "$msg" "turned off Warp's own session restore (restore_session under [general]) in $toml") $(ok has "$msg" "saved the previous $toml as $toml.bak-agent-menu")"
+check first-run-no-temp-files 0 "$(leftovers)"
+
+jb="$(bytes "$json")"; tb="$(bytes "$toml")"; bb="$(bytes "$toml.bak-agent-menu")"; ji="$(inode "$json")"; ti="$(inode "$toml")"
+msg="$(run_setup)"
+check rerun-same-bytes "$jb $tb" "$(bytes "$json") $(bytes "$toml")"
+check rerun-not-rewritten "$ji $ti" "$(inode "$json") $(inode "$toml")"
+check rerun-backups-kept "$bb no" "$(bytes "$toml.bak-agent-menu") $(ok test -e "$json.bak-agent-menu")"
+check rerun-reports "yes yes no no" "$(ok has "$msg" "the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json") $(ok has "$msg" "Warp's own session restore (restore_session under [general]) is already off in $toml") $(ok has "$msg" added) $(ok has "$msg" 'turned off')"
+check rerun-no-duplicate 2 "$(grep -c -F "\"$hook\"" "$json")"
+msg="$(run_setup --check)"
+check rerun-check-reports-current "yes yes no" "$(ok has "$msg" 'are already in') $(ok has "$msg" 'is already off') $(ok has "$msg" would)"
+
+# --- 2. The hooks as installed by hand: exec form, after other groups, one per line; the
+# same path in another case and with doubled slashes counts as present.
+use_case by-hand
+printf '[general]\nrestore_session = false\n' > "$toml"
+hand_json='{
+  "env": {
+    "GREETING": "h{e}llo {smile} {esc} \"q\" \\ x"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(git status:*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo start"
+          }
+        ]
+      },
+      {"hooks":[{"type":"command","command":"bash","args":["{path}","claude"],"timeout":10}]}
+    ],
+    "SessionEnd": [
+      {"hooks":[{"type":"command","command":"bash","args":["{path}","claude"],"timeout":5}]}
+    ]
+  },
+  "nested": [[1, 2.50, -3e2], {"a": {"b": [true, false, null]}}]
+}
+'
+fill "$hand_json"; printf '%s' "$REPLY" > "$json"
+before="$(bytes "$json")"; tbefore="$(bytes "$toml")"
+msg="$(run_setup)"
+check by-hand-unchanged "$before no" "$(bytes "$json") $(ok test -e "$json.bak-agent-menu")"
+check by-hand-reports-present yes "$(ok has "$msg" 'hooks (SessionStart, SessionEnd) are already in')"
+check warp-already-false-unchanged "$tbefore no yes" "$(bytes "$toml") $(ok test -e "$toml.bak-agent-menu") $(ok has "$msg" 'is already off')"
+other="$(printf '%s' "$hook" | tr '[:lower:]' '[:upper:]' | sed 's#/#//#g')"
+fill "$hand_json"; printf '%s' "${REPLY//"$hook"/$other}" > "$json"
+before="$(bytes "$json")"
+msg="$(run_setup)"
+check by-hand-case-and-slashes-ignored "$before yes" "$(bytes "$json") $(ok has "$msg" 'are already in')"
+
+# --- 3. A settings file with other settings and hooks: the groups are appended, the rest
+# kept byte for byte, a backup of the original kept, and a second run changes nothing.
+use_case existing
+printf '%s' "$warp_base" > "$toml"
+existing='{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "env": {
+    "GREETING": "h{e}llo {smile} {esc} \"q\" \\ x"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo pre"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo start",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  },
+  "nested": [[1, 2.50, -3e2], {"a": {"b": [true, false, null]}}],
+  "alwaysThinkingEnabled": true
+}
+'
+expected='{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "env": {
+    "GREETING": "h{e}llo {smile} {esc} \"q\" \\ x"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo pre"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo start",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": [
+              "{path}",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": [
+              "{path}",
+              "claude"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "nested": [[1, 2.50, -3e2], {"a": {"b": [true, false, null]}}],
+  "alwaysThinkingEnabled": true
+}
+'
+fill "$existing"; orig="$REPLY"; printf '%s' "$orig" > "$json"
+msg="$(run_setup)"
+fill "$expected"; check existing-exact "${REPLY}x" "$(cat "$json"; printf x)"
+check existing-backup-is-original "${orig}x" "$(cat "$json.bak-agent-menu" 2>/dev/null; printf x)"
+check existing-reports-backup yes "$(ok has "$msg" "saved the previous $json as $json.bak-agent-menu")"
+before="$(bytes "$json")"
+msg="$(run_setup)"
+check existing-rerun-unchanged "$before ${orig}x" "$(bytes "$json") $(cat "$json.bak-agent-menu"; printf x)"
+
+# --- 4. One event already there: only the other is added.
+use_case one-missing
+json_add_hook_group "" "$json" SessionStart "$(record_hook_group claude "$hook" 10)" "$hook" > /dev/null
+msg="$(run_setup)"
+check one-missing-adds-the-other "1 1 yes" "$(grep -c '"SessionStart"' "$json") $(grep -c '"SessionEnd"' "$json") $(ok has "$msg" "hooks (SessionEnd) to $json (SessionStart was there already)")"
+check one-missing-then-present present "$(json_add_hook_group "$json" "$work/x.json" SessionEnd "$(record_hook_group claude "$hook" 5)" "$hook")"
+
+# --- 5. Files the hooks cannot go into are left alone; the rest of setup still runs.
+bad_case() { # bad_case <name> <json> <message>
+  use_case "bad-$1"
+  printf '%s' "$2" > "$json"; printf '%s' "$warp_base" > "$toml"
+  msg="$(run_setup)"
+  check "bad-json-$1-left-alone" "$2 no yes ${warp_after}x" "$(cat "$json") $(ok test -e "$json.bak-agent-menu") $(ok has "$msg" "WARNING: $json $3") $(cat "$toml"; printf x)"
+}
+bad_case invalid '{"a": 1,,}' 'is not valid JSON'
+bad_case array '[1, 2]' 'is not a JSON object'
+bad_case hooks-array '{"hooks": []}' 'is not a JSON object'
+bad_case event-object '{"hooks": {"SessionEnd": {}}}' 'has a hooks entry that is not a list'
+bad_case unterminated '{"a": "b}' 'is not valid JSON'
+bad_case trailing '{} {}' 'is not valid JSON'
+
+# --- 6. No Claude Code folder: nothing is created.
+use_case no-claude
+rm -rf "$CLAUDE_CONFIG_DIR"; printf '%s' "$warp_base" > "$toml"
+msg="$(run_setup)"
+check no-claude-folder-skipped "no yes" "$(ok test -e "$CLAUDE_CONFIG_DIR") $(ok has "$msg" "no Claude Code folder at $CLAUDE_CONFIG_DIR")"
+unset CLAUDE_CONFIG_DIR
+msg="$(run_setup)"
+check claude-dir-defaults-to-home "yes" "$(ok has "$msg" "no Claude Code folder at $HOME/.claude")"
+
+# --- 7. Warp: no settings file, an empty one, and the line edits.
+use_case no-warp
+msg="$(run_setup)"
+check warp-no-file-not-created "no yes yes" "$(ok test -e "$toml") $(ok has "$msg" "no Warp settings at $toml yet") $(ok test -f "$json")"
+: > "$toml"
+msg="$(run_setup)"
+check warp-empty-file-left-alone "0 yes" "$(wc -c < "$toml" | tr -d ' ') $(ok has "$msg" 'no Warp settings')"
+unset WARP_SETTINGS_FILE
+msg="$(run_setup --check)"
+if [ "$(uname -s)" = Darwin ]; then want="$HOME/.warp/settings.toml"; else want="$HOME/.config/warp-terminal/settings.toml"; fi
+check warp-path-default yes "$(ok has "$msg" "no Warp settings at $want yet")"
+
+warp_case() { # warp_case <name> <input (printf format)> <status> <output (printf format)>
+  local in="$work/w-$1.toml" out="$work/w-$1.out" st
+  # shellcheck disable=SC2059
+  printf "$2" > "$in"; rm -f "$out"
+  st="$(warp_restore_off "$in" "$out")"
+  [ -f "$out" ] || cp "$in" "$out"
+  # shellcheck disable=SC2059
+  check "warp-$1" "$3 $(printf "$4" | od -An -c | tr -s ' \n' ' ')" "$st $(od -An -c < "$out" | tr -s ' \n' ' ')"
+}
+warp_case true-to-false '[general]\nfoo = 1\nrestore_session = true\n\n[x]\n' set '[general]\nfoo = 1\nrestore_session = false\n\n[x]\n'
+warp_case comment-kept '[general]\n  restore_session=true   # mine\n' set '[general]\n  restore_session=false   # mine\n'
+warp_case already-false '[general]\nrestore_session = false # mine\n' off '[general]\nrestore_session = false # mine\n'
+warp_case missing-key '[general]\nfoo = 1\n\n# about x\n[x]\na = 1\n' added '[general]\nfoo = 1\nrestore_session = false\n\n# about x\n[x]\na = 1\n'
+warp_case empty-general-last '[a]\nb = 1\n[general]' added '[a]\nb = 1\n[general]\nrestore_session = false\n'
+warp_case no-general '[x]\na = 1' added-table '[x]\na = 1\n\n[general]\nrestore_session = false\n'
+warp_case subtable-only '[general.sub]\na = 1\n' added-table '[general.sub]\na = 1\n\n[general]\nrestore_session = false\n'
+warp_case dotted-root 'general.restore_session = true\n[x]\n' set 'general.restore_session = false\n[x]\n'
+warp_case other-table-key '[x]\nrestore_session = true\n[general]\nfoo = 1\n' added '[x]\nrestore_session = true\n[general]\nfoo = 1\nrestore_session = false\n'
+warp_case case-sensitive '[General]\nRestore_Session = true\n' added-table '[General]\nRestore_Session = true\n\n[general]\nrestore_session = false\n'
+warp_case array-line-not-a-table 'k = [\n  [1, 2],\n]\n[general]\nfoo = 1' added 'k = [\n  [1, 2],\n]\n[general]\nfoo = 1\nrestore_session = false\n'
+warp_case crlf '[general]\r\nfoo = 1\r\n\r\n[x]\r\n' added '[general]\r\nfoo = 1\r\nrestore_session = false\r\n\r\n[x]\r\n'
+
+# --- 8. File formats: a BOM with CRLF and tab indents, a minified file, an empty object, an
+# empty event list, the script named inside a command string.
+hook="/fixture dir/agent-menu/restore-record.sh"
+g10="$(record_hook_group claude "$hook" 10)"; g5="$(record_hook_group claude "$hook" 5)"
+printf '\357\273\277{\r\n\t"a": 1\r\n}\r\n' > "$work/bom.json"
+json_add_hook_group "$work/bom.json" "$work/bom1.json" SessionStart "$g10" "$hook" > /dev/null
+json_add_hook_group "$work/bom1.json" "$work/bom2.json" SessionEnd "$g5" "$hook" > /dev/null
+head5="$(head -c 20 "$work/bom2.json" | od -An -c | tr -s ' \n' ' ')"
+check bom-crlf-tabs-kept " 357 273 277 { \r \n \t \" a \" : 1 , \r \n \t \" h o " "$head5"
+check bom-crlf-tabs-no-bare-lf "$(tr -cd '\n' < "$work/bom2.json" | wc -c | tr -d ' ')" "$(tr -cd '\r' < "$work/bom2.json" | wc -c | tr -d ' ')"
+check bom-crlf-tabs-present present "$(json_add_hook_group "$work/bom2.json" "$work/bom3.json" SessionStart "$g10" "$hook")"
+printf '{"a":1}' > "$work/min.json"
+json_add_hook_group "$work/min.json" "$work/min2.json" SessionStart "$g10" "$hook" > /dev/null
+check minified-stays-on-one-line '{"a":1,"hooks": {"SessionStart": [{"hooks": [{"type": "command","command": "bash","args": ["/fixture dir/agent-menu/restore-record.sh","claude"],"timeout": 10}]}]}}' "$(cat "$work/min2.json")"
+cut='    ],
+    "SessionEnd"'
+fill "${fresh_json%%"$cut"*}"; start_only="$REPLY    ]
+  }
+}
+"
+printf '{}\n' > "$work/empty.json"
+json_add_hook_group "$work/empty.json" "$work/empty2.json" SessionStart "$g10" "$hook" > /dev/null
+check empty-object "${start_only}x" "$(cat "$work/empty2.json"; printf x)"
+printf '{\n  "hooks": {\n    "SessionStart": []\n  }\n}\n' > "$work/list.json"
+json_add_hook_group "$work/list.json" "$work/list2.json" SessionStart "$g10" "$hook" > /dev/null
+check empty-event-list "${start_only}x" "$(cat "$work/list2.json"; printf x)"
+printf '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "bash %s claude"}]}]}}' "'$hook'" > "$work/cmd.json"
+check present-in-a-command-string present "$(json_add_hook_group "$work/cmd.json" "$work/cmd2.json" SessionStart "$g10" "$hook")"
+
+if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
+echo "All $total cases passed."

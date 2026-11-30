@@ -17,7 +17,15 @@
        exist - an existing config is never touched;
     3. writes <tab_configs>\<agent>.toml for each agent, running the menu; a
        replaced tab config is first copied to <AGENT_MENU_DIR>\backup\;
-    4. reports any <agent>-resume.toml as redundant - it never deletes one.
+    4. reports any <agent>-resume.toml as redundant - it never deletes one;
+    5. adds the open-chat record's SessionStart and SessionEnd hooks (restore-record.ps1
+       in <AGENT_MENU_DIR>) to the user's own Claude Code settings, settings.json in
+       CLAUDE_CONFIG_DIR (default %USERPROFILE%\.claude), when that folder exists and the
+       hooks are not there yet;
+    6. sets restore_session = false under [general] in Warp's settings.toml, so Warp's
+       own session restore does not reopen tabs next to the menu's restore.
+  Steps 5 and 6 edit only their own lines, write only when something changes, and keep
+  the file as it was the first time as <file>.bak-agent-menu (user-settings.ps1).
 
   -Check reports what it found and would do, and changes nothing. Its report
   includes the flags each existing standing tab config launches with, so the
@@ -29,7 +37,9 @@
   rewritten.
 
   The tab_configs dir defaults to Warp's; WARP_TAB_CONFIGS_DIR (or
-  -TabConfigsDir) points it elsewhere, as for the new-warp-chat launcher.
+  -TabConfigsDir) points it elsewhere, as for the new-warp-chat launcher. Warp's
+  settings file defaults to %LOCALAPPDATA%\warp\Warp\config\settings.toml;
+  WARP_SETTINGS_FILE (or -WarpSettingsFile) points it elsewhere.
 
 .EXAMPLE
   setup.ps1 -Check
@@ -45,10 +55,12 @@ param(
     [switch]$CarryArgs,                                                                # carry flags from existing standing tab configs into a new config
     [string[]]$AgentArgs = @(),                                                        # 'name=<args>': explicit args for a block in a new config
     [switch]$Check,                                                                    # report only; change nothing
-    [string]$TabConfigsDir = $(if ($env:WARP_TAB_CONFIGS_DIR) { $env:WARP_TAB_CONFIGS_DIR } else { Join-Path $env:APPDATA "warp\Warp\data\tab_configs" })
+    [string]$TabConfigsDir = $(if ($env:WARP_TAB_CONFIGS_DIR) { $env:WARP_TAB_CONFIGS_DIR } else { Join-Path $env:APPDATA "warp\Warp\data\tab_configs" }),
+    [string]$WarpSettingsFile = $(if ($env:WARP_SETTINGS_FILE) { $env:WARP_SETTINGS_FILE } else { Join-Path $env:LOCALAPPDATA "warp\Warp\config\settings.toml" })
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'agent-config.ps1')
+. (Join-Path $PSScriptRoot 'user-settings.ps1')
 
 $skillDir   = Split-Path -Parent $PSScriptRoot
 $menuDir    = Get-AgentMenuDir
@@ -130,7 +142,11 @@ if ($policy -in @('Undefined', 'Restricted', 'AllSigned')) {
     Say "WARNING: the PowerShell execution policy ($policy) will stop a new tab from running the menu script; the user decides whether to change it (for example: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned)"
 }
 
-if ($Check) { Say "check only - nothing changed"; return }
+if ($Check) {
+    foreach ($m in (Update-RecordHooks $menuDir -Check)) { Say $m }
+    foreach ($m in (Update-WarpRestore $WarpSettingsFile -Check)) { Say $m }
+    Say "check only - nothing changed"; return
+}
 
 # --- 1. The menu scripts, refreshed every run.
 if (-not (Test-Path -LiteralPath $menuDir)) { New-Item -ItemType Directory -Force -Path $menuDir | Out-Null }
@@ -189,3 +205,10 @@ foreach ($a in $Agents) {
     [System.IO.File]::WriteAllText($info.Path, $toml, $utf8)
     Say "wrote $($info.Path)"
 }
+
+# --- 5. The open-chat record's hooks in the user's own harness settings (the plugin ships
+# none), pointing at the record script installed in step 1.
+foreach ($m in (Update-RecordHooks $menuDir)) { Say $m }
+
+# --- 6. Warp's own session restore off: the menu reopens the chats itself.
+foreach ($m in (Update-WarpRestore $WarpSettingsFile)) { Say $m }

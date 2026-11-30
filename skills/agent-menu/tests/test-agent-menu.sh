@@ -6,8 +6,8 @@
 # (restore-open.sh, against an injected process table and a stub link opener), and the setup
 # script.
 #
-# Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR and HOME point
-# into it, so no real config, tab config or Warp tab is touched.
+# Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR, WARP_SETTINGS_FILE
+# and HOME point into it, so no real config, tab config, settings file or Warp tab is touched.
 #   bash test-agent-menu.sh
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +15,7 @@ scripts="$here/../scripts"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" AGENT_MENU_DIR="$work/menu" WARP_TAB_CONFIGS_DIR="$work/tab_configs"
+export WARP_SETTINGS_FILE="$work/warp/settings.toml"
 unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED AGENT_MENU_PROCESS_SNAPSHOT
 mkdir -p "$HOME" "$AGENT_MENU_DIR" "$WARP_TAB_CONFIGS_DIR"
 # No Warp above the menu (an empty stand-in for the process table), so no menu run here
