@@ -88,6 +88,10 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   `restore-open.sh`, which the menu loads at start, reopen them in Warp tabs.
   `templates/` holds the shipped
   config and tab config templates.
+- `skills/chats/scripts/`: `chats.ps1` (Windows) and `chats.sh` (macOS, Linux),
+  which list the chats open now and due back and reopen them in new Warp tabs.
+  They load the agent-menu scripts above from `../../agent-menu/scripts/` and
+  read the same per-user record.
 - `skills/warp-setup/assets/`: the Warp settings it merges (`settings.toml`
   plus the Windows and Linux overlays). `skills/wezterm-setup/assets/wezterm.lua`:
   the WezTerm managed block. Both skills are prose plus assets, no scripts.
@@ -125,6 +129,12 @@ set up the agent menu.
   under Windows PowerShell 5.1 and `bash skills/agent-menu/tests/test-restore-due.sh`
   (also under Git Bash). They run the selector on fixture records in a temp folder.
   The restore cases in the agent-menu tests run it too, so run those as well.
+- After a change under `skills/chats/`, or to an agent-menu script it loads
+  (`agent-config.ps1`, `agent-menu.sh`, `restore-due.*`, `restore-open.*`), run
+  `powershell -NoProfile -File skills/chats/tests/test-chats.ps1` under Windows
+  PowerShell 5.1 and `bash skills/chats/tests/test-chats.sh` (also under Git
+  Bash). They run the script on fixture records in a temp folder against a fake
+  process table and a stub link opener, so no tab opens.
 - After a change to a pane helper, check its syntax (`bash -n` for
   `pane.sh`, the PowerShell parser for `pane.ps1`) and try it end to end on a
   desktop session.
