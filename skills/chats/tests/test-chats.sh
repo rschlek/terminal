@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# Tests for the chats skill's script on macOS and Linux (chats.sh; also runs under Git Bash on
+# Windows): list (open and due chats, titles, this chat, outside Warp, the first-restore limit,
+# no record) and restore (the due chats in new tabs, one chat by id, refusals, --dry-run, the
+# CLAUDE* and ANTHROPIC* strip), against fixture records, a fake process table and a stub link
+# opener.
+#
+# Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR, CLAUDE_CONFIG_DIR and
+# HOME point into it, AGENT_MENU_ANCESTRY and AGENT_MENU_PROCESS_SNAPSHOT stand in for the
+# process table, and AGENT_MENU_OPEN_LINK records each link instead of opening Warp. No real
+# record, config, tab config or Warp tab is touched. The script runs as its own process.
+#   bash test-chats.sh
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+chats="$here/../scripts/chats.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export HOME="$work/home" AGENT_MENU_DIR="$work/menu" WARP_TAB_CONFIGS_DIR="$work/tab_configs" CLAUDE_CONFIG_DIR="$work/claude"
+unset AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED CLAUDE_CODE_CHILD_SESSION ANTHROPIC_FIXTURE_VALUE AGENT_MENU_ENTRY AGENT_MENU_MODE XDG_CONFIG_HOME
+menu="$AGENT_MENU_DIR"; oc="$menu/open-chats"; store="$CLAUDE_CONFIG_DIR/projects"; alt_store="$work/alt-store"
+anc="$work/ancestry.tsv"; snap="$work/snapshot.tsv"; links="$work/links.log"; plog="$work/probe.log"
+mkdir -p "$HOME" "$oc" "$WARP_TAB_CONFIGS_DIR"
+
+total=0; failures=0
+check() { # check <name> <expected> <actual>
+  total=$((total + 1))
+  if [ "$2" = "$3" ]; then echo "PASS  $1"
+  else failures=$((failures + 1)); echo "FAIL  $1"; echo "      expected: <$2>"; echo "      got:      <$3>"; fi
+}
+nlines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+joined() { ls -A "$1" 2>/dev/null | paste -sd, -; }
+jesc() { local s="${1//\\/\\\\}"; printf '%s' "${s//\"/\\\"}"; }
+rt() { printf '2026-11-20T%sZ' "$1"; }
+# run_chats <args>...: OUT, ERR and CODE from chats.sh run as its own process.
+run_chats() {
+  bash "$chats" "$@" > "$work/out" 2> "$work/err"; CODE=$?
+  OUT="$(cat "$work/out")"; ERR="$(cat "$work/err")"
+}
+clear_run() { rm -f "$links" "$plog" "$WARP_TAB_CONFIGS_DIR"/agent-menu-reopen-*; }
+records() { local f; for f in "$1"/*.json; do [ -f "$f" ] && { printf '%s=' "${f##*/}"; cat "$f"; }; done; }
+
+# The probe stands in for the agent: its folder, the two markers and its arguments.
+printf '%s\n' '#!/usr/bin/env bash' 'log="$1"; shift' \
+  'printf "%s|%s|%s|%s\n" "$PWD" "${AGENT_MENU_ENTRY:-}" "${AGENT_MENU_MODE:-}" "$*" >> "$log"' > "$work/probe.sh"
+# The stub opener: the link, whether its config exists, any CLAUDE* or ANTHROPIC* variable it
+# can see, and one other variable that must get through.
+printf '%s\n' '#!/usr/bin/env bash' 'cfg="$WARP_TAB_CONFIGS_DIR/${1#warp://tab_config/}.toml"' \
+  'leak="$(env | awk -F= '"'"'/^(CLAUDE|ANTHROPIC)/ { printf "%s%s", (n++ ? "," : ""), $1 }'"'"')"' \
+  'printf "%s|%s|%s|%s\n" "$1" "$([ -f "$cfg" ] && echo yes || echo no)" "$leak" "${CHATS_TEST_KEEP:-}" >> "$CHATS_TEST_LINK_LOG"' > "$work/opener.sh"
+chmod +x "$work/probe.sh" "$work/opener.sh"
+export AGENT_MENU_ANCESTRY="$anc" AGENT_MENU_PROCESS_SNAPSHOT="$snap" AGENT_MENU_OPEN_LINK="$work/opener.sh" \
+  CHATS_TEST_LINK_LOG="$links" CHATS_TEST_KEEP=kept
+
+# --- The fixture: three Warp instances (W0 older, W1 closed last, W2 running now) and this
+# script's own ancestry.
+w0s="$(rt 06:00:00.125)"; w1s="$(rt 08:00:00.250)"; w2s="$(rt 10:00:00.500)"
+set_ancestry() { # set_ancestry [<warp pid> <warp start>]: this script's parents upward
+  { printf '8100\tbash\t%s\n7105\tclaude\t%s\n8000\tzsh\t%s\n' "$(rt 10:30:00.000)" "$(rt 10:20:00.000)" "$(rt 10:19:00.000)"
+    [ -z "${1:-}" ] || printf '%s\twarp\t%s\n' "$1" "$2"
+    printf '1\tinit\t%s\n' "$(rt 05:00:00.000)"; } > "$anc"
+}
+# The live processes besides the ancestry: c-open's chat (its record has whole seconds),
+# d-alive's chat (in another Warp), s-new's chat, and a later process that got d-gone's pid back.
+printf '7101\t8002\t%s\n7102\t8003\t%s\n7106\t8004\t%s\n7107\t8005\t%s\n' \
+  "$(rt 10:05:00.400)" "$(rt 08:30:00.000)" "$(rt 10:12:00.000)" "$(rt 11:00:00.000)" > "$snap"
+rchat=6000
+# rec <dir> <id> <folder> <first> <warp pid> <warp start> [key=value...]: one record; keys
+# harness, entry, mode, end, chat_pid, chat_start, last_start override the defaults.
+rec() {
+  local dir="$1" id="$2" folder="$3" first="$4" wpid="$5" wstart="$6" kv harness=claude entry=claude mode=null end=null reason=null cpid cstart last
+  shift 6
+  rchat=$((rchat + 1)); cpid=$rchat; cstart="$first"; last="$first"
+  for kv in "$@"; do
+    case "$kv" in
+      harness=*) harness="${kv#*=}" ;; entry=*) entry="${kv#*=}" ;; mode=*) mode="\"${kv#*=}\"" ;;
+      end=*) end="\"${kv#*=}\""; reason='"other"' ;; chat_pid=*) cpid="${kv#*=}" ;; chat_start=*) cstart="${kv#*=}" ;;
+      last_start=*) last="${kv#*=}" ;;
+    esac
+  done
+  mkdir -p "$dir"
+  printf '{\n  "version": 1,\n  "session_id": "%s",\n  "harness": "%s",\n  "folder": "%s",\n  "entry": "%s",\n  "mode": %s,\n  "first_start": "%s",\n  "last_start": "%s",\n  "last_start_source": "startup",\n  "chat_pid": %s,\n  "chat_start": "%s",\n  "warp_pid": %s,\n  "warp_start": "%s",\n  "end": %s,\n  "end_reason": %s\n}\n' \
+    "$id" "$harness" "$(jesc "$folder")" "$entry" "$mode" "$first" "$last" "$cpid" "$cstart" "$wpid" "$wstart" "$end" "$reason" > "$dir/$id.json"
+}
+# transcript <store> <folder> <id> <first message> [<tail line>]
+transcript() {
+  local d="$1/${2//[^A-Za-z0-9]/-}"
+  mkdir -p "$d"
+  { printf '{"parentUuid":null,"type":"user","message":{"role":"user","content":"%s"},"cwd":"%s","sessionId":"%s"}\n' "$(jesc "$4")" "$(jesc "$2")" "$3"
+    printf '{"parentUuid":"u1","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"cwd":"%s","sessionId":"%s"}\n' "$(jesc "$2")" "$3"
+    [ -z "${5:-}" ] || printf '%s\n' "$5"; } > "$d/$3.jsonl"
+}
+toml_value() { sed -n "s/^$2 = \[\{0,1\}\"\(.*\)\"\]\{0,1\}\$/\1/p" "$1" | sed 's/\\\(.\)/\1/g'; }
+shell_quote() { local q="'\\''"; printf "'%s'" "${1//\'/$q}"; }
+
+fa="$work/work/a folder"; fb="$work/work/it's b"; fc="$work/work/c"; fo="$work/work/open"; fg="$work/work/gone"
+mkdir -p "$fa" "$fb" "$fc" "$fo"
+p="'$work/probe.sh' '$plog'"
+{
+  echo "claude:"; echo "  args: --fixture-flag"; echo "  new: claude {args}"; echo "  resume: $p claude {args} --resume"
+  echo "claude-alt:"; echo "  new: alt-launcher"; echo "  resume: $p alt-launcher --resume"
+  echo "  mode: default"; echo "  mode: alt.example/v1"; echo "  alt.example/v1.resume: $p alt-mode-launcher {args} --resume"
+  echo "  alt.example/v1.sessions: $alt_store"
+  echo "codex:"; echo "  resume: $p codex resume {args}"
+} > "$menu/agents.yaml"
+printf '1000\t%s\n' "$w1s" > "$menu/restore-state.txt"
+
+# The Warp that closed last (W1): a quit ended d-a, d-b and k-codex together; x-closed was closed
+# with its X before; d-alive and d-gone have no end. d-alive's process still runs (in another
+# Warp); d-gone's pid belongs to a later process, and its folder is gone.
+rec "$oc" d-a "$fa" "$(rt 08:10:00.000)" 1000 "$w1s" end="$(rt 09:00:00.000)"
+rec "$oc" d-b "$fb" "$(rt 08:20:00.000)" 1000 "$w1s" entry=claude-alt mode=alt.example/v1 end="$(rt 09:00:00.100)"
+rec "$oc" k-codex "$fc" "$(rt 08:25:00.000)" 1000 "$w1s" harness=codex entry=codex end="$(rt 09:00:00.050)"
+rec "$oc" x-closed "$fc" "$(rt 08:05:00.000)" 1000 "$w1s" end="$(rt 08:40:00.000)"
+rec "$oc" d-alive "$fa" "$(rt 08:30:00.000)" 1000 "$w1s" chat_pid=7102
+rec "$oc" d-gone "$fg" "$(rt 08:35:00.000)" 1000 "$w1s" chat_pid=7107
+# The running Warp (W2): c-open in another tab, c-self is the chat this script runs under (in
+# the ancestry, not in the snapshot), c-ended closed in this Warp, and one tab that ran s-old
+# then s-new after a /clear.
+rec "$oc" c-open "$fo" "$(rt 10:05:00.000)" 2000 "$w2s" chat_pid=7101
+rec "$oc" c-self "$fo" "$(rt 10:20:00.000)" 2000 "$w2s" chat_pid=7105
+rec "$oc" c-ended "$fo" "$(rt 10:10:00.000)" 2000 "$w2s" end="$(rt 10:15:00.000)"
+rec "$oc" s-old "$fa" "$(rt 10:12:00.000)" 2000 "$w2s" chat_pid=7106
+rec "$oc" s-new "$fa" "$(rt 10:12:00.000)" 2000 "$w2s" chat_pid=7106 last_start="$(rt 10:25:00.000)"
+transcript "$store" "$fo" c-open 'first message of c-open' '{"type":"ai-title","aiTitle":"Fix the login redirect"}'
+transcript "$store" "$fo" c-self 'first message of c-self' '{"type":"last-prompt","lastPrompt":"Build the chats skill","sessionId":"c-self"}'
+transcript "$store" "$fa" s-new 'first message of s-new' '{"type":"ai-title","aiTitle":"Second session in one tab"}'
+transcript "$store" "$fa" d-a 'Draft the release notes'
+transcript "$alt_store" "$fb" d-b 'On the other account'
+transcript "$store" "$fc" x-closed 'A chat closed with its X'
+
+# --- 1. list
+set_ancestry 2000 "$w2s"
+run_chats list
+open_lines="open	claude	d-alive	$fa	(no transcript)
+open	claude	c-open	$fo	Fix the login redirect
+open	claude	s-new	$fa	Second session in one tab
+open	claude	c-self	$fo	(this chat) Build the chats skill"
+want="$open_lines
+due	claude	d-a	$fa	Draft the release notes
+due	claude	d-b	$fb	On the other account
+due	codex	k-codex	$fc	(no title)
+due	claude	d-gone	$fg	(no transcript)"
+check list-open-and-due "$want|0|" "$OUT|$CODE|$ERR"
+before="$(records "$oc")"
+check list-changes-nothing "yes|" "$([ "$before" = "$(records "$oc")" ] && echo yes || echo no)|$(joined "$WARP_TAB_CONFIGS_DIR")"
+# Outside a Warp tab nothing is due; open chats are still listed.
+set_ancestry
+run_chats list
+check list-outside-warp "$open_lines|0|yes" "$OUT|$CODE|$(case "$ERR" in *'not running in a Warp tab'*) echo yes ;; *) echo no ;; esac)"
+set_ancestry 2000 "$w2s"
+# The first restore's limit: with no restore-state.txt only the Warp that closed last has due
+# chats; once a restore has run, older ones count too.
+export AGENT_MENU_DIR="$work/latest"
+rec "$AGENT_MENU_DIR/open-chats" o-1 "$fa" "$(rt 06:10:00.000)" 900 "$w0s" end="$(rt 07:00:00.000)"
+rec "$AGENT_MENU_DIR/open-chats" p-1 "$fb" "$(rt 08:10:00.000)" 1000 "$w1s" end="$(rt 09:00:00.000)"
+run_chats list
+check list-first-restore-latest-only "due	claude	p-1	$fb	(no transcript)" "$OUT"
+printf '1000\t%s\n' "$w1s" > "$AGENT_MENU_DIR/restore-state.txt"
+run_chats list
+check list-after-a-restore-all-due "due	claude	o-1	$fa	(no transcript)
+due	claude	p-1	$fb	(no transcript)" "$OUT"
+# No record at all: nothing listed, a note, exit 0.
+export AGENT_MENU_DIR="$work/empty"
+run_chats list
+check list-no-record "|0|yes|yes" "$OUT|$CODE|$(case "$ERR" in *'no open-chat record yet'*) echo yes ;; *) echo no ;; esac)|$(case "$ERR" in *'no open or due chats'*) echo yes ;; *) echo no ;; esac)"
+export AGENT_MENU_DIR="$menu"
+
+# --- 2. restore --dry-run: the plan, and nothing changes.
+line_a="'$work/probe.sh' '$plog' claude --fixture-flag --resume d-a"
+line_b="'$work/probe.sh' '$plog' alt-mode-launcher --resume d-b"
+line_k="'$work/probe.sh' '$plog' codex resume k-codex"
+clear_run
+before="$(records "$oc")"
+run_chats restore --dry-run
+check restore-dry-run-plan "chats: not reopening chat d-alive: it is open now
+chats: not reopening chat d-gone: its folder $fg no longer exists
+chats: would reopen chat d-a in a new tab, in $fa: $line_a
+chats: would reopen chat d-b in a new tab, in $fb: $line_b
+chats: would reopen chat k-codex in a new tab, in $fc: $line_k|0" "$OUT|$CODE"
+check restore-dry-run-changes-nothing "yes|0|" "$([ "$before" = "$(records "$oc")" ] && echo yes || echo no)|$(nlines "$links")|$(joined "$WARP_TAB_CONFIGS_DIR")"
+
+# --- 3. restore: every due chat that is not open, in new tabs, in the order first opened.
+clear_run
+export CLAUDE_CODE_CHILD_SESSION=1 ANTHROPIC_FIXTURE_VALUE=x
+started=$SECONDS
+run_chats restore
+elapsed=$((SECONDS - started))
+unset CLAUDE_CODE_CHILD_SESSION ANTHROPIC_FIXTURE_VALUE
+check restore-report "chats: not reopening chat d-alive: it is open now
+chats: not reopening chat d-gone: its folder $fg no longer exists
+chats: reopened chat d-a in a new tab, in $fa
+chats: reopened chat d-b in a new tab, in $fb
+chats: reopened chat k-codex in a new tab, in $fc|0|" "$OUT|$CODE|$ERR"
+check restore-links-in-order-stripped "warp://tab_config/agent-menu-reopen-d-a|yes||kept
+warp://tab_config/agent-menu-reopen-d-b|yes||kept
+warp://tab_config/agent-menu-reopen-k-codex|yes||kept" "$(cat "$links")"
+check restore-links-apart "yes" "$([ "$elapsed" -ge 2 ] && echo yes || echo no)"
+check restore-no-prune "yes" "$([ "$before" = "$(records "$oc")" ] && echo yes || echo no)"
+check restore-no-state-or-lock "1000	$w1s|" "$(cat "$menu/restore-state.txt")|$(cd "$menu" && ls restore-*.lock 2>/dev/null)"
+check restore-tab-configs-written "agent-menu-reopen-d-a.toml,agent-menu-reopen-d-b.toml,agent-menu-reopen-k-codex.toml" "$(joined "$WARP_TAB_CONFIGS_DIR")"
+cfg_b="$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-d-b.toml"
+cmd_b="$(toml_value "$cfg_b" commands)"
+check restore-config-command "rm -f -- $(shell_quote "$cfg_b"); cd -- $(shell_quote "$fb") && export AGENT_MENU_ENTRY='claude-alt' AGENT_MENU_MODE='alt.example/v1' && $line_b; unset AGENT_MENU_ENTRY AGENT_MENU_MODE" "$cmd_b"
+check restore-config-fields "it's b|$fb|# Warp tab config written by the chats skill: it reopens one chat and deletes itself." "$(toml_value "$cfg_b" name)|$(toml_value "$cfg_b" directory)|$(head -n 1 "$cfg_b")"
+# Each config's command, run as a Warp tab runs it, against the probe.
+for n in d-a d-b k-codex; do ( eval "$(toml_value "$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-$n.toml" commands)" ); done
+check restore-configs-run "$fa|claude||claude --fixture-flag --resume d-a
+$fb|claude-alt|alt.example/v1|alt-mode-launcher --resume d-b
+$fc|codex||codex resume k-codex" "$(cat "$plog")"
+check restore-configs-gone-after-run "" "$(joined "$WARP_TAB_CONFIGS_DIR")"
+
+# --- 4. restore <id>: any record, a closed one too; refusals for an open chat, this chat, an
+# unknown id, a gone folder, and outside Warp.
+clear_run
+run_chats restore x-closed
+check restore-id-closed-chat "0|warp://tab_config/agent-menu-reopen-x-closed|yes||kept|chats: reopened chat x-closed in a new tab, in $fc" "$CODE|$(cat "$links")|$OUT"
+clear_run
+run_chats restore c-ended
+check restore-id-ended-in-this-warp "0|1" "$CODE|$(nlines "$links")"
+clear_run
+run_chats restore c-open
+check restore-id-refuses-open "1|chats: not reopening chat c-open: it is open now in another tab, and a second copy would write to the same transcript|0" "$CODE|$ERR|$(nlines "$links")"
+run_chats restore c-self
+check restore-id-refuses-this-chat "1|chats: not reopening chat c-self: it is this chat, and a second copy would write to the same transcript|0" "$CODE|$ERR|$(nlines "$links")"
+run_chats restore d-alive
+check restore-id-refuses-open-elsewhere "1|0" "$CODE|$(nlines "$links")"
+run_chats restore no-such-chat
+check restore-id-unknown "1|chats: the open-chat record has no chat no-such-chat ($oc)" "$CODE|$ERR"
+run_chats restore d-gone
+check restore-id-folder-gone "1|chats: not reopening chat d-gone: its folder $fg no longer exists|0" "$CODE|$ERR|$(nlines "$links")"
+run_chats restore x-closed --allow-new-window --dry-run
+check restore-id-allow-new-window-accepted "0|chats: would reopen chat x-closed in a new tab, in $fc: '$work/probe.sh' '$plog' claude --fixture-flag --resume x-closed" "$CODE|$OUT"
+set_ancestry
+run_chats restore
+check restore-outside-warp "1|chats: not running in a Warp tab: restore opens its tabs in the Warp this runs in|0" "$CODE|$ERR|$(nlines "$links")"
+set_ancestry 2000 "$w2s"
+
+# --- 5. Nothing due, and the command line.
+export AGENT_MENU_DIR="$work/nothing-due"
+printf '1000\t%s\n' "$w1s" | { mkdir -p "$AGENT_MENU_DIR"; cat > "$AGENT_MENU_DIR/restore-state.txt"; }
+rec "$AGENT_MENU_DIR/open-chats" n-running "$fa" "$(rt 10:05:00.000)" 2000 "$w2s"
+clear_run
+run_chats restore
+check restore-nothing-due "0|chats: no chats are due back|0" "$CODE|$OUT|$(nlines "$links")"
+export AGENT_MENU_DIR="$menu"
+run_chats help
+check cli-help "0|usage: chats.sh list" "$CODE|${OUT%%$'\n'*}"
+run_chats
+check cli-no-command "2|usage: chats.sh list" "$CODE|${ERR%%$'\n'*}"
+run_chats frobnicate
+check cli-unknown-command "2|chats: unknown command 'frobnicate'" "$CODE|${ERR%%$'\n'*}"
+run_chats list extra
+check cli-list-no-arguments "2" "$CODE"
+run_chats restore a-1 b-2
+check cli-restore-one-id "2" "$CODE"
+run_chats restore --bogus
+check cli-restore-unknown-option "2|chats: unknown option --bogus" "$CODE|${ERR%%$'\n'*}"
+run_chats restore ../x
+check cli-restore-bad-id "2|0" "$CODE|$(nlines "$links")"
+run_chats restore -DryRun
+check cli-restore-powershell-switch "0|yes|0" "$CODE|$(case "$OUT" in *'would reopen chat d-a'*) echo yes ;; *) echo no ;; esac)|$(nlines "$links")"
+
+if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
+echo "All $total cases passed."
