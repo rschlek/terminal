@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Tests for what the agent-menu setup changes outside its own folder on macOS and Linux (also
 # runs under Git Bash on Windows): the open-chat record's hooks in Claude Code's
-# settings.json and restore_session = false in Warp's settings.toml (setup.sh with
-# user-settings.sh).
+# settings.json and in Codex's hooks.json or config.toml, and restore_session = false in
+# Warp's settings.toml (setup.sh with user-settings.sh).
 #
 # Every case runs setup, or the editing functions it uses, against a temp folder: HOME,
-# AGENT_MENU_DIR, CLAUDE_CONFIG_DIR, WARP_SETTINGS_FILE and WARP_TAB_CONFIGS_DIR point into
-# it, so no real settings file, tab config or Warp tab is touched. Covered: a first run
-# (hooks and the Warp key added, exact text), a second run changing nothing (same bytes,
-# same file, no duplicate, no new backup), --check, the hooks already installed by hand
+# AGENT_MENU_DIR, CLAUDE_CONFIG_DIR, CODEX_HOME, WARP_SETTINGS_FILE and
+# WARP_TAB_CONFIGS_DIR point into it, so no real settings file, tab config or Warp tab is
+# touched. Covered: a first run (hooks and the Warp key added, exact text), a second run
+# changing nothing (same bytes, same file, no duplicate, no new backup), --check, the hooks
+# already installed by hand
 # (slash direction and case ignored), a settings file with other settings and hooks (kept
 # byte for byte), one event missing, a BOM with CRLF and tabs, a minified file, files that
-# are not usable JSON, no Claude Code folder, and each Warp case (true, false, missing key,
-# no [general], a dotted key, CRLF, a comment, no file, an empty file).
+# are not usable JSON, no Claude Code folder, each Warp case (true, false, missing key, no
+# [general], a dotted key, CRLF, a comment, no file, an empty file), and Codex: no folder,
+# no hooks.json, a hooks.json with other hooks, a config.toml with inline hooks (then the
+# tables go there), each with a second run, hooks there by hand, one event there, the hooks
+# in the other file, an event as a plain key, CRLF, and the ACTION line asking the user to
+# trust the hooks in /hooks.
 #   bash test-setup.sh
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,7 +25,7 @@ scripts="$here/../scripts"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home"
-unset XDG_CONFIG_HOME XDG_DATA_HOME AGENT_MENU_REFRESHED
+unset XDG_CONFIG_HOME XDG_DATA_HOME AGENT_MENU_REFRESHED CODEX_HOME
 mkdir -p "$HOME"
 # shellcheck source=../scripts/user-settings.sh
 . "$scripts/user-settings.sh"
@@ -40,7 +45,7 @@ inode() { ls -di "$1" | awk '{print $1}'; }
 # Claude Code's folder and Warp's settings folder present (empty).
 use_case() {
   local d="$work/$1"
-  export AGENT_MENU_DIR="$d/menu" CLAUDE_CONFIG_DIR="$d/claude" WARP_SETTINGS_FILE="$d/warp/settings.toml"
+  export AGENT_MENU_DIR="$d/menu" CLAUDE_CONFIG_DIR="$d/claude" CODEX_HOME="$d/codex" WARP_SETTINGS_FILE="$d/warp/settings.toml"
   export WARP_TAB_CONFIGS_DIR="$d/tab_configs"
   mkdir -p "$CLAUDE_CONFIG_DIR" "$d/warp"
   json="$CLAUDE_CONFIG_DIR/settings.json"; toml="$WARP_SETTINGS_FILE"; hook="$AGENT_MENU_DIR/restore-record.sh"
@@ -136,7 +141,7 @@ msg="$(run_setup)"
 check rerun-same-bytes "$jb $tb" "$(bytes "$json") $(bytes "$toml")"
 check rerun-not-rewritten "$ji $ti" "$(inode "$json") $(inode "$toml")"
 check rerun-backups-kept "$bb no" "$(bytes "$toml.bak-agent-menu") $(ok test -e "$json.bak-agent-menu")"
-check rerun-reports "yes yes no no" "$(ok has "$msg" "the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json") $(ok has "$msg" "Warp's own session restore (restore_session under [general]) is already off in $toml") $(ok has "$msg" added) $(ok has "$msg" 'turned off')"
+check rerun-reports "yes yes no no" "$(ok has "$msg" "the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json") $(ok has "$msg" "Warp's own session restore (restore_session under [general]) is already off in $toml") $(ok has "$msg" "setup: added") $(ok has "$msg" 'turned off')"
 check rerun-no-duplicate 2 "$(grep -c -F "\"$hook\"" "$json")"
 msg="$(run_setup --check)"
 check rerun-check-reports-current "yes yes no" "$(ok has "$msg" 'are already in') $(ok has "$msg" 'is already off') $(ok has "$msg" would)"
@@ -387,6 +392,299 @@ json_add_hook_group "$work/list.json" "$work/list2.json" SessionStart "$g10" "$h
 check empty-event-list "${start_only}x" "$(cat "$work/list2.json"; printf x)"
 printf '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "bash %s claude"}]}]}}' "'$hook'" > "$work/cmd.json"
 check present-in-a-command-string present "$(json_add_hook_group "$work/cmd.json" "$work/cmd2.json" SessionStart "$g10" "$hook")"
+
+# --- 9. Codex: the hooks go in hooks.json, or in config.toml when that file already
+# declares hooks inline; each event once, in either file.
+use_codex() {
+  use_case "$1"
+  mkdir -p "$CODEX_HOME"
+  cjson="$CODEX_HOME/hooks.json"; ctoml="$CODEX_HOME/config.toml"; cmd="bash '$hook' codex"
+}
+# cfill <text>: REPLY = the text with {e} and {cmd} filled in.
+cfill() { local t="$1"; t="${t//\{e\}/$e}"; t="${t//\{cmd\}/$cmd}"; REPLY="$t"; }
+codex_action="ACTION: in Codex, run /hooks and trust the open-chat record's hooks (SessionStart, SessionEnd); Codex skips a new or changed hook until it is trusted"
+
+use_case codex-none
+msg="$(run_setup)"
+check codex-no-folder-skipped "no yes no" "$(ok test -e "$CODEX_HOME") $(ok has "$msg" "no Codex folder at $CODEX_HOME; the open-chat record's Codex hooks were not added - run setup again after Codex has started once") $(ok has "$msg" ACTION)"
+
+# No hooks.json, and a config.toml with trust state but no hook tables: hooks.json is made.
+use_codex codex-fresh
+state_only='model = "gpt-fixture"
+
+[hooks.state."hooks.json:session_start[0]:hooks[0]"]
+trusted_hash = "sha256:aaaa"
+'
+printf '%s' "$state_only" > "$ctoml"
+msg="$(run_setup --check)"
+check codex-check-changes-nothing "no ${state_only}x" "$(ok test -e "$cjson") $(cat "$ctoml"; printf x)"
+check codex-check-reports "yes yes no" "$(ok has "$msg" "would add the open-chat record's Codex hooks (SessionStart, SessionEnd) to $cjson") $(ok has "$msg" "  Codex runs them only after the user trusts them in /hooks") $(ok has "$msg" ACTION)"
+codex_json_fresh='{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
+'
+msg="$(run_setup)"
+cfill "$codex_json_fresh"; check codex-hooks-json-created-exact "${REPLY}x" "$(cat "$cjson" 2>/dev/null; printf x)"
+check codex-config-without-inline-hooks-untouched "${state_only}x no no" "$(cat "$ctoml"; printf x) $(ok test -e "$ctoml.bak-agent-menu") $(ok test -e "$cjson.bak-agent-menu")"
+check codex-first-run-reports "yes yes" "$(ok has "$msg" "added the open-chat record's Codex hooks (SessionStart, SessionEnd) to $cjson") $(ok has "$msg" "$codex_action")"
+before="$(bytes "$cjson")"; bi="$(inode "$cjson")"
+msg="$(run_setup)"
+check codex-rerun-unchanged "$before $bi yes no" "$(bytes "$cjson") $(inode "$cjson") $(ok has "$msg" "the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $cjson") $(ok has "$msg" ACTION)"
+
+# A hooks.json with other hooks: the groups are appended and the rest kept byte for byte.
+use_codex codex-json-others
+codex_others='{
+  "description": "fixture hooks",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "echo pre", "timeout": 5 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          { "type": "command", "command": "echo start", "statusMessage": "h{e}llo" }
+        ]
+      }
+    ]
+  }
+}
+'
+codex_others_after='{
+  "description": "fixture hooks",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "echo pre", "timeout": 5 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          { "type": "command", "command": "echo start", "statusMessage": "h{e}llo" }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
+'
+cfill "$codex_others"; others="$REPLY"; printf '%s' "$others" > "$cjson"
+msg="$(run_setup)"
+cfill "$codex_others_after"; check codex-json-others-exact "${REPLY}x" "$(cat "$cjson"; printf x)"
+check codex-json-others-backup "${others}x" "$(cat "$cjson.bak-agent-menu" 2>/dev/null; printf x)"
+before="$(bytes "$cjson")"
+msg="$(run_setup)"
+check codex-json-others-rerun-unchanged "$before yes" "$(bytes "$cjson") $(ok has "$msg" 'Codex hooks (SessionStart, SessionEnd) are already in')"
+
+# A config.toml that declares hooks inline: the tables go there, after the hook tables, and
+# no hooks.json is made. Trust-state tables (quoted keys with brackets) and other tables
+# after the hooks are kept as they are.
+inline_toml='model = "gpt-fixture"
+approval_policy = "on-request"
+
+[features]
+codex_hooks = true
+
+[hooks.state."config.toml:post_tool_use[0]:hooks[0]"]
+trusted_hash = "sha256:aaaa"
+
+[hooks.state."config.toml:session_end[0]:hooks[0]"]
+trusted_hash = "sha256:bbbb"
+
+[[hooks.PostToolUse]]
+matcher = "Bash"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "echo post"
+timeout = 30
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = '"'"'echo stop'"'"'
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "echo end"
+timeout = 2
+
+[mcp_servers.fixture]
+command = "fixture-server"
+args = ["--x", "[not a table]"]
+'
+inline_toml_after='model = "gpt-fixture"
+approval_policy = "on-request"
+
+[features]
+codex_hooks = true
+
+[hooks.state."config.toml:post_tool_use[0]:hooks[0]"]
+trusted_hash = "sha256:aaaa"
+
+[hooks.state."config.toml:session_end[0]:hooks[0]"]
+trusted_hash = "sha256:bbbb"
+
+[[hooks.PostToolUse]]
+matcher = "Bash"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "echo post"
+timeout = 30
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = '"'"'echo stop'"'"'
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "echo end"
+timeout = 2
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "{cmd}"
+timeout = 3
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "{cmd}"
+timeout = 10
+
+[mcp_servers.fixture]
+command = "fixture-server"
+args = ["--x", "[not a table]"]
+'
+use_codex codex-toml-inline
+printf '%s' "$inline_toml" > "$ctoml"
+msg="$(run_setup --check)"
+check codex-toml-check-reports "yes ${inline_toml}x" "$(ok has "$msg" "would add the open-chat record's Codex hooks (SessionStart, SessionEnd) to $ctoml") $(cat "$ctoml"; printf x)"
+msg="$(run_setup)"
+cfill "$inline_toml_after"; check codex-toml-inline-exact "${REPLY}x" "$(cat "$ctoml"; printf x)"
+check codex-toml-no-hooks-json no "$(ok test -e "$cjson")"
+check codex-toml-backup "${inline_toml}x" "$(cat "$ctoml.bak-agent-menu" 2>/dev/null; printf x)"
+check codex-toml-reports "yes yes yes" "$(ok has "$msg" "added the open-chat record's Codex hooks (SessionStart, SessionEnd) to $ctoml") $(ok has "$msg" "saved the previous $ctoml as $ctoml.bak-agent-menu") $(ok has "$msg" "$codex_action")"
+before="$(bytes "$ctoml")"; bi="$(inode "$ctoml")"
+msg="$(run_setup)"
+check codex-toml-rerun-unchanged "$before $bi no yes no" "$(bytes "$ctoml") $(inode "$ctoml") $(ok test -e "$cjson") $(ok has "$msg" "Codex hooks (SessionStart, SessionEnd) are already in $ctoml") $(ok has "$msg" ACTION)"
+check codex-toml-no-temp-files 0 "$(find "$CODEX_HOME" -name '*-agent-menu*' ! -name '*.bak-agent-menu' | wc -l | tr -d ' ')"
+
+# The hooks already there by hand, in other spellings: a basic string with escapes, other
+# case, a command_windows key; one event only; in the other file; a form setup cannot extend.
+by_hand_toml='[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "powershell.exe -File \"C:\\Fixture\\Agent-Menu\\Restore-Record.ps1\" codex"
+
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "bash /fixture/restore-record.sh codex"
+command_windows = "powershell.exe -File C:/fixture/restore-record.ps1 codex"
+'
+use_codex codex-toml-by-hand
+printf '%s' "$by_hand_toml" > "$ctoml"
+msg="$(run_setup)"
+check codex-toml-by-hand-unchanged "${by_hand_toml}x no no yes" "$(cat "$ctoml"; printf x) $(ok test -e "$cjson") $(ok test -e "$ctoml.bak-agent-menu") $(ok has "$msg" "Codex hooks (SessionStart, SessionEnd) are already in $ctoml")"
+
+use_codex codex-toml-one
+one_toml='[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "bash '"'"'/fixture/restore-record.sh'"'"' codex"'
+printf '%s' "$one_toml" > "$ctoml"
+msg="$(run_setup)"
+check codex-toml-one-adds-the-other "${one_toml}
+
+$(record_hook_toml_block codex "$hook" SessionStart 10)
+x yes yes" "$(cat "$ctoml"; printf x) $(ok has "$msg" "Codex hooks (SessionStart) to $ctoml (SessionEnd was there already)") $(ok has "$msg" "trust the open-chat record's hooks (SessionStart);")"
+
+use_codex codex-other-file
+stop_toml='[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "echo stop"
+'
+printf '%s' "$stop_toml" > "$ctoml"
+cfill "$codex_json_fresh"; printf '%s' "$REPLY" > "$cjson"
+msg="$(run_setup)"
+check codex-present-in-the-other-file "${stop_toml}x yes" "$(cat "$ctoml"; printf x) $(ok has "$msg" "Codex hooks (SessionStart, SessionEnd) are already in $cjson")"
+
+use_codex codex-toml-static
+printf '[hooks]\nSessionStart = []\n' > "$ctoml"
+msg="$(run_setup)"
+check codex-toml-static-left-alone "[hooks]
+SessionStart = []
+x no yes" "$(cat "$ctoml"; printf x) $(ok test -e "$cjson") $(ok has "$msg" "WARNING: $ctoml declares hooks.SessionStart in a form setup cannot add to; the open-chat record's Codex hooks were not added - fix the file and run setup again")"
+
+# Line ends and indents: CRLF kept, the hook tables' key indent used, no final line end.
+printf '[[hooks.Stop]]\r\n  [[hooks.Stop.hooks]]\r\n  type = "command"\r\n  command = "echo stop"' > "$work/crlf.toml"
+st="$(toml_hooks "$work/crlf.toml" "$work/crlf2.toml" SessionStart "$(printf '%s\n' '[[hooks.SessionStart]]' '' '[[hooks.SessionStart.hooks]]' 'type = "command"' 'timeout = 10')" '' 'restore-record\..* codex$')"
+check codex-toml-crlf-indent "added $(printf '[[hooks.Stop]]\r\n  [[hooks.Stop.hooks]]\r\n  type = "command"\r\n  command = "echo stop"\r\n\r\n[[hooks.SessionStart]]\r\n\r\n[[hooks.SessionStart.hooks]]\r\n  type = "command"\r\n  timeout = 10\r\n' | od -An -tx1 | tr -d ' \n')" "$st $(bytes "$work/crlf2.toml")"
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."

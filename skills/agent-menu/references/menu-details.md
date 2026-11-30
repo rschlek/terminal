@@ -49,11 +49,12 @@ In that folder:
 ## Settings files setup changes
 
 Outside that folder and Warp's tab configs, setup (through
-`scripts/user-settings.ps1` or `scripts/user-settings.sh`) edits two files the
-user owns. Each edit is a splice of its own lines (the rest of the file keeps
-its bytes, key order, line ends and any BOM), is written only when something
-changes, through a temp file renamed into place, and the first change keeps
-the file as it was as `<file>.bak-agent-menu` next to it, never overwritten.
+`scripts/user-settings.ps1` or `scripts/user-settings.sh`) edits a few files
+the user owns. Each edit is a splice of its own lines (the rest of the file
+keeps its bytes, key order, line ends and any BOM), is written only when
+something changes, through a temp file renamed into place, and the first change
+keeps the file as it was as `<file>.bak-agent-menu` next to it, never
+overwritten.
 `-Check` (`--check`) reports `would ...` lines and writes nothing.
 
 - **The open-chat record's hooks** in each harness's own settings. Today that
@@ -73,6 +74,29 @@ the file as it was as `<file>.bak-agent-menu` next to it, never overwritten.
   event) has the wrong type is left alone with a `WARNING` line. The harnesses
   and their files are listed in one place (`Get-RecordHookTargets`,
   `record_hook_targets`); another harness is one more entry there.
+
+  Codex: the folder is `CODEX_HOME` (default `~/.codex`,
+  `%USERPROFILE%\.codex`), skipped with a note while it does not exist. When its `config.toml` already
+  declares hooks inline (a `[[hooks.<Event>]]` or `[[hooks.<Event>.hooks]]`
+  table, an event key under `[hooks]`, or a root `hooks.<Event>` key; the
+  `[hooks.state."..."]` trust tables do not count), the hooks go there, since a
+  `hooks.json` beside inline hooks makes Codex warn at every start: per event a
+  blank line, `[[hooks.<Event>]]`, a blank line, `[[hooks.<Event>.hooks]]` with
+  `type = "command"`, `command = ...` and `timeout = ...`, after that event's
+  last table, else after the last hook table, with the hook tables' key indent.
+  An event declared as a plain table or key, which a new array table cannot
+  extend, gets a `WARNING` and the file is left alone. Otherwise the groups go
+  in `hooks.json` (created when missing, as `{"hooks": {...}}` with no other
+  top-level key), the same way as for Claude Code. The command is one string:
+  `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+  "<menu folder>\restore-record.ps1" codex` (a TOML literal string, `'...'`) on
+  Windows, `bash '<menu folder>/restore-record.sh' codex` on macOS and Linux;
+  timeouts 10 (SessionStart) and 3 (SessionEnd, Codex's maximum there). An
+  event counts as done when a `command`, `command_windows` or `commandWindows`
+  string under it, in either file, names a `restore-record.` script and ends
+  in ` codex`. Codex runs a new or changed hook only once the user trusts it in
+  `/hooks`, and the trust is tied to the hook's hash, so after adding hooks
+  setup prints an `ACTION:` line asking for that (`-Check` says so too).
 - **Warp's own session restore off**: `restore_session = false` under
   `[general]` in `settings.toml` (`%LOCALAPPDATA%\warp\Warp\config`, `~/.warp`,
   `${XDG_CONFIG_HOME:-~/.config}/warp-terminal`; `WARP_SETTINGS_FILE` or
@@ -86,13 +110,17 @@ the file as it was as `<file>.bak-agent-menu` next to it, never overwritten.
 
 The report lines, prefixed `agent-menu setup:`, are `added the open-chat
 record's Claude Code hooks (SessionStart, SessionEnd) to <file>` or `... are
-already in <file>`, `saved the previous <file> as <file>.bak-agent-menu`, and
+already in <file>` (the same for `Codex`, which adds `ACTION: in Codex, run
+/hooks and trust the open-chat record's hooks (SessionStart, SessionEnd);
+Codex skips a new or changed hook until it is trusted`), `saved the previous
+<file> as <file>.bak-agent-menu`, and
 `turned off Warp's own session restore (restore_session under [general]) in
 <file>; restart Warp if it does not pick the change up` or `... is already off
 in <file>`.
 
-Undo is by hand: delete the two groups that name `restore-record.ps1` or
-`restore-record.sh` (or restore the backup if nothing else changed since), and
+Undo is by hand: delete the groups (or, in Codex's `config.toml`, the tables)
+that name `restore-record.ps1` or `restore-record.sh` (or restore the backup if
+nothing else changed since), and
 turn Warp's "Restore windows, tabs, and panes on startup" back on if wanted.
 Setup never turns Warp's restore back on, since it cannot know the earlier
 value; the backup shows it. A later setup run adds both again.
@@ -547,12 +575,18 @@ an `(open)` chat (asked, declined, confirmed with Enter and with Tab). The
 PowerShell key loop needs a real console and is not covered.
 
 `tests/test-setup.ps1` and `tests/test-setup.sh` cover the settings files
-setup changes, with `CLAUDE_CONFIG_DIR`, `WARP_SETTINGS_FILE`, `AGENT_MENU_DIR`
-and `WARP_TAB_CONFIGS_DIR` in a temp folder: a first run (exact text), a second
+setup changes, with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `WARP_SETTINGS_FILE`,
+`AGENT_MENU_DIR` and `WARP_TAB_CONFIGS_DIR` in a temp folder: a first run (exact
+text), a second
 run (same bytes, same file, no duplicate, no new backup), `-Check`, hooks
 installed by hand (other letter case and slashes), a file with other settings
 and hooks kept byte for byte, one event missing, a BOM with CRLF and tabs, a
-minified file, files that are not usable JSON, no Claude Code folder, and the
+minified file, files that are not usable JSON, no Claude Code folder, the
+Codex cases (no folder; no `hooks.json`, with a `config.toml` holding only
+trust state; a `hooks.json` with other hooks; a `config.toml` with inline hooks,
+trust tables and tables after them; each followed by a second run; hooks there
+by hand in other spellings, one event there, the hooks in the other file, an
+event declared as a plain key; CRLF and indents; the `ACTION:` line), and the
 Warp cases (true, false, a missing key or table, a dotted key, CRLF, a comment,
 no file, an empty file).
 

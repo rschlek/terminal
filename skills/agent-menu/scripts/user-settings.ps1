@@ -8,11 +8,14 @@
     session restore does not reopen windows and tabs next to the agent menu's restore
     (Update-WarpRestore, built on Set-WarpRestoreOff).
   - Each harness listed in Get-RecordHookTargets gets the open-chat record's SessionStart
-    and SessionEnd hooks in its own settings file (Update-RecordHooks, built on
-    Add-JsonHookGroup). A hook counts as present when any string in that event's list
-    holds the script path, compared without regard to slash direction or case.
+    and SessionEnd hooks in its own settings (Update-RecordHooks): Claude Code in its
+    settings.json; Codex in its config.toml when that file already declares hooks inline,
+    else in its hooks.json (Add-JsonHookGroup, Add-TomlHookBlock). A hook counts as present
+    when a string in that event's hooks holds the script path (Claude Code) or names a
+    restore-record script with the argument codex (Codex), compared without regard to
+    slash direction or case.
 
-  Both edits are splices: the rest of the file is kept byte for byte (key order,
+  All edits are splices: the rest of the file is kept byte for byte (key order,
   formatting, line ends, a BOM). A file is only written when something changes, through
   a temp file renamed into place, and the first change keeps a copy of the file as it was
   next to it (<file>.bak-agent-menu, never overwritten). The Update-* functions return the
@@ -239,14 +242,21 @@ function Add-JsonItem([string]$Text, $Tok, [int]$Open, $Items, [string[]]$Lines,
     return $Text.Substring(0, $openAt + 1) + $insert + $Text.Substring($closeAt)
 }
 
+# Test-HookString: whether a hook's string, compared by ConvertTo-PathKey, holds Needle or
+# matches Pattern (either may be empty).
+function Test-HookString([string]$Value, [string]$Needle, [string]$Pattern) {
+    $key = ConvertTo-PathKey $Value
+    return [bool](($Needle -and $key.Contains((ConvertTo-PathKey $Needle))) -or ($Pattern -and $key -match $Pattern))
+}
+
 # Add-JsonHookGroup: @{ Status; Text } for adding Group (depth-marked lines) to the
-# hooks.<Event> list of a settings JSON text. Status: present (a string in that list holds
-# Needle, compared by ConvertTo-PathKey; Text unchanged), added, or, with Text unchanged,
+# hooks.<Event> list of a settings JSON text. Status: present (a string in that list passes
+# Test-HookString with Needle or Pattern; Text unchanged), added, or, with Text unchanged,
 # invalid (not JSON), not-object (the text or its "hooks" is not an object) or not-array
 # (hooks.<Event> is not a list). Empty text is an empty object; the result then ends with
 # a line end. The indent unit is the top-level object's first member's (two spaces when
 # it has none); the line end is CRLF when the text has one.
-function Add-JsonHookGroup([string]$Text, [string]$Event, [string[]]$Group, [string]$Needle) {
+function Add-JsonHookGroup([string]$Text, [string]$Event, [string[]]$Group, [string]$Needle, [string]$Pattern = '') {
     $src = $Text; $new = $false
     if ($src -match '^[ \t\r\n]*\z') { $src = '{}'; $new = $true }
     $tok = Get-JsonTokens $src
@@ -273,9 +283,10 @@ function Add-JsonHookGroup([string]$Text, [string]$Event, [string[]]$Group, [str
             $out = Add-JsonItem $src $tok $hooks.Value $h (New-JsonMember $Event '[' $Group ']') $unit $nl $pretty
         } else {
             if ($tok[$ev.Value].Value -ne '[') { return @{ Status = 'not-array'; Text = $Text } }
-            $lastTok = $tok[$ev.End - 1]
-            $span = $src.Substring($tok[$ev.Value].Index, $lastTok.Index + $lastTok.Length - $tok[$ev.Value].Index)
-            if ((ConvertTo-PathKey $span).Contains((ConvertTo-PathKey $Needle))) { return @{ Status = 'present'; Text = $Text } }
+            for ($i = $ev.Value; $i -lt $ev.End; $i++) {
+                $v = $tok[$i].Value
+                if ($v[0] -eq '"' -and (Test-HookString $v.Substring(1, $v.Length - 2) $Needle $Pattern)) { return @{ Status = 'present'; Text = $Text } }
+            }
             $out = Add-JsonItem $src $tok $ev.Value (Get-JsonItems $tok $ev.Value) $Group $unit $nl $pretty
         }
     }
@@ -283,65 +294,228 @@ function Add-JsonHookGroup([string]$Text, [string]$Event, [string[]]$Group, [str
     return @{ Status = 'added'; Text = $out }
 }
 
+# --- A harness's config.toml: hook tables declared inline, as line edits (Codex).
+
+# Split-TextLines: the lines of a text, each with its own line end (the last may have none).
+function Split-TextLines([string]$Text) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($piece in [regex]::Split($Text, '(?<=\n)')) { $lines.Add($piece) }
+    if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
+    return ,$lines
+}
+
+# Read-TomlHeader: for a table header line, @{ Array; Parts } (the dotted key's parts with
+# quotes removed, so [hooks.state."a[0]:b"] is hooks / state / a[0]:b), else $null.
+function Read-TomlHeader([string]$Line) {
+    $s = $Line.TrimStart(' ', "`t")
+    if (-not $s.StartsWith('[')) { return $null }
+    $array = $s.StartsWith('[[')
+    $i = if ($array) { 2 } else { 1 }
+    $parts = @(); $cur = ''
+    while ($i -lt $s.Length) {
+        $c = $s[$i]
+        if ($c -eq '"') {
+            $j = $i + 1
+            while ($j -lt $s.Length -and $s[$j] -ne '"') { if ($s[$j] -eq '\') { $j++ }; $j++ }
+            if ($j -ge $s.Length) { return $null }
+            $cur += $s.Substring($i + 1, $j - $i - 1); $i = $j + 1; continue
+        }
+        if ($c -eq "'") {
+            $j = $s.IndexOf("'", $i + 1)
+            if ($j -lt 0) { return $null }
+            $cur += $s.Substring($i + 1, $j - $i - 1); $i = $j + 1; continue
+        }
+        if ($c -eq '.') { $parts += $cur.Trim(); $cur = ''; $i++; continue }
+        if ($c -eq ']') {
+            $parts += $cur.Trim()
+            $rest = $s.Substring($i + 1)
+            if ($array) { if (-not $rest.StartsWith(']')) { return $null }; $rest = $rest.Substring(1) }
+            if ($rest -notmatch '^\s*(#.*)?$') { return $null }
+            return @{ Array = $array; Parts = $parts }
+        }
+        $cur += $c; $i++
+    }
+    return $null
+}
+
+# ConvertFrom-TomlString: the text of a TOML string value (literal or basic; anything else
+# as written).
+function ConvertFrom-TomlString([string]$Value) {
+    if ($Value.StartsWith("'''") -or $Value.StartsWith('"""')) { return $Value }
+    if ($Value -match "^'([^']*)'") { return $Matches[1] }
+    if ($Value -match '^"((?:[^"\\]|\\.)*)"') { return ($Matches[1] -replace '\\(.)', '$1') }
+    return $Value
+}
+
+# ConvertTo-TomlString: s as a TOML literal string, or a basic string when it holds a quote
+# or a line end.
+function ConvertTo-TomlString([string]$s) {
+    if ($s -notmatch "['`r`n]") { return "'$s'" }
+    return '"' + (($s -replace '\\', '\\') -replace '"', '\"' -replace "`r", '\r' -replace "`n", '\n') + '"'
+}
+
+# Read-TomlHooks: what a config.toml holds for hooks under Event: @{ Inline (it declares
+# hooks inline: a [[hooks.<Event>]] or [[hooks.<Event>.hooks]] table, an event key in
+# [hooks], or a root hooks.<Event> key; [hooks.state...] trust tables do not count);
+# Present (a command, command_windows or commandWindows string in Event's tables passes
+# Test-HookString); Static (Event is declared as a key or a plain table, which an appended
+# [[hooks.<Event>]] cannot extend); At (the line after which a new group goes: the last
+# content line of Event's last table, else of the last hook table, else -1 for the end);
+# Indent (the key indent the hook tables use); Lines; Nl }.
+function Read-TomlHooks([string]$Text, [string]$Event, [string]$Needle, [string]$Pattern) {
+    $lines = Split-TextLines $Text
+    $r = @{ Inline = $false; Present = $false; Static = $false; At = -1; Indent = ''; Lines = $lines
+            Nl = $(if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }) }
+    $root = $true; $hooksTable = $false; $hooksArray = $false; $family = $false
+    $indentSet = $false; $familyLast = -1; $hooksLast = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $c = $lines[$i].TrimEnd("`r", "`n")
+        $h = Read-TomlHeader $c
+        if ($null -ne $h) {
+            $root = $false; $p = $h.Parts
+            $hooksTable = (-not $h.Array) -and $p.Count -eq 1 -and $p[0] -ceq 'hooks'
+            $hooksArray = $h.Array -and $p[0] -ceq 'hooks' -and ($p.Count -eq 2 -or ($p.Count -eq 3 -and $p[2] -ceq 'hooks'))
+            $family = $p.Count -ge 2 -and $p[0] -ceq 'hooks' -and $p[1] -ceq $Event
+            if ($hooksArray) { $r.Inline = $true; $hooksLast = $i }
+            if ($family) { $familyLast = $i; if (-not $h.Array -and $p.Count -eq 2) { $r.Static = $true } }
+            continue
+        }
+        if ($c -match '^\s*(#.*)?$') { continue }
+        if ($family) { $familyLast = $i }
+        if ($hooksArray) {
+            $hooksLast = $i
+            if (-not $indentSet) { $r.Indent = [regex]::Match($c, '^[ \t]*').Value; $indentSet = $true }
+        }
+        if ($hooksTable -and $c -cmatch '^\s*([A-Z][A-Za-z]*)\s*=') { $r.Inline = $true; if ($Matches[1] -ceq $Event) { $r.Static = $true } }
+        if ($root -and $c -cmatch '^\s*hooks\s*\.\s*([A-Z][A-Za-z]*)\s*[.=]') { $r.Inline = $true; if ($Matches[1] -ceq $Event) { $r.Static = $true } }
+        if ($family -and $c -cmatch '^\s*(command|command_windows|commandWindows)\s*=\s*(.*)$') {
+            if (Test-HookString (ConvertFrom-TomlString $Matches[2]) $Needle $Pattern) { $r.Present = $true }
+        }
+    }
+    $r.At = if ($familyLast -ge 0) { $familyLast } else { $hooksLast }
+    return $r
+}
+
+# Add-TomlHookBlock: @{ Status; Text } for adding Block (lines: table headers and key
+# lines, unindented) to a config.toml that declares hooks inline. Status: present, added,
+# or not-array (Event is declared in a form a new [[hooks.<Event>]] table cannot extend;
+# Text unchanged). The block goes after Event's last table (else after the last hook
+# table), after a blank line, with the key indent the hook tables use.
+function Add-TomlHookBlock([string]$Text, [string]$Event, [string[]]$Block, [string]$Needle, [string]$Pattern) {
+    $r = Read-TomlHooks $Text $Event $Needle $Pattern
+    if ($r.Present) { return @{ Status = 'present'; Text = $Text } }
+    if ($r.Static) { return @{ Status = 'not-array'; Text = $Text } }
+    $lines = $r.Lines; $nl = $r.Nl
+    $new = @('') + @($Block | ForEach-Object { if ($_ -eq '' -or $_.StartsWith('[')) { $_ } else { $r.Indent + $_ } })
+    $at = if ($r.At -ge 0) { $r.At } else { $lines.Count - 1 }
+    if ($at -lt 0) { $new = $new[1..($new.Count - 1)] }
+    elseif (-not $lines[$at].EndsWith("`n")) { $lines[$at] += $nl }
+    $lines.Insert($at + 1, (($new | ForEach-Object { $_ + $nl }) -join ''))
+    return @{ Status = 'added'; Text = ($lines -join '') }
+}
+
 # --- The open-chat record's hooks: which harnesses, which files, which events.
 
 # Get-RecordHookTargets: one entry per harness whose own settings get the hooks - the
-# folder that must exist (the harness has run on this machine), its settings file, and
-# each event with its timeout in seconds. A second harness is one more entry here, plus
-# its hook shape in Get-RecordHookGroup if that differs.
-function Get-RecordHookTargets {
+# folder that must exist (the harness has run on this machine), its JSON hooks file, its
+# config.toml when hooks may be declared inline there (they are added there when it
+# already declares some, so the harness keeps one source of hooks), how an installed hook
+# is recognised (Needle: a string holding the script path; Pattern: a string matching),
+# whether the harness asks the user to trust new hooks, and each event with its timeout in
+# seconds. Another harness is one more entry here, plus its hook shape in
+# Get-RecordHookCommand.
+function Get-RecordHookTargets([string]$MenuDir) {
+    $script = Join-Path $MenuDir 'restore-record.ps1'
     $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
+    $codexDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     return @(
-        @{ Harness = 'claude'; Label = 'Claude Code'; Dir = $claudeDir; File = (Join-Path $claudeDir 'settings.json')
-           Events = @(@{ Name = 'SessionStart'; Timeout = 10 }, @{ Name = 'SessionEnd'; Timeout = 5 }) }
+        @{ Harness = 'claude'; Label = 'Claude Code'; Dir = $claudeDir; Json = (Join-Path $claudeDir 'settings.json'); Toml = ''
+           Needle = $script; Pattern = ''; Trust = $false
+           Events = @(@{ Name = 'SessionStart'; Timeout = 10 }, @{ Name = 'SessionEnd'; Timeout = 5 }) },
+        @{ Harness = 'codex'; Label = 'Codex'; Dir = $codexDir; Json = (Join-Path $codexDir 'hooks.json'); Toml = (Join-Path $codexDir 'config.toml')
+           Needle = ''; Pattern = 'restore-record\..* codex$'; Trust = $true
+           Events = @(@{ Name = 'SessionStart'; Timeout = 10 }, @{ Name = 'SessionEnd'; Timeout = 3 }) }
     )
 }
 
-# Get-RecordHookGroup: the hook group for one event, as depth-marked lines - the record
-# script run through Windows PowerShell in exec form (command plus args, so no shell
-# quoting), the path with forward slashes, the harness name as its argument.
+# Get-RecordHookCommand: the codex hook's command string - Windows PowerShell running the
+# record script (its path quoted) with the harness name as its argument. Codex runs it
+# through cmd.exe, so it is one string, not exec form.
+function Get-RecordHookCommand([string]$Harness, [string]$ScriptPath) {
+    return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ScriptPath`" $Harness"
+}
+
+# Get-RecordHookGroup: the hook group for one event as depth-marked lines. Claude Code: the
+# record script run through Windows PowerShell in exec form (command plus args, so no
+# shell quoting), the path with forward slashes. Codex: one command string.
 function Get-RecordHookGroup([string]$Harness, [string]$ScriptPath, [int]$Timeout) {
-    $lines = @('0{', '1"hooks": [', '2{', '3"type": "command",', '3"command": "powershell.exe",', '3"args": [')
-    $hookArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ($ScriptPath -replace '\\', '/'), $Harness)
-    for ($i = 0; $i -lt $hookArgs.Count; $i++) {
-        $lines += '4' + (ConvertTo-JsonString $hookArgs[$i]) + $(if ($i -lt $hookArgs.Count - 1) { ',' } else { '' })
+    $lines = @('0{', '1"hooks": [', '2{', '3"type": "command",')
+    if ($Harness -eq 'codex') {
+        $lines += '3"command": ' + (ConvertTo-JsonString (Get-RecordHookCommand $Harness $ScriptPath)) + ','
+    } else {
+        $lines += @('3"command": "powershell.exe",', '3"args": [')
+        $hookArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ($ScriptPath -replace '\\', '/'), $Harness)
+        for ($i = 0; $i -lt $hookArgs.Count; $i++) {
+            $lines += '4' + (ConvertTo-JsonString $hookArgs[$i]) + $(if ($i -lt $hookArgs.Count - 1) { ',' } else { '' })
+        }
+        $lines += '3],'
     }
-    return $lines + @('3],', "3`"timeout`": $Timeout", '2}', '1]', '0}')
+    return $lines + @("3`"timeout`": $Timeout", '2}', '1]', '0}')
+}
+
+# Get-RecordHookTomlBlock: the same group as config.toml tables (Codex only).
+function Get-RecordHookTomlBlock([string]$Harness, [string]$ScriptPath, [string]$Event, [int]$Timeout) {
+    return @("[[hooks.$Event]]", '', "[[hooks.$Event.hooks]]", 'type = "command"',
+        ('command = ' + (ConvertTo-TomlString (Get-RecordHookCommand $Harness $ScriptPath))), "timeout = $Timeout")
 }
 
 # Update-RecordHooks: adds the record's hooks for every harness in Get-RecordHookTargets,
-# pointing at restore-record.ps1 in MenuDir. A harness whose folder does not exist is
-# skipped with a note; a settings file that is not a JSON object is left alone with a
-# warning.
+# pointing at restore-record.ps1 in MenuDir. An event counts as done when either of the
+# harness's files has its hook. A harness whose folder does not exist is skipped with a
+# note; a file setup cannot add to safely is left alone with a warning.
 function Update-RecordHooks([string]$MenuDir, [switch]$Check) {
     $msgs = @()
     $script = Join-Path $MenuDir 'restore-record.ps1'
-    foreach ($t in Get-RecordHookTargets) {
+    foreach ($t in Get-RecordHookTargets $MenuDir) {
         $what = "the open-chat record's $($t.Label) hooks"
         if (-not (Test-Path -LiteralPath $t.Dir -PathType Container)) {
             $msgs += "no $($t.Label) folder at $($t.Dir); $what were not added - run setup again after $($t.Label) has started once"
             continue
         }
-        $read = Read-SettingsText $t.File
-        if (-not $read.Valid) { $msgs += "WARNING: $($t.File) is not UTF-8 text; $what were not added"; continue }
-        $text = $read.Text; $added = @(); $present = @(); $bad = ''
+        $json = Read-SettingsText $t.Json
+        $toml = if ($t.Toml) { Read-SettingsText $t.Toml } else { @{ Exists = $false; Text = ''; Bom = $false; Valid = $true } }
+        if (-not $json.Valid) { $msgs += "WARNING: $($t.Json) is not UTF-8 text; $what were not added"; continue }
+        if (-not $toml.Valid) { $msgs += "WARNING: $($t.Toml) is not UTF-8 text; $what were not added"; continue }
+        $inToml = $toml.Exists -and (Read-TomlHooks $toml.Text '' '' '').Inline
+        $file = if ($inToml) { $t.Toml } else { $t.Json }
+        $read = if ($inToml) { $toml } else { $json }
+        $text = $read.Text; $added = @(); $present = @(); $presentIn = @(); $bad = ''; $badEvent = ''
         foreach ($e in $t.Events) {
-            $r = Add-JsonHookGroup $text $e.Name (Get-RecordHookGroup $t.Harness $script $e.Timeout) $script
+            if ($inToml -and $json.Exists -and (Add-JsonHookGroup $json.Text $e.Name @('0{}') $t.Needle $t.Pattern).Status -eq 'present') { $present += $e.Name; $presentIn += $t.Json; continue }
+            if (-not $inToml -and $toml.Exists -and (Read-TomlHooks $toml.Text $e.Name $t.Needle $t.Pattern).Present) { $present += $e.Name; $presentIn += $t.Toml; continue }
+            if ($inToml) { $r = Add-TomlHookBlock $text $e.Name (Get-RecordHookTomlBlock $t.Harness $script $e.Name $e.Timeout) $t.Needle $t.Pattern }
+            else { $r = Add-JsonHookGroup $text $e.Name (Get-RecordHookGroup $t.Harness $script $e.Timeout) $t.Needle $t.Pattern }
             if ($r.Status -eq 'added') { $added += $e.Name; $text = $r.Text }
-            elseif ($r.Status -eq 'present') { $present += $e.Name }
-            else { $bad = $r.Status; break }
+            elseif ($r.Status -eq 'present') { $present += $e.Name; $presentIn += $file }
+            else { $bad = $r.Status; $badEvent = $e.Name; break }
         }
         if ($bad) {
-            $why = @{ 'invalid' = 'is not valid JSON'; 'not-object' = 'is not a JSON object with a "hooks" object'; 'not-array' = 'has a hooks entry that is not a list' }[$bad]
-            $msgs += "WARNING: $($t.File) $why; $what were not added - fix the file and run setup again"
+            $why = if ($inToml) { "declares hooks.$badEvent in a form setup cannot add to" }
+                   else { @{ 'invalid' = 'is not valid JSON'; 'not-object' = 'is not a JSON object with a "hooks" object'; 'not-array' = 'has a hooks entry that is not a list' }[$bad] }
+            $msgs += "WARNING: $file $why; $what were not added - fix the file and run setup again"
             continue
         }
-        if ($added.Count -eq 0) { $msgs += "$what ($($present -join ', ')) are already in $($t.File)"; continue }
+        if ($added.Count -eq 0) { $msgs += "$what ($($present -join ', ')) are already in $((@($file, $t.Json, $t.Toml) | Where-Object { $presentIn -contains $_ } | Select-Object -Unique) -join ' and ')"; continue }
         $also = if ($present.Count -gt 0) { " ($($present -join ', ') was there already)" } else { '' }
-        if ($Check) { $msgs += "would add $what ($($added -join ', ')) to $($t.File)$also"; continue }
-        $bak = Write-SettingsText $t.File $text $read.Bom "$($t.File).bak-agent-menu"
-        if ($bak) { $msgs += "saved the previous $($t.File) as $bak" }
-        $msgs += "added $what ($($added -join ', ')) to $($t.File)$also"
+        if ($Check) {
+            $msgs += "would add $what ($($added -join ', ')) to $file$also"
+            if ($t.Trust) { $msgs += "  $($t.Label) runs them only after the user trusts them in /hooks" }
+            continue
+        }
+        $bak = Write-SettingsText $file $text $read.Bom "$file.bak-agent-menu"
+        if ($bak) { $msgs += "saved the previous $file as $bak" }
+        $msgs += "added $what ($($added -join ', ')) to $file$also"
+        if ($t.Trust) { $msgs += "ACTION: in $($t.Label), run /hooks and trust the open-chat record's hooks ($($added -join ', ')); $($t.Label) skips a new or changed hook until it is trusted" }
     }
     return $msgs
 }

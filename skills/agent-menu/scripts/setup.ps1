@@ -19,9 +19,12 @@
        replaced tab config is first copied to <AGENT_MENU_DIR>\backup\;
     4. reports any <agent>-resume.toml as redundant - it never deletes one;
     5. adds the open-chat record's SessionStart and SessionEnd hooks (restore-record.ps1
-       in <AGENT_MENU_DIR>) to the user's own Claude Code settings, settings.json in
-       CLAUDE_CONFIG_DIR (default %USERPROFILE%\.claude), when that folder exists and the
-       hooks are not there yet;
+       in <AGENT_MENU_DIR>) to the user's own harness settings, for each harness whose
+       folder exists and that does not have them yet: Claude Code's settings.json in
+       CLAUDE_CONFIG_DIR (default %USERPROFILE%\.claude), and Codex's config.toml in
+       CODEX_HOME (default %USERPROFILE%\.codex) when it already declares hooks inline,
+       else its hooks.json there. Codex runs them only after the user trusts them in
+       /hooks; setup says so;
     6. sets restore_session = false under [general] in Warp's settings.toml, so Warp's
        own session restore does not reopen tabs next to the menu's restore.
   Steps 5 and 6 edit only their own lines, write only when something changes, and keep
