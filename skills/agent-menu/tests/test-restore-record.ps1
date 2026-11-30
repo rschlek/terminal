@@ -4,8 +4,9 @@
   writes the record, a resume keeps its first start, a SessionEnd writes the end time
   and reason, the agent-menu entry comes from AGENT_MENU_ENTRY (the harness name
   without it), chats with no Warp process above them, chats started inside another
-  chat and print sessions are skipped, two SessionEnds at once never share a file,
-  and bad input exits 0 with no file.
+  chat and print sessions are skipped, a Codex chat is recorded from its own codex.exe
+  and one in Codex's shared background server is skipped, two SessionEnds at once never
+  share a file, and bad input exits 0 with no file.
 
 .DESCRIPTION
   Everything runs in a temp folder: AGENT_MENU_DIR points into it, and the process
@@ -169,6 +170,60 @@ Report "interactive-chat-recorded" ((Test-Quiet $r) -and (Get-Record 's-interact
 # An npm-installed agent: a node wrapper right above the chat is part of it, not a nested agent.
 $r = Invoke-Record (Start-Payload 's-wrapped') 'codex' @{} (New-Ancestry 'wrapped' @("100`tcmd.exe`t2026-11-28T10:00:05.000Z`t", "110`tcodex.exe`t2026-11-28T10:00:04.000Z`t", "120`tnode.exe`t2026-11-28T10:00:03.000Z`tnode C:\npm\node_modules\@openai\codex\bin\codex.js", "130`tpwsh.exe`t2026-11-28T10:00:00.000Z`t", "140`twarp.exe`t2026-11-28T09:00:00.000Z`t"))
 Report "node-wrapper-is-part-of-chat" ((Test-Quiet $r) -and (Get-Record 's-wrapped').chat_pid -eq 110) ""
+
+# --- 6b. Codex as it runs on Windows: the hook through cmd.exe /C, the chat's codex.exe (its
+# session in the chat's own process, run with --no-daemon), the npm node.exe with no arguments
+# (a live snapshot has none), the tab's shell, Warp. Codex's payload has a string model.
+function Codex-Start([string]$Id, [string]$Source = 'startup') {
+    return "{`"session_id`":`"$Id`",`"transcript_path`":`"C:\\Users\\u\\.codex\\sessions\\2026\\11\\30\\rollout-$Id.jsonl`",`"cwd`":`"C:\\work\\cx`",`"hook_event_name`":`"SessionStart`",`"model`":`"gpt-x`",`"permission_mode`":`"default`",`"source`":`"$Source`"}"
+}
+function Codex-End([string]$Id) {
+    return "{`"session_id`":`"$Id`",`"transcript_path`":null,`"cwd`":`"C:\\work\\cx`",`"hook_event_name`":`"SessionEnd`",`"model`":`"gpt-x`",`"permission_mode`":`"default`",`"reason`":`"other`"}"
+}
+$codexLive = New-Ancestry 'codex-live' @(
+    "500`tcmd.exe`t2026-11-30T10:00:05.000Z`t", "510`tcodex.exe`t2026-11-30T10:00:01.000Z`t",
+    "520`tnode.exe`t2026-11-30T10:00:00.500Z`t", "530`tpowershell.exe`t2026-11-30T09:59:00.000Z`t",
+    "540`twarp.exe`t2026-11-30T09:00:00.125Z`t")
+$cid = '019ad0f2-1c3e-7a51-9d0e-2b6c8f4a1e77'
+$r = Invoke-Record (Codex-Start $cid) 'codex' @{ AGENT_MENU_ENTRY = 'codex-alt' } $codexLive
+$rec = Get-Record $cid
+$ok = (Test-Quiet $r) -and $rec.harness -ceq 'codex' -and $rec.entry -ceq 'codex-alt' -and $rec.folder -ceq 'C:\work\cx' -and
+      $rec.chat_pid -eq 510 -and $rec.chat_start -ceq '2026-11-30T10:00:01.000Z' -and $rec.warp_pid -eq 540 -and
+      $rec.warp_start -ceq '2026-11-30T09:00:00.125Z' -and $rec.last_start_source -ceq 'startup' -and $null -eq $rec.end
+Report "codex-windows-chain-recorded" $ok $(if (Test-Path (Join-Path $chats "$cid.json")) { [System.IO.File]::ReadAllText((Join-Path $chats "$cid.json")) } else { "exit $($r.Exit) out [$($r.Out)]" })
+$first = $rec.first_start
+Start-Sleep -Milliseconds 20
+$r = Invoke-Record (Codex-Start $cid 'resume') 'codex' @{ AGENT_MENU_ENTRY = 'codex-alt' } $codexLive
+$rec = Get-Record $cid
+Report "codex-resume-keeps-first-start" ((Test-Quiet $r) -and $rec.first_start -ceq $first -and $rec.last_start_source -ceq 'resume' -and [string]::CompareOrdinal($rec.last_start, $first) -gt 0) ""
+$r = Invoke-Record (Codex-End $cid) 'codex'
+$rec = Get-Record $cid
+Report "codex-end-writes-other" ((Test-Quiet $r) -and $rec.end -match $iso -and $rec.end_reason -ceq 'other' -and $rec.first_start -ceq $first -and $rec.entry -ceq 'codex-alt') ""
+# A session in Codex's shared background server: its hooks run under `codex app-server`, not
+# under the chat's tab. Skipped by its arguments; with none (a live snapshot), because the
+# server's parent is the chat that started it (a nested codex), or is gone (no Warp above).
+$log = Join-Path $WorkDir 'codex.log'
+$r = Invoke-Record (Codex-Start 's-cx-server') 'codex' @{ AGENT_MENU_RECORD_LOG = $log } (New-Ancestry 'codex-server' @(
+    "600`tcmd.exe`t2026-11-30T10:10:00.000Z`t", "610`tcodex.exe`t2026-11-30T10:05:00.000Z`tC:\x\codex.exe app-server --managed-daemon",
+    "510`tcodex.exe`t2026-11-30T10:00:01.000Z`t", "520`tnode.exe`t2026-11-30T10:00:00.500Z`t",
+    "530`tpowershell.exe`t2026-11-30T09:59:00.000Z`t", "540`twarp.exe`t2026-11-30T09:00:00.125Z`t"))
+Report "codex-background-server-skipped" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-cx-server.json')) -and (Test-Path $log) -and ([System.IO.File]::ReadAllText($log) -like "*s-cx-server skipped: the chat runs in Codex's shared background server*")) $(if (Test-Path $log) { [System.IO.File]::ReadAllText($log) })
+$r = Invoke-Record (Codex-Start 's-cx-server2') 'codex' @{} (New-Ancestry 'codex-server-quoted' @(
+    "600`tcmd.exe`t2026-11-30T10:10:00.000Z`t", "610`tcodex.exe`t2026-11-30T10:05:00.000Z`t`"C:\Program Files\x\codex.exe`" app-server --listen unix://",
+    "530`tpowershell.exe`t2026-11-30T09:59:00.000Z`t", "540`twarp.exe`t2026-11-30T09:00:00.125Z`t"))
+Report "codex-background-server-skipped-app-server-arg" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 's-cx-server2.json'))) ""
+$r = Invoke-Record (Codex-Start 's-cx-server3') 'codex' @{} (New-Ancestry 'codex-server-live' @(
+    "600`tcmd.exe`t2026-11-30T10:10:00.000Z`t", "610`tcodex.exe`t2026-11-30T10:05:00.000Z`t",
+    "510`tcodex.exe`t2026-11-30T10:00:01.000Z`t", "520`tnode.exe`t2026-11-30T10:00:00.500Z`t",
+    "530`tpowershell.exe`t2026-11-30T09:59:00.000Z`t", "540`twarp.exe`t2026-11-30T09:00:00.125Z`t"))
+$r2 = Invoke-Record (Codex-Start 's-cx-server4') 'codex' @{} (New-Ancestry 'codex-server-orphan' @(
+    "600`tcmd.exe`t2026-11-30T10:10:00.000Z`t", "610`tcodex.exe`t2026-11-30T10:05:00.000Z`t"))
+Report "codex-background-server-skipped-live" ((Test-Quiet $r) -and (Test-Quiet $r2) -and -not (Test-Path (Join-Path $chats 's-cx-server3.json')) -and -not (Test-Path (Join-Path $chats 's-cx-server4.json'))) ""
+# A prompt that only mentions the server is not the server.
+$r = Invoke-Record (Codex-Start 's-cx-prompt') 'codex' @{} (New-Ancestry 'codex-prompt' @(
+    "600`tcmd.exe`t2026-11-30T10:10:00.000Z`t", "610`tcodex.exe`t2026-11-30T10:05:00.000Z`tcodex --no-daemon fix the app-server tests",
+    "530`tpowershell.exe`t2026-11-30T09:59:00.000Z`t", "540`twarp.exe`t2026-11-30T09:00:00.125Z`t"))
+Report "codex-prompt-naming-server-recorded" ((Test-Quiet $r) -and (Get-Record 's-cx-prompt').chat_pid -eq 610) ""
 
 # --- 7. Two SessionEnds at once (a Warp quit ends every chat within a second) never share a file.
 $burst = 'b-one', 'b-two', 'b-three', 'b-four', 'b-five'

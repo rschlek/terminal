@@ -336,6 +336,12 @@ The rule:
    Records under the current instance are running or were reopened already, so they are
    never due.
 4. **Each earlier instance on its own:**
+   - Codex chats (harness `codex`) first, apart from the rest of this rule: Codex sends a
+     SessionEnd only when the chat is ended inside Codex (`/exit`, `/quit`, Ctrl+C, Ctrl+D),
+     never when Warp closes the tab or quits. A Codex chat with an end was closed by the user
+     and stays closed; one with no end is due, including one closed with its tab's X, which
+     looks the same. The bullets below read only the other chats, so a Codex chat's missing
+     end never makes a quit look like a cut-off.
    - A chat with no end is due: Warp was force-killed, crashed, lost power or went down
      with a Windows restart (none of these fires SessionEnd), or the chat's end hook
      failed.
@@ -448,11 +454,25 @@ Each chat's entry decides how it comes back: a chat started from an entry that s
 as another account (its own launcher or config folder in the `resume` line) comes back
 through that entry's resume line, on that account.
 
+Codex chats come back the same way, through the entry's resume line with the session id
+(`codex resume {args} <id>`). The id the hooks report for a chat is the id `codex resume`
+takes. Codex reopens a chat by id from any folder but asks which folder to use when the
+current one differs, so the change of folder above matters. Which Codex chats get a record
+at all: Codex runs a chat's hooks where its session lives, which by default is its shared
+background server (`codex app-server`), not the chat in the tab. A hook there has no tab to
+find, so restore-record skips it: by the server's arguments where the process list has them
+(macOS, Linux), and otherwise because the walk meets another codex process or no Warp
+process. Only a chat run without the server (`--no-daemon` in the entry's `args`, or a `-c`
+override of anything but a feature flag) is recorded. Codex also sends SessionStart with a
+chat's first prompt, not when it opens. `docs/research/2026-11-30-codex-session-hooks.md`
+has the sources.
+
 `tests/test-agent-menu.ps1` and `tests/test-agent-menu.sh` cover the restore: the
 fresh-start check against an injected process table and stored state, the first-restore
 limit, the generated tab configs (name, self-delete first, directory field, the change of
 folder, the markers, the resume line with the id), each config's command run against a
-probe, the order, nothing due, chats that cannot come back staying due, the two-tab race,
+probe, the order, nothing due, Codex chats coming back through the codex entry beside a
+Claude Code chat, chats that cannot come back staying due, the two-tab race,
 the `CLAUDE*` and `ANTHROPIC*` strip, and the menu itself on a fresh start. Two test-only
 variables stand in for the machine: `AGENT_MENU_ANCESTRY` names a file of
 `<pid><TAB><name><TAB><start>` lines that replaces the process table (a process not
@@ -500,7 +520,8 @@ open-chat record scripts: they feed fake hook input on stdin, with
 `AGENT_MENU_RECORD_ANCESTRY` (test-only) standing in for the process ancestry,
 and check the record file for a start, a resume and a compaction, an end, a
 new session id in the same chat, the entry marker, the skipped cases (no Warp,
-nested, print session), SessionEnds at once, and bad input.
+nested, print session), a Codex chat from its own codex process and one in Codex's
+shared background server, SessionEnds at once, and bad input.
 
 `tests/test-restore-due.ps1` and `tests/test-restore-due.sh` cover the selector on
 fixture records in a temp folder: each kind of close (a single X, a quit, a window
@@ -508,5 +529,6 @@ close, one of two windows, the only tab, a force-kill, a Windows restart), an X 
 before a quit and before a force-kill, a failed end hook, a window closed before a
 force-kill, a /clear in a tab, a chat already resumed into the current Warp, start times
 in whole seconds, carry-over across two starts, first-start order, both sides of the
-burst window, files that are not records, pruning, the output format, bad arguments, and
-the reusable functions.
+burst window, Codex chats (beside one Claude Code chat at a quit, ended inside Codex, only
+Codex, a force-kill, a /clear, pruning), files that are not records, pruning, the output
+format, bad arguments, and the reusable functions.

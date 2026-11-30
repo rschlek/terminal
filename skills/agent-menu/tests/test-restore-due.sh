@@ -3,7 +3,8 @@
 # Warp starts fresh (macOS, Linux; also runs under Git Bash on Windows): each kind of close
 # (a single X, a quit, a window close, one of two windows, the only tab, a force-kill, a
 # Windows restart), an X close before a quit or a force-kill, a failed end hook, a /clear in
-# a tab, a chat already resumed into the current Warp, carry-over across starts, first-start
+# a tab, a chat already resumed into the current Warp, Codex chats (judged apart from the
+# burst rule: no end is due, an end is closed), carry-over across starts, first-start
 # order, the burst window's edge, files that are not records, pruning, the first restore's
 # limit to the Warp that closed last (--latest-only), the output format, and the functions
 # the menu can reuse.
@@ -151,6 +152,44 @@ rec pid-reuse a "$(t 08:10:00.000)" $W1 cpid=4444 cstart="$(t 08:10:00.000)" end
 rec pid-reuse b "$(t 08:20:00.000)" $W1 cpid=4444 cstart="$(t 08:20:00.000)" last="$(t 08:30:00.000)" end="$(t 09:00:00.100)"
 check chat-pid-reuse-two-tabs "a=due,b=due" "$(verdicts pid-reuse $W2)"
 
+# --- 3b. Codex chats. Codex sends a SessionEnd only when the chat is ended inside Codex; a quit
+# or a tab's X kills it without one. So a Codex chat with no end comes back, one with an end
+# stays closed, and neither changes how the Claude Code chats' ends are read.
+# A quit with one Claude Code chat and two Codex chats: the lone Claude end is the quit, not an
+# X before a cut-off, and both Codex chats come back.
+rec cx-quit a "$(t 08:10:00.000)" $W1 end="$(t 09:00:00.000)"
+rec cx-quit b "$(t 08:11:00.000)" $W1 harness=codex entry=codex
+rec cx-quit c "$(t 08:12:00.000)" $W1 harness=codex entry=codex
+check codex-quit-beside-one-claude "a=due,b=due,c=due" "$(verdicts cx-quit $W2)"
+check codex-no-end-reason "no SessionEnd: Codex sends none when Warp or its tab closes, so it was open at the close, or closed with its tab's X" "$(reason cx-quit $W2 b)"
+# A Codex chat ended inside Codex (/exit) stays closed, even inside the quit's burst.
+rec cx-exit a "$(t 08:10:00.000)" $W1 harness=codex entry=codex end="$(t 08:30:00.000)"
+rec cx-exit b "$(t 08:11:00.000)" $W1 harness=codex entry=codex
+rec cx-exit c "$(t 08:12:00.000)" $W1 end="$(t 09:00:00.000)"
+rec cx-exit d "$(t 08:13:00.000)" $W1 end="$(t 09:00:00.200)"
+rec cx-exit e "$(t 08:14:00.000)" $W1 harness=codex entry=codex end="$(t 09:00:00.100)"
+check codex-exit-stays-closed "a=closed,b=due,c=due,d=due,e=closed" "$(verdicts cx-exit $W2)"
+check codex-end-reason "ended inside Codex (/exit, /quit, Ctrl+C or Ctrl+D): Codex sends a SessionEnd only then" "$(reason cx-exit $W2 e)"
+# Only Codex chats: every one with no end comes back.
+rec cx-only a "$(t 08:10:00.000)" $W1 harness=codex entry=codex
+rec cx-only b "$(t 08:11:00.000)" $W1 harness=codex entry=codex
+rec cx-only c "$(t 08:12:00.000)" $W1 harness=codex entry=codex end="$(t 08:59:59.000)"
+check codex-only "a=due,b=due,c=closed" "$(verdicts cx-only $W2)"
+# A force-kill: the Claude Code chats' own ends still tell an X close from the cut-off.
+rec cx-kill a "$(t 08:10:00.000)" $W1 end="$(t 08:30:00.000)"
+rec cx-kill b "$(t 08:11:00.000)" $W1
+rec cx-kill c "$(t 08:12:00.000)" $W1 harness=codex entry=codex
+check codex-force-kill "a=closed,b=due,c=due" "$(verdicts cx-kill $W2)"
+# A /clear or fork in a Codex tab: the newer session id is the tab's chat.
+rec cx-clear s1 "$(t 08:10:00.000)" $W1 harness=codex entry=codex cpid=4646 cstart="$(t 08:09:58.000)" end="$(t 08:40:00.000)"
+rec cx-clear s2 "$(t 08:10:00.000)" $W1 harness=codex entry=codex cpid=4646 cstart="$(t 08:09:58.000)" last="$(t 08:40:01.000)" src=clear
+check codex-clear-one-tab "s1=superseded,s2=due" "$(verdicts cx-clear $W2)"
+# The prune deletes the closed Codex chat and keeps the due one as it is.
+keep="$(rec_text cx-exit b)"
+check codex-prune-due-ids "b,c,d" "$(due_ids cx-exit $W2 --prune)"
+check codex-prune-deleted "b.json,c.json,d.json" "$(folder_list cx-exit)"
+check codex-prune-due-untouched "$keep" "$(rec_text cx-exit b)"
+
 # --- 4. A chat resumed into the current Warp already (by hand, or by an earlier restore).
 rec resumed a "$(t 08:10:00.000)" $W2 last="$(t 10:00:40.000)" src=resume
 rec resumed b "$(t 08:11:00.000)" $W1 end="$(t 09:00:00.000)"
@@ -266,7 +305,7 @@ check latest-only-by-activity "a=due,c=older,d=older" "$(verdicts latest-active 
 
 # --- 10. The output format: TSV, the folder unescaped, the mode empty when there is none.
 rec format f-1 "$(t 08:10:00.000)" $W1 folder='"/work/café \"q\" it'"'"'s"' entry=claude-personal mode=alt.example/v1 end="$(t 09:00:00.000)"
-rec format f-2 "$(t 08:10:00.000)" $W1 folder='"C:\\work\\caf\u00e9"' harness=codex end="$(t 09:00:00.000)"
+rec format f-2 "$(t 08:10:00.000)" $W1 folder='"C:\\work\\caf\u00e9"' harness=codex
 check output-format "f-1${TAB}claude${TAB}/work/café \"q\" it's${TAB}claude-personal${TAB}alt.example/v1|f-2${TAB}codex${TAB}C:\\work\\café${TAB}claude${TAB}" \
   "$(run_due format $W2 | awk '{ printf "%s%s", (NR > 1 ? "|" : ""), $0 }')"
 check output-line-ends "2|0" "$(run_due format $W2 | wc -l | tr -d ' ')|$(run_due format $W2 | tr -cd '\r' | wc -c | tr -d ' ')"

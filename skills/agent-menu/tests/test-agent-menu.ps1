@@ -446,7 +446,8 @@ New-Item -ItemType Directory -Force -Path $fa, $fb, $fc | Out-Null
 Write-Text (Join-Path $env:AGENT_MENU_DIR 'agents.yaml') (@(
     "claude:", "  args: --fixture-flag", "  new: claude {args}", "  resume: & '$probe' '$probeLog' claude {args} --resume",
     "claude-alt:", "  new: alt-launcher", "  resume: & '$probe' '$probeLog' alt-launcher --resume",
-    "  mode: default", "  mode: alt.example/v1", "  alt.example/v1.resume: & '$probe' '$probeLog' alt-mode-launcher {args} --resume"
+    "  mode: default", "  mode: alt.example/v1", "  alt.example/v1.resume: & '$probe' '$probeLog' alt-mode-launcher {args} --resume",
+    "codex:", "  args: --no-daemon --fixture-codex", "  resume: & '$probe' '$probeLog' codex resume {args}"
 ) -join "`n")
 $cfgR = Read-AgentConfig (Join-Path $env:AGENT_MENU_DIR 'agents.yaml')
 
@@ -573,6 +574,25 @@ Report "restore-nothing-due" (($null -eq (Invoke-StartRestore $cfgR 6>$null)) -a
 Clear-Restore
 Write-RestoreState $W1
 Report "restore-no-records" (($null -eq (Invoke-StartRestore $cfgR 6>$null)) -and ((Get-Lines $linkLog).Count -eq 0)) ""
+
+# Codex chats beside a Claude Code chat: Codex sends no SessionEnd when Warp closes, so its open
+# chats have none; one ended inside Codex earlier stays closed; the lone Claude end is the quit.
+# Each Codex chat comes back through the codex entry's resume line with its id, in its folder.
+Clear-Restore
+Write-RestoreState $W1
+$cx = @{ harness = 'codex'; entry = 'codex' }
+Write-Rec 'cx-1' $fb (t '08:10:00.000') $W1 $cx
+Write-Rec 'cl-2' $fa (t '08:20:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'cx-3' $fc (t '08:30:00.000') $W1 $cx
+Write-Rec 'cx-exited' $fc (t '08:05:00.000') $W1 ($cx + @{ end = (t '08:40:00.000') })
+$first = Invoke-StartRestore $cfgR 6>$null
+Report "restore-codex-first-chat-here" (($first.Id -ceq 'cx-1') -and ($first.Dir -ceq $fb) -and ($first.Entry -ceq 'codex') -and ($first.Line -ceq "& '$probe' '$probeLog' codex resume --no-daemon --fixture-codex cx-1")) "$($first.Id) $($first.Dir) $($first.Line)"
+Report "restore-codex-links" (((Get-Lines $linkLog) -join "`n") -ceq "warp://tab_config/agent-menu-reopen-cl-2|True||kept`nwarp://tab_config/agent-menu-reopen-cx-3|True||kept") ((Get-Lines $linkLog) -join ' | ')
+$cmds = foreach ($n in 'cl-2', 'cx-3') { Get-TomlValue ([IO.File]::ReadAllText((Join-Path $env:WARP_TAB_CONFIGS_DIR "agent-menu-reopen-$n.toml"))) 'commands' }
+foreach ($cmd in $cmds) { Push-Location; try { Invoke-Expression $cmd } finally { Pop-Location } }
+Report "restore-codex-config-runs" (((Get-Lines $probeLog) -join "`n") -ceq "$fa|claude||claude --fixture-flag --resume cl-2`n$fc|codex||codex resume --no-daemon --fixture-codex cx-3") ((Get-Lines $probeLog) -join ' | ')
+$recs = (Get-ChildItem -LiteralPath $openChats -Filter '*.json' | ForEach-Object { $_.BaseName } | Sort-Object) -join ','
+Report "restore-codex-exited-pruned" ($recs -ceq 'cl-2,cx-1,cx-3') $recs
 
 # A chat whose folder is gone, or whose entry is gone from agents.yaml, is left out with a
 # message and stays due for the next fresh start.

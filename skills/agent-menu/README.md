@@ -21,8 +21,8 @@ first tab opened with + or Ctrl+T.
 
 `scripts/restore-record.ps1` (Windows) and `scripts/restore-record.sh` (macOS,
 Linux) keep a record of the chats open in Warp tabs, so a later restore can
-reopen them. Claude Code runs the script from its SessionStart and SessionEnd
-hooks. Each chat gets one small JSON file in `open-chats/` inside the
+reopen them. Claude Code and Codex run the script from their SessionStart and
+SessionEnd hooks. Each chat gets one small JSON file in `open-chats/` inside the
 agent-menu folder, named by its session id: the folder, the agent-menu entry
 it was opened from, when it first and last started, the chat and Warp process
 ids, and when and why it ended. Chats outside Warp, chats started from inside
@@ -32,7 +32,25 @@ next to the menu; registering the hooks comes with setup in a later release.
 `scripts/restore-due.ps1` and `scripts/restore-due.sh` read the record and pick
 the chats due back when Warp starts fresh, in the order they were first opened.
 The menu's Resume list reads it too, to mark chats still running in another
-tab "(open)".
+tab "(open)". Codex's Resume opens Codex's own picker, which has no such mark.
+
+Codex chats come back too, with three limits that come from Codex itself:
+
+- Codex runs a chat's hooks in the process that holds the chat's session. By
+  default that is Codex's shared background server, not the chat in the tab,
+  so the record cannot tell which tab the chat is in and leaves it out. Add
+  `--no-daemon` to the Codex entry's `args` in `agents.yaml` to have its chats
+  recorded (a `-c` override of anything but a feature flag has the same effect).
+- Codex sends a SessionEnd only when a chat is ended inside Codex (`/exit`,
+  `/quit`, Ctrl+C, Ctrl+D), never when Warp closes its tab or quits. So a Codex
+  chat closed with its tab's X comes back at the next restore as well; one
+  ended inside Codex stays closed.
+- Codex records a chat at its first prompt, not when it opens, so a chat that
+  never got a prompt does not come back.
+
+Codex reads its hooks from `~/.codex/hooks.json` and runs a new hook only after
+it is trusted once through `/hooks` in Codex.
+`docs/research/2026-11-30-codex-session-hooks.md` has the sources.
 
 ## Prerequisites
 

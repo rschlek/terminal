@@ -41,6 +41,16 @@
 #                                from the hook's parent upward
 # Git Bash on Windows has no usable `ps -o`, so there the ancestry is empty and nothing is
 # recorded; Windows uses restore-record.ps1.
+#
+# Codex runs a chat's hooks in the process that holds the chat's session. That is the chat's
+# own codex process only when Codex runs without its shared background server (the
+# daemon_auto_start feature, on by default): with `--no-daemon`, or a launch the server cannot
+# take, such as one with a `-c` override other than a feature flag. A session in the background
+# server has `codex app-server` above its hooks, not the chat's tab: such a start is skipped, by
+# its arguments, or because the walk finds another codex process (the chat that started the
+# server) or no Warp process above it. Codex runs a hook command through `$SHELL -lc`, sends
+# SessionStart with the chat's first prompt, not when the chat opens, and SessionEnd only when
+# the chat is ended inside Codex.
 
 harness="${1:-}"
 TAB="$(printf '\t')"
@@ -100,7 +110,9 @@ write_record() {
 
 # --- The ancestry, one line per process from the hook's parent upward:
 # <pid> TAB <kind: claude | codex | warp | -> TAB <wrapper: w for node or bun, else -> TAB <start>
-# A node or bun process counts as an agent when its arguments name the agent's package.
+#   TAB <server: s for Codex's shared background server, else ->
+# A node or bun process counts as an agent when its arguments name the agent's package. The
+# server is `codex app-server` (with `--managed-daemon` when a chat started it).
 AWK_KIND='
 function base(nm,   n, parts) { n = split(nm, parts, "\\"); nm = parts[n]; sub(/.*\//, "", nm); nm = tolower(nm); sub(/\.exe$/, "", nm); return nm }
 function kind(nm, args,   n) {
@@ -115,11 +127,16 @@ function kind(nm, args,   n) {
   return "-"
 }
 function wrap(nm,   n) { n = base(nm); return (n == "node" || n == "bun") ? "w" : "-" }
+function server(args,   w) {
+  if (args ~ /(^|[ \t])--managed-daemon([ \t]|$)/) return "s"
+  split(args, w, " ")
+  return (w[2] == "app-server") ? "s" : "-"
+}
 '
 ancestry() {
   if [ -n "${AGENT_MENU_RECORD_ANCESTRY:-}" ]; then
     awk -F "$TAB" "$AWK_KIND"'
-      NF >= 2 { s = $3; if (s == "") s = "-"; print $1 "\t" kind($2, $4) "\t" wrap($2) "\t" s }' "$AGENT_MENU_RECORD_ANCESTRY"
+      NF >= 2 { s = $3; if (s == "") s = "-"; print $1 "\t" kind($2, $4) "\t" wrap($2) "\t" s "\t" server($4) }' "$AGENT_MENU_RECORD_ANCESTRY"
     return
   fi
   ps -A -o pid= -o ppid= -o lstart= -o args= 2>/dev/null | awk -v start="$PPID" "$AWK_KIND"'
@@ -131,7 +148,7 @@ ancestry() {
       p = start
       for (n = 0; n < 64 && (p in ppid); n++) {
         split(args[p], w, " ")
-        print p "\t" kind(w[1], args[p]) "\t" wrap(w[1]) "\t" ls[p]
+        print p "\t" kind(w[1], args[p]) "\t" wrap(w[1]) "\t" ls[p] "\t" server(args[p])
         if (ppid[p] == p || ppid[p] == 0) break
         p = ppid[p]
       }
@@ -154,12 +171,12 @@ session_start() {
     case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk*) outcome="skipped: print session"; return ;; esac
     if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = 0 ]; then outcome="skipped: print session"; return; fi
   fi
-  local lines n=0 i chat=-1 j warp=-1 p k w s
-  local -a P K W S
+  local lines n=0 i chat=-1 j warp=-1 p k w s v
+  local -a P K W S V
   lines="$(ancestry)"
-  while IFS="$TAB" read -r p k w s; do
+  while IFS="$TAB" read -r p k w s v; do
     [ -n "$p" ] || continue
-    P[n]="$p"; K[n]="$k"; W[n]="$w"; S[n]="$s"; n=$((n + 1))
+    P[n]="$p"; K[n]="$k"; W[n]="$w"; S[n]="$s"; V[n]="$v"; n=$((n + 1))
   done <<EOF
 $lines
 EOF
@@ -171,6 +188,9 @@ EOF
     for ((i = 0; i < n; i++)); do [ "${K[i]}" = "$harness" ] && { chat=$i; break; }; done
   fi
   if [ "$chat" -lt 0 ]; then outcome="skipped: no chat process"; return; fi
+  if [ "$harness" = codex ] && [ "${V[chat]}" = s ]; then
+    outcome="skipped: the chat runs in Codex's shared background server (launch it with --no-daemon)"; return
+  fi
   j=$((chat + 1))
   # A node or bun wrapper right above the chat (an npm launcher) is part of the chat.
   while [ "$j" -lt "$n" ] && [ "${K[j]}" = "$harness" ] && [ "${W[j]}" = w ]; do j=$((j + 1)); done

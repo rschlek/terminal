@@ -4,7 +4,8 @@
   Warp starts fresh: each kind of close (a single X, a quit, a window close, one of two
   windows, the only tab, a force-kill, a Windows restart), an X close before a quit or a
   force-kill, a failed end hook, a /clear in a tab, a chat already resumed into the current
-  Warp, carry-over across starts, first-start order, the burst window's edge, files that are
+  Warp, Codex chats (judged apart from the burst rule: no end is due, an end is closed),
+  carry-over across starts, first-start order, the burst window's edge, files that are
   not records, pruning, the first restore's limit to the Warp that closed last (-LatestOnly),
   the output format, and the functions the menu can reuse.
 
@@ -199,6 +200,46 @@ Write-Rec 'pid-reuse' 'a' (t '08:10:00.000') $W1 @{ chat_pid = 4444; chat_start 
 Write-Rec 'pid-reuse' 'b' (t '08:20:00.000') $W1 @{ chat_pid = 4444; chat_start = (t '08:20:00.000'); last_start = (t '08:30:00.000'); end = (t '09:00:00.100') }
 Check "chat-pid-reuse-two-tabs" 'a=due,b=due' (Get-Verdicts 'pid-reuse' $W2)
 
+# --- 3b. Codex chats. Codex sends a SessionEnd only when the chat is ended inside Codex; a
+# quit or a tab's X kills it without one. So a Codex chat with no end comes back, one with an
+# end stays closed, and neither changes how the Claude Code chats' ends are read.
+$cx = @{ harness = 'codex'; entry = 'codex' }
+# A quit with one Claude Code chat and two Codex chats: the lone Claude end is the quit, not
+# an X before a cut-off, and both Codex chats come back.
+Write-Rec 'cx-quit' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'cx-quit' 'b' (t '08:11:00.000') $W1 $cx
+Write-Rec 'cx-quit' 'c' (t '08:12:00.000') $W1 $cx
+Check "codex-quit-beside-one-claude" 'a=due,b=due,c=due' (Get-Verdicts 'cx-quit' $W2)
+Check "codex-no-end-reason" "no SessionEnd: Codex sends none when Warp or its tab closes, so it was open at the close, or closed with its tab's X" (Get-Reason 'cx-quit' $W2 'b')
+# A Codex chat ended inside Codex (/exit) stays closed, even inside the quit's burst.
+Write-Rec 'cx-exit' 'a' (t '08:10:00.000') $W1 ($cx + @{ end = (t '08:30:00.000') })
+Write-Rec 'cx-exit' 'b' (t '08:11:00.000') $W1 $cx
+Write-Rec 'cx-exit' 'c' (t '08:12:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'cx-exit' 'd' (t '08:13:00.000') $W1 @{ end = (t '09:00:00.200') }
+Write-Rec 'cx-exit' 'e' (t '08:14:00.000') $W1 ($cx + @{ end = (t '09:00:00.100') })
+Check "codex-exit-stays-closed" 'a=closed,b=due,c=due,d=due,e=closed' (Get-Verdicts 'cx-exit' $W2)
+Check "codex-end-reason" 'ended inside Codex (/exit, /quit, Ctrl+C or Ctrl+D): Codex sends a SessionEnd only then' (Get-Reason 'cx-exit' $W2 'e')
+# Only Codex chats: every one with no end comes back.
+Write-Rec 'cx-only' 'a' (t '08:10:00.000') $W1 $cx
+Write-Rec 'cx-only' 'b' (t '08:11:00.000') $W1 $cx
+Write-Rec 'cx-only' 'c' (t '08:12:00.000') $W1 ($cx + @{ end = (t '08:59:59.000') })
+Check "codex-only" 'a=due,b=due,c=closed' (Get-Verdicts 'cx-only' $W2)
+# A force-kill: the Claude Code chats' own ends still tell an X close from the cut-off.
+Write-Rec 'cx-kill' 'a' (t '08:10:00.000') $W1 @{ end = (t '08:30:00.000') }
+Write-Rec 'cx-kill' 'b' (t '08:11:00.000') $W1
+Write-Rec 'cx-kill' 'c' (t '08:12:00.000') $W1 $cx
+Check "codex-force-kill" 'a=closed,b=due,c=due' (Get-Verdicts 'cx-kill' $W2)
+# A /clear or fork in a Codex tab: the newer session id is the tab's chat.
+$tab = $cx + @{ chat_pid = 4646; chat_start = (t '08:09:58.000') }
+Write-Rec 'cx-clear' 's1' (t '08:10:00.000') $W1 ($tab + @{ end = (t '08:40:00.000') })
+Write-Rec 'cx-clear' 's2' (t '08:10:00.000') $W1 ($tab + @{ last_start = (t '08:40:01.000'); last_start_source = 'clear' })
+Check "codex-clear-one-tab" 's1=superseded,s2=due' (Get-Verdicts 'cx-clear' $W2)
+# The prune deletes the closed Codex chat and keeps the due one as it is.
+$keep = Get-RecText 'cx-exit' 'b'
+Check "codex-prune-due-ids" 'b,c,d' ((@((Invoke-Due 'cx-exit' $W2 @('-Prune')).Out -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split "`t")[0] }) -join ',')
+Check "codex-prune-deleted" 'b.json,c.json,d.json' (Get-Folder 'cx-exit')
+Check "codex-prune-due-untouched" $keep (Get-RecText 'cx-exit' 'b')
+
 # --- 4. A chat resumed into the current Warp already (by hand, or by an earlier restore).
 Write-Rec 'resumed' 'a' (t '08:10:00.000') $W2 @{ last_start = (t '10:00:40.000'); last_start_source = 'resume' }
 Write-Rec 'resumed' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.000') }
@@ -316,7 +357,7 @@ Check "latest-only-by-activity" 'a=due,c=older,d=older' (Get-Verdicts 'latest-ac
 
 # --- 10. The output format: TSV, UTF-8, the mode empty when there is none.
 Write-Rec 'format' 'f-1' (t '08:10:00.000') $W1 @{ folder = ("C:\work\caf" + [char]0xE9 + " `"q`" it's"); entry = 'claude-personal'; mode = 'alt.example/v1'; end = (t '09:00:00.000') }
-Write-Raw 'format' 'f-2.json' (((Get-Content -Raw -LiteralPath (Join-Path $WorkDir 'quit\open-chats\a.json')) -replace '"a"', '"f-2"' -replace '"C:\\\\work\\\\a"', '"C:\\work\\caf\u00e9"' -replace '"harness": "claude"', '"harness": "codex"'))
+Write-Raw 'format' 'f-2.json' (((Get-Content -Raw -LiteralPath (Join-Path $WorkDir 'quit\open-chats\a.json')) -replace '"a"', '"f-2"' -replace '"C:\\\\work\\\\a"', '"C:\\work\\caf\u00e9"' -replace '"harness": "claude"', '"harness": "codex"' -replace '"end": "[^"]*"', '"end": null' -replace '"end_reason": "other"', '"end_reason": null'))
 $r = Invoke-Due 'format' $W2
 $want = "f-1`tclaude`tC:\work\caf" + [char]0xE9 + " `"q`" it's`tclaude-personal`talt.example/v1`n" + "f-2`tcodex`tC:\work\caf" + [char]0xE9 + "`tclaude`t`n"
 Check "output-format" $want $r.Out

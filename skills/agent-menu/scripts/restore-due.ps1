@@ -214,7 +214,20 @@ function Format-Seconds([int64]$Ms) {
     return ('{0}.{1}' -f [math]::Truncate($Ms / 1000), [math]::Truncate(($Ms % 1000) / 100))
 }
 # The verdicts for the tabs of one earlier Warp instance (no superseded records).
+# Codex sends a SessionEnd only when the chat is ended inside Codex (/exit, /quit, Ctrl+C,
+# Ctrl+D); Warp closing a tab or quitting kills it without one. So a Codex chat with an end
+# was closed by the user and stays closed, and one without an end comes back: a chat open at
+# the quit and one closed with its tab's X look the same. Codex tabs are left out of the
+# burst rule below, so their missing ends never make a quit look like a cut-off.
 function Set-InstanceVerdicts($Tabs) {
+    foreach ($r in @($Tabs | Where-Object { $_.harness -ceq 'codex' })) {
+        if ($null -ne $r.end_ms) {
+            $r.verdict = 'closed'; $r.reason = 'ended inside Codex (/exit, /quit, Ctrl+C or Ctrl+D): Codex sends a SessionEnd only then'
+        } else {
+            $r.verdict = 'due'; $r.reason = 'no SessionEnd: Codex sends none when Warp or its tab closes, so it was open at the close, or closed with its tab''s X'
+        }
+    }
+    $Tabs = @($Tabs | Where-Object { $_.harness -cne 'codex' })
     $ended = @($Tabs | Where-Object { $null -ne $_.end_ms })
     $cut = @($Tabs | Where-Object { $null -eq $_.end_ms })
     foreach ($r in $cut) {

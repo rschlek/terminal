@@ -370,13 +370,13 @@ set_ancestry() { # set_ancestry [<warp pid> <warp start> [<name>]]: the menu's p
     printf '1\tinit\t%s\n' "$(rt 05:00:00.000)"; } > "$anc"
 }
 rchat=6000
-rrec() { # rrec <id> <folder> <first start> <warp pid> <warp start> [<end> [<entry> [<mode>]]]
+rrec() { # rrec <id> <folder> <first start> <warp pid> <warp start> [<end> [<entry> [<mode> [<harness>]]]]
   local end=null reason=null entry="${7:-claude}" mode=null
   [ -z "${6:-}" ] || { end="\"$6\""; reason='"other"'; }
   [ -z "${8:-}" ] || mode="\"$8\""
   rchat=$((rchat + 1))
-  printf '{\n  "version": 1,\n  "session_id": "%s",\n  "harness": "claude",\n  "folder": "%s",\n  "entry": "%s",\n  "mode": %s,\n  "first_start": "%s",\n  "last_start": "%s",\n  "last_start_source": "startup",\n  "chat_pid": %s,\n  "chat_start": "%s",\n  "warp_pid": %s,\n  "warp_start": "%s",\n  "end": %s,\n  "end_reason": %s\n}\n' \
-    "$1" "$(jesc "$2")" "$entry" "$mode" "$3" "$3" "$rchat" "$3" "$4" "$5" "$end" "$reason" > "$oc/$1.json"
+  printf '{\n  "version": 1,\n  "session_id": "%s",\n  "harness": "%s",\n  "folder": "%s",\n  "entry": "%s",\n  "mode": %s,\n  "first_start": "%s",\n  "last_start": "%s",\n  "last_start_source": "startup",\n  "chat_pid": %s,\n  "chat_start": "%s",\n  "warp_pid": %s,\n  "warp_start": "%s",\n  "end": %s,\n  "end_reason": %s\n}\n' \
+    "$1" "${9:-claude}" "$(jesc "$2")" "$entry" "$mode" "$3" "$3" "$rchat" "$3" "$4" "$5" "$end" "$reason" > "$oc/$1.json"
 }
 clear_restore() {
   rm -rf "$oc" "$WARP_TAB_CONFIGS_DIR" "$links" "$plog" "$AGENT_MENU_DIR"/restore-*
@@ -392,6 +392,7 @@ mkdir -p "$fa" "$fb" "$fc"
   echo "claude:"; echo "  args: --fixture-flag"; echo "  new: claude {args}"; echo "  resume: '$rw/probe.sh' '$plog' claude {args} --resume"
   echo "claude-alt:"; echo "  new: alt-launcher"; echo "  resume: '$rw/probe.sh' '$plog' alt-launcher --resume"
   echo "  mode: default"; echo "  mode: alt.example/v1"; echo "  alt.example/v1.resume: '$rw/probe.sh' '$plog' alt-mode-launcher {args} --resume"
+  echo "codex:"; echo "  args: --no-daemon --fixture-codex"; echo "  resume: '$rw/probe.sh' '$plog' codex resume {args}"
 } > "$AGENT_MENU_DIR/agents.yaml"
 exec 3>"$rw/screen"
 
@@ -495,6 +496,24 @@ check restore-nothing-due "1|0|2000	$w2s" "$(ro_start_restore "$scripts"; echo "
 clear_restore
 ro_write_state 1000 "$w1s"
 check restore-no-records "1|0" "$(ro_start_restore "$scripts"; echo "$?|$(nlines "$links")")"
+
+# Codex chats beside a Claude Code chat: Codex sends no SessionEnd when Warp closes, so its open
+# chats have none; one ended inside Codex earlier stays closed; the lone Claude end is the quit.
+# Each Codex chat comes back through the codex entry's resume line with its id, in its folder.
+clear_restore
+ro_write_state 1000 "$w1s"
+rrec cx-1 "$fb" "$(rt 08:10:00.000)" 1000 "$w1s" "" codex "" codex
+rrec cl-2 "$fa" "$(rt 08:20:00.000)" 1000 "$w1s" "$(rt 09:00:00.000)"
+rrec cx-3 "$fc" "$(rt 08:30:00.000)" 1000 "$w1s" "" codex "" codex
+rrec cx-exited "$fc" "$(rt 08:05:00.000)" 1000 "$w1s" "$(rt 08:40:00.000)" codex "" codex
+ro_start_restore "$scripts"; rc=$?
+check restore-codex-first-chat-here "0|cx-1|$fb|codex|'$rw/probe.sh' '$plog' codex resume --no-daemon --fixture-codex cx-1" "$rc|$RO_ID|$RO_DIR|$RO_ENTRY|$RO_LINE"
+check restore-codex-links "warp://tab_config/agent-menu-reopen-cl-2|yes||kept
+warp://tab_config/agent-menu-reopen-cx-3|yes||kept" "$(cat "$links")"
+( eval "$(toml_value "$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-cl-2.toml" commands)" ); ( eval "$(toml_value "$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-cx-3.toml" commands)" )
+check restore-codex-config-runs "$fa|claude||claude --fixture-flag --resume cl-2
+$fc|codex||codex resume --no-daemon --fixture-codex cx-3" "$(cat "$plog")"
+check restore-codex-exited-pruned "cl-2.json,cx-1.json,cx-3.json" "$(joined "$oc")"
 
 # A chat whose folder is gone, or whose entry is gone from agents.yaml, is left out with a
 # message and stays due for the next fresh start.

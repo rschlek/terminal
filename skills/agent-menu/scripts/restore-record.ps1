@@ -8,6 +8,7 @@
   A harness runs it as a command hook with the hook's JSON on stdin and the harness
   name (claude | codex) as the only argument:
       powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <menu folder>\restore-record.ps1 claude
+  (Codex runs a hook command through cmd.exe /C, so the codex hook is the same line.)
   It reads session_id, cwd, hook_event_name, source (SessionStart) and reason
   (SessionEnd), writes <AGENT_MENU_DIR>\open-chats\<session id>.json, prints nothing
   and always exits 0, so it never blocks or slows a chat beyond its own run time.
@@ -18,6 +19,16 @@
   started from inside another chat's tool is skipped), and for Claude Code it is not
   a print session (CLAUDE_CODE_ENTRYPOINT sdk-*, or CLAUDE_CODE_SESSION_ATTENDED=0).
   The ancestry comes from one process snapshot (CIM Win32_Process) walked in memory.
+
+  Codex runs a chat's hooks in the process that holds the chat's session. That is the
+  chat's own codex.exe only when Codex runs without its shared background server (the
+  daemon_auto_start feature, on by default): with `--no-daemon`, or a launch the server
+  cannot take, such as one with a `-c` override other than a feature flag. A session in
+  the background server has `codex app-server` above its hooks, not the chat's tab: such a
+  start is skipped, by its arguments where the ancestry has them, and otherwise because
+  the walk finds another codex process (the chat that started the server) or no Warp
+  process above it. Codex sends SessionStart with the chat's first prompt, not when the
+  chat opens, and SessionEnd only when the chat is ended inside Codex.
   The record keeps the folder, the agent-menu entry (AGENT_MENU_ENTRY, set by the
   agent menu and the new-warp-chat launcher; the harness name when unset) and mode
   (AGENT_MENU_MODE), the first and last start, the chat and Warp process ids with
@@ -163,6 +174,12 @@ function Test-Wrapper($Proc) {
     $n = ([IO.Path]::GetFileName([string]$Proc.Name)).ToLowerInvariant()
     return ($n -eq 'node' -or $n -eq 'node.exe' -or $n -eq 'bun' -or $n -eq 'bun.exe')
 }
+# Codex's shared background server, `codex app-server` (`--managed-daemon` when the chat
+# started it): its sessions belong to whichever chat is connected, not to one tab.
+function Test-CodexServer($Proc) {
+    $a = [string]$Proc.Args
+    return ($a -match '(^|\s)--managed-daemon(\s|$)' -or $a -match '^\s*(?:"[^"]*"|\S+)\s+app-server(\s|$)')
+}
 
 function Invoke-SessionStart($Payload, [string]$Dir, [string]$Id, [datetime]$Now) {
     if ($Harness -eq 'claude') {
@@ -180,6 +197,7 @@ function Invoke-SessionStart($Payload, [string]$Dir, [string]$Id, [datetime]$Now
     }
     if ($chat -lt 0) { return 'skipped: no chat process' }
     $chatProc = $chain[$chat]
+    if ($Harness -eq 'codex' -and (Test-CodexServer $chatProc)) { return 'skipped: the chat runs in Codex''s shared background server (launch it with --no-daemon)' }
     $j = $chat + 1
     # A node or bun wrapper right above the chat (an npm launcher) is part of the chat.
     while ($j -lt $chain.Count -and (Get-ProcessKind $chain[$j]) -eq $Harness -and (Test-Wrapper $chain[$j])) { $j++ }

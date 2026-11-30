@@ -3,8 +3,9 @@
 # under Git Bash on Windows): a SessionStart writes the record, a resume keeps its first
 # start, a SessionEnd writes the end time and reason, the agent-menu entry comes from
 # AGENT_MENU_ENTRY (the harness name without it), chats with no Warp process above them,
-# chats started inside another chat and print sessions are skipped, SessionEnds at once
-# never share a file, and bad input exits 0 with no file.
+# chats started inside another chat and print sessions are skipped, a Codex chat is recorded
+# from its own codex process and one in Codex's shared background server is skipped,
+# SessionEnds at once never share a file, and bad input exits 0 with no file.
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR points into it and the process ancestry
 # comes from a fixture file (AGENT_MENU_RECORD_ANCESTRY), so no real chat, Warp process or
@@ -119,6 +120,45 @@ check interactive-chat-recorded "exit=0|200" \
 # An npm-installed agent: a node wrapper right above the chat is part of it, not a nested agent.
 wrapped="$(ancestry wrapped "100${TAB}sh${TAB}-${TAB}" "110${TAB}codex${TAB}-${TAB}" "120${TAB}node${TAB}-${TAB}node /usr/lib/node_modules/@openai/codex/bin/codex.js" "130${TAB}bash${TAB}-${TAB}" "140${TAB}/Applications/Warp.app/Contents/MacOS/stable${TAB}-${TAB}/Applications/Warp.app/Contents/MacOS/stable")"
 check node-wrapper-is-part-of-chat "exit=0|110|140|null" "$(run "$(start_payload s-wrapped)" codex "$wrapped")|$(field s-wrapped chat_pid)|$(field s-wrapped warp_pid)|$(field s-wrapped warp_start)"
+
+# --- 6b. Codex as it runs: the hook through `$SHELL -lc`, the chat's codex binary (its session
+# in the chat's own process, run with --no-daemon), the tab's shell, Warp. Codex's payload has a
+# string model.
+codex_start() { # codex_start <id> [source]
+  printf '{"session_id":"%s","transcript_path":"/home/u/.codex/sessions/2026/11/30/rollout-%s.jsonl","cwd":"/work/cx","hook_event_name":"SessionStart","model":"gpt-x","permission_mode":"default","source":"%s"}' "$1" "$1" "${2:-startup}"
+}
+codex_end() {
+  printf '{"session_id":"%s","transcript_path":null,"cwd":"/work/cx","hook_event_name":"SessionEnd","model":"gpt-x","permission_mode":"default","reason":"other"}' "$1"
+}
+codex_live="$(ancestry codex-live "500${TAB}zsh${TAB}2026-11-30T10:00:05.000Z${TAB}/bin/zsh -lc bash restore-record.sh codex" \
+  "510${TAB}codex${TAB}2026-11-30T10:00:01.000Z${TAB}/opt/codex/bin/codex --no-daemon" \
+  "530${TAB}zsh${TAB}2026-11-30T09:59:00.000Z${TAB}-zsh" "540${TAB}/Applications/Warp.app/Contents/MacOS/stable${TAB}2026-11-30T09:00:00.000Z${TAB}/Applications/Warp.app/Contents/MacOS/stable")"
+cid=019ad0f2-1c3e-7a51-9d0e-2b6c8f4a1e77
+check codex-chain-recorded 'exit=0|"codex"|"codex-alt"|"/work/cx"|510|"2026-11-30T10:00:01.000Z"|540|"startup"|null' \
+  "$(export AGENT_MENU_ENTRY=codex-alt; run "$(codex_start $cid)" codex "$codex_live")|$(field $cid harness)|$(field $cid entry)|$(field $cid folder)|$(field $cid chat_pid)|$(field $cid chat_start)|$(field $cid warp_pid)|$(field $cid last_start_source)|$(field $cid end)"
+cfirst="$(field $cid first_start)"
+sleep 0.02 2>/dev/null || sleep 1
+check codex-resume-keeps-first-start "exit=0|$cfirst|\"resume\"" \
+  "$(export AGENT_MENU_ENTRY=codex-alt; run "$(codex_start $cid resume)" codex "$codex_live")|$(field $cid first_start)|$(field $cid last_start_source)"
+check codex-end-writes-other "exit=0|yes|\"other\"|$cfirst|\"codex-alt\"" \
+  "$(run "$(codex_end $cid)" codex)|$(is_iso "$(field $cid end)")|$(field $cid end_reason)|$(field $cid first_start)|$(field $cid entry)"
+# A session in Codex's shared background server: its hooks run under `codex app-server`, not
+# under the chat's tab. Skipped by its arguments, or else because the server's parent is the
+# chat that started it (a nested codex), or is gone (no Warp above).
+codex_server="$(ancestry codex-server "600${TAB}zsh${TAB}-${TAB}" "610${TAB}codex${TAB}-${TAB}/opt/codex/bin/codex app-server --managed-daemon" \
+  "510${TAB}codex${TAB}-${TAB}/opt/codex/bin/codex" "530${TAB}zsh${TAB}-${TAB}-zsh" "540${TAB}warp-terminal${TAB}-${TAB}")"
+clog="$work/codex.log"
+check codex-background-server-skipped "exit=0|no|yes" \
+  "$(AGENT_MENU_RECORD_LOG="$clog" run "$(codex_start s-cx-server)" codex "$codex_server")|$(exists s-cx-server)|$(grep -q "s-cx-server skipped: the chat runs in Codex's shared background server" "$clog" && echo yes || echo no)"
+codex_server2="$(ancestry codex-server2 "600${TAB}zsh${TAB}-${TAB}" "610${TAB}codex${TAB}-${TAB}/opt/codex/bin/codex app-server --listen unix://" "530${TAB}zsh${TAB}-${TAB}-zsh" "540${TAB}warp-terminal${TAB}-${TAB}")"
+check codex-background-server-skipped-app-server-arg "exit=0|no" "$(run "$(codex_start s-cx-server2)" codex "$codex_server2")|$(exists s-cx-server2)"
+codex_server3="$(ancestry codex-server3 "600${TAB}zsh${TAB}-${TAB}" "610${TAB}codex${TAB}-${TAB}" "510${TAB}codex${TAB}-${TAB}" "530${TAB}zsh${TAB}-${TAB}" "540${TAB}warp-terminal${TAB}-${TAB}")"
+codex_server4="$(ancestry codex-server4 "600${TAB}zsh${TAB}-${TAB}" "610${TAB}codex${TAB}-${TAB}")"
+check codex-background-server-skipped-no-args "exit=0|no|exit=0|no" \
+  "$(run "$(codex_start s-cx-server3)" codex "$codex_server3")|$(exists s-cx-server3)|$(run "$(codex_start s-cx-server4)" codex "$codex_server4")|$(exists s-cx-server4)"
+# A prompt that only mentions the server is not the server.
+codex_prompt="$(ancestry codex-prompt "600${TAB}zsh${TAB}-${TAB}" "610${TAB}codex${TAB}-${TAB}codex --no-daemon fix the app-server tests" "530${TAB}zsh${TAB}-${TAB}" "540${TAB}warp-terminal${TAB}-${TAB}")"
+check codex-prompt-naming-server-recorded "exit=0|610" "$(run "$(codex_start s-cx-prompt)" codex "$codex_prompt")|$(field s-cx-prompt chat_pid)"
 
 # --- 7. SessionEnds at once (a Warp quit ends every chat within a second) never share a file.
 burst="b-one b-two b-three b-four b-five"

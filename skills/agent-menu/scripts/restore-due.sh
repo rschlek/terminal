@@ -247,8 +247,23 @@ rd_chat_tabs() {
 
 rd_seconds() { REPLY="$(($1 / 1000)).$(($1 % 1000 / 100))"; }
 # rd_instance_verdicts <index>...: the verdicts for the tabs of one earlier Warp instance.
+# Codex sends a SessionEnd only when the chat is ended inside Codex (/exit, /quit, Ctrl+C,
+# Ctrl+D); Warp closing a tab or quitting kills it without one. So a Codex chat with an end was
+# closed by the user and stays closed, and one without an end comes back: a chat open at the
+# quit and one closed with its tab's X look the same. Codex tabs are left out of the burst rule
+# below, so their missing ends never make a quit look like a cut-off.
 rd_instance_verdicts() {
-  local i last="" start nb=0 ncut=0 later=0 verdict reason window
+  local i last="" start nb=0 ncut=0 later=0 verdict reason window rest=""
+  for i in "$@"; do
+    if [ "${CR_HARNESS[i]}" != codex ]; then rest="$rest $i"
+    elif [ -n "${CR_END_MS[i]}" ]; then
+      CR_VERDICT[i]=closed; CR_REASON[i]="ended inside Codex (/exit, /quit, Ctrl+C or Ctrl+D): Codex sends a SessionEnd only then"
+    else
+      CR_VERDICT[i]=due; CR_REASON[i]="no SessionEnd: Codex sends none when Warp or its tab closes, so it was open at the close, or closed with its tab's X"
+    fi
+  done
+  # shellcheck disable=SC2086
+  set -- $rest
   for i in "$@"; do
     if [ -z "${CR_END_MS[i]}" ]; then
       ncut=$((ncut + 1)); CR_VERDICT[i]=due
