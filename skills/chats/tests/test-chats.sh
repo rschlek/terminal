@@ -104,12 +104,15 @@ p="'$work/probe.sh' '$plog'"
 } > "$menu/agents.yaml"
 printf '1000\t%s\n' "$w1s" > "$menu/restore-state.txt"
 
-# The Warp that closed last (W1): a quit ended d-a, d-b and k-codex together; x-closed was closed
-# with its X before; d-alive and d-gone have no end. d-alive's process still runs (in another
-# Warp); d-gone's pid belongs to a later process, and its folder is gone.
+# The Warp that closed last (W1): a quit ended d-a and d-b together; x-closed was closed with its
+# X before; d-alive and d-gone have no end. d-alive's process still runs (in another Warp);
+# d-gone's pid belongs to a later process, and its folder is gone. Codex records are judged apart
+# from the quit: k-codex has no end, so it is due; k-exited ended inside Codex (for example with
+# /exit), so it stays closed.
 rec "$oc" d-a "$fa" "$(rt 08:10:00.000)" 1000 "$w1s" end="$(rt 09:00:00.000)"
 rec "$oc" d-b "$fb" "$(rt 08:20:00.000)" 1000 "$w1s" entry=claude-alt mode=alt.example/v1 end="$(rt 09:00:00.100)"
-rec "$oc" k-codex "$fc" "$(rt 08:25:00.000)" 1000 "$w1s" harness=codex entry=codex end="$(rt 09:00:00.050)"
+rec "$oc" k-codex "$fc" "$(rt 08:25:00.000)" 1000 "$w1s" harness=codex entry=codex
+rec "$oc" k-exited "$fc" "$(rt 08:15:00.000)" 1000 "$w1s" harness=codex entry=codex end="$(rt 08:50:00.000)"
 rec "$oc" x-closed "$fc" "$(rt 08:05:00.000)" 1000 "$w1s" end="$(rt 08:40:00.000)"
 rec "$oc" d-alive "$fa" "$(rt 08:30:00.000)" 1000 "$w1s" chat_pid=7102
 rec "$oc" d-gone "$fg" "$(rt 08:35:00.000)" 1000 "$w1s" chat_pid=7107

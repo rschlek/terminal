@@ -164,13 +164,15 @@ Write-Text (Join-Path $menuDir 'agents.yaml') (@(
 ) -join "`n")
 Write-Text (Join-Path $menuDir 'restore-state.txt') "1000`t$($W1.Start)`n"
 
-# The Warp that closed last (W1): a quit ended d-a, d-b and k-codex together; x-closed was
-# closed with its X before; d-alive and d-gone have no end (their end hooks failed). d-alive's
-# process still runs (in another Warp); d-gone's pid belongs to a later process, and its
-# folder is gone.
+# The Warp that closed last (W1): a quit ended d-a and d-b together; x-closed was closed with its
+# X before; d-alive and d-gone have no end (their end hooks failed). d-alive's process still runs
+# (in another Warp); d-gone's pid belongs to a later process, and its folder is gone. Codex
+# records are judged apart from the quit: k-codex has no end, so it is due; k-exited ended inside
+# Codex (for example with /exit), so it stays closed.
 Write-Rec $openChats 'd-a' $fa (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
 Write-Rec $openChats 'd-b' $fb (t '08:20:00.000') $W1 @{ entry = 'claude-alt'; mode = 'alt.example/v1'; end = (t '09:00:00.100') }
-Write-Rec $openChats 'k-codex' $fc (t '08:25:00.000') $W1 @{ harness = 'codex'; entry = 'codex'; end = (t '09:00:00.050') }
+Write-Rec $openChats 'k-codex' $fc (t '08:25:00.000') $W1 @{ harness = 'codex'; entry = 'codex' }
+Write-Rec $openChats 'k-exited' $fc (t '08:15:00.000') $W1 @{ harness = 'codex'; entry = 'codex'; end = (t '08:50:00.000') }
 Write-Rec $openChats 'x-closed' $fc (t '08:05:00.000') $W1 @{ end = (t '08:40:00.000') }
 Write-Rec $openChats 'd-alive' $fa (t '08:30:00.000') $W1 @{ chat_pid = 7102 }
 Write-Rec $openChats 'd-gone' $fg (t '08:35:00.000') $W1 @{ chat_pid = 7107 }
@@ -204,7 +206,7 @@ $want = @(
 )
 # d-b's title comes from its entry's mode's own session store.
 Report "list-open-and-due" ((($r.Out -join "`n") -ceq ($want -join "`n")) -and $r.Code -eq 0 -and $r.Err.Count -eq 0) (($r.Out + $r.Err) -join ' | ')
-Report "list-skips-closed-superseded-ended" (-not (($r.Out -join "`n") -match 'x-closed|s-old|c-ended')) ""
+Report "list-skips-closed-superseded-ended" (-not (($r.Out -join "`n") -match 'x-closed|k-exited|s-old|c-ended')) ""
 $before = Get-RecordTexts $openChats
 Report "list-changes-nothing" (($before -ceq (Get-RecordTexts $openChats)) -and (@(Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR).Count -eq 0)) ""
 
