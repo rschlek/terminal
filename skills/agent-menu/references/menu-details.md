@@ -46,6 +46,57 @@ In that folder:
   `<agent><TAB><mode>` line each.
 - `backup/` - each standing tab config setup replaced, timestamped.
 
+## Settings files setup changes
+
+Outside that folder and Warp's tab configs, setup (through
+`scripts/user-settings.ps1` or `scripts/user-settings.sh`) edits two files the
+user owns. Each edit is a splice of its own lines (the rest of the file keeps
+its bytes, key order, line ends and any BOM), is written only when something
+changes, through a temp file renamed into place, and the first change keeps
+the file as it was as `<file>.bak-agent-menu` next to it, never overwritten.
+`-Check` (`--check`) reports `would ...` lines and writes nothing.
+
+- **The open-chat record's hooks** in each harness's own settings. Today that
+  is Claude Code: `settings.json` in `CLAUDE_CONFIG_DIR` (default `~/.claude`,
+  `%USERPROFILE%\.claude` on Windows), skipped with a note while that folder
+  does not exist. One group is appended to `hooks.SessionStart` (timeout 10)
+  and one to `hooks.SessionEnd` (timeout 5), creating `hooks` or the event key
+  when missing:
+  `{"hooks": [{"type": "command", "command": "powershell.exe", "args":
+  ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+  "<menu folder>/restore-record.ps1", "claude"], "timeout": 10}]}` on Windows
+  (the path with forward slashes), and `"command": "bash", "args": ["<menu
+  folder>/restore-record.sh", "claude"]` on macOS and Linux. An event counts as
+  done when any string in its list holds the script path, compared without
+  regard to letter case or slash direction, so a hook added by hand is not
+  duplicated. A file that is not UTF-8, not valid JSON, or whose `hooks` (or
+  event) has the wrong type is left alone with a `WARNING` line. The harnesses
+  and their files are listed in one place (`Get-RecordHookTargets`,
+  `record_hook_targets`); another harness is one more entry there.
+- **Warp's own session restore off**: `restore_session = false` under
+  `[general]` in `settings.toml` (`%LOCALAPPDATA%\warp\Warp\config`, `~/.warp`,
+  `${XDG_CONFIG_HOME:-~/.config}/warp-terminal`; `WARP_SETTINGS_FILE` or
+  `-WarpSettingsFile` overrides it). A `true` value is changed (a trailing
+  comment kept), a missing key is added after the last line of `[general]`, and
+  a missing `[general]` is appended; a root-level `general.restore_session` is
+  edited in place. A missing or empty file means Warp has not been opened and
+  onboarded, and Warp overwrites the file then, so setup leaves it alone and
+  says to run setup again. Warp hot-reloads the file; a full quit and restart
+  makes sure.
+
+The report lines, prefixed `agent-menu setup:`, are `added the open-chat
+record's Claude Code hooks (SessionStart, SessionEnd) to <file>` or `... are
+already in <file>`, `saved the previous <file> as <file>.bak-agent-menu`, and
+`turned off Warp's own session restore (restore_session under [general]) in
+<file>; restart Warp if it does not pick the change up` or `... is already off
+in <file>`.
+
+Undo is by hand: delete the two groups that name `restore-record.ps1` or
+`restore-record.sh` (or restore the backup if nothing else changed since), and
+turn Warp's "Restore windows, tabs, and panes on startup" back on if wanted.
+Setup never turns Warp's restore back on, since it cannot know the earlier
+value; the backup shows it. A later setup run adds both again.
+
 ## Config format
 
 ```yaml
@@ -514,6 +565,16 @@ The bash test also scripts whole menu sessions by feeding keys from a file
 printed line, including Enter alone reopening the chat just closed and picking
 an `(open)` chat (asked, declined, confirmed with Enter and with Tab). The
 PowerShell key loop needs a real console and is not covered.
+
+`tests/test-setup.ps1` and `tests/test-setup.sh` cover the settings files
+setup changes, with `CLAUDE_CONFIG_DIR`, `WARP_SETTINGS_FILE`, `AGENT_MENU_DIR`
+and `WARP_TAB_CONFIGS_DIR` in a temp folder: a first run (exact text), a second
+run (same bytes, same file, no duplicate, no new backup), `-Check`, hooks
+installed by hand (other letter case and slashes), a file with other settings
+and hooks kept byte for byte, one event missing, a BOM with CRLF and tabs, a
+minified file, files that are not usable JSON, no Claude Code folder, and the
+Warp cases (true, false, a missing key or table, a dotted key, CRLF, a comment,
+no file, an empty file).
 
 `tests/test-restore-record.ps1` and `tests/test-restore-record.sh` cover the
 open-chat record scripts: they feed fake hook input on stdin, with

@@ -86,7 +86,10 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   Claude Code's session hooks; `restore-due.ps1` / `restore-due.sh` pick the
   recorded chats due back at a fresh Warp start, and `restore-open.ps1` /
   `restore-open.sh`, which the menu loads at start, reopen them in Warp tabs.
-  `templates/` holds the shipped
+  `user-settings.ps1` / `user-settings.sh` hold the edits setup makes to the
+  user's own settings files (the record's hooks in each harness's settings,
+  `restore_session = false` in Warp's); the list of harnesses is in one place
+  there. `templates/` holds the shipped
   config and tab config templates.
 - `skills/warp-setup/assets/`: the Warp settings it merges (`settings.toml`
   plus the Windows and Linux overlays). `skills/wezterm-setup/assets/wezterm.lua`:
@@ -116,6 +119,13 @@ set up the agent menu.
   under Windows PowerShell 5.1 and `bash skills/agent-menu/tests/test-agent-menu.sh`
   (also under Git Bash), and the launcher test above. They use temp folders
   only.
+- After a change to `setup.ps1`, `setup.sh`, `user-settings.ps1` or
+  `user-settings.sh`, also run
+  `powershell -NoProfile -File skills/agent-menu/tests/test-setup.ps1` under
+  Windows PowerShell 5.1 and `bash skills/agent-menu/tests/test-setup.sh` (also
+  under Git Bash). They point Claude Code's folder, Warp's settings file and the
+  agent-menu folder at a temp folder and check each edit byte for byte, and that
+  a second run changes nothing.
 - After a change to `restore-record.ps1` or `restore-record.sh`, run
   `powershell -NoProfile -File skills/agent-menu/tests/test-restore-record.ps1`
   and `bash skills/agent-menu/tests/test-restore-record.sh`. They feed the

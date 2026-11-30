@@ -28,7 +28,7 @@ it was opened from, when it first and last started, the chat and Warp process
 ids, and when and why it ended. Chats outside Warp, chats started from inside
 another chat, and print sessions are not recorded. The record holds no
 secrets: no prompts, no transcript text, no keys. Setup installs the script
-next to the menu; registering the hooks comes with setup in a later release.
+next to the menu and registers the hooks (see What setup changes, below).
 `scripts/restore-due.ps1` and `scripts/restore-due.sh` read the record and pick
 the chats due back when Warp starts fresh, in the order they were first opened.
 The menu's Resume list reads it too, to mark chats still running in another
@@ -51,6 +51,57 @@ Codex chats come back too, with three limits that come from Codex itself:
 Codex reads its hooks from `~/.codex/hooks.json` and runs a new hook only after
 it is trusted once through `/hooks` in Codex.
 `docs/research/2026-11-30-codex-session-hooks.md` has the sources.
+
+## What setup changes
+
+Besides the agent-menu folder and Warp's tab configs, setup changes two files
+the user owns. It edits only its own lines and leaves everything else in the
+file as it was, writes only when something would change (so a second run
+changes nothing), and the first time it changes a file it keeps a copy of the
+file as it was, next to it, as `<file>.bak-agent-menu`. `-Check` (`--check`)
+reports what it would do and changes nothing.
+
+- **Claude Code's settings**: `settings.json` in `CLAUDE_CONFIG_DIR`, by
+  default `~/.claude` (`%USERPROFILE%\.claude` on Windows). Setup appends one
+  hook group to `hooks.SessionStart` (timeout 10 seconds) and one to
+  `hooks.SessionEnd` (timeout 5 seconds). Each runs the record script in the
+  agent-menu folder with `claude` as its argument, in exec form (`command`
+  plus `args`, so no shell quoting): on Windows `powershell.exe` with
+  `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+  <agent-menu folder>/restore-record.ps1 claude`, on macOS and Linux `bash`
+  with `<agent-menu folder>/restore-record.sh claude`. An event that already
+  has a hook naming that script, in any letter case or slash direction, is
+  left alone. Setup skips this when Claude Code's folder does not exist yet,
+  and leaves a file that is not valid JSON alone with a warning. The plugin
+  itself ships no hooks, so only people who set up the menu get them.
+- **Warp's settings**: `settings.toml` in `%LOCALAPPDATA%\warp\Warp\config`
+  (Windows), `~/.warp` (macOS) or `${XDG_CONFIG_HOME:-~/.config}/warp-terminal`
+  (Linux); `WARP_SETTINGS_FILE` points elsewhere. Setup sets
+  `restore_session = false` under `[general]`, which turns off Warp's own
+  session restore, so Warp does not reopen its old windows and tabs next to
+  the chats the menu reopens. A value of `true` is changed, and a missing key
+  or `[general]` table is added. With no settings file yet (Warp not opened
+  and onboarded), setup changes nothing and says so; run it again after Warp
+  has started once. Warp usually picks the change up while running; if its
+  own restore still happens, quit Warp fully and start it again.
+
+To undo, by hand (setup has no remove option, and running it again adds both
+back):
+
+1. In Claude Code's `settings.json`, delete the `hooks.SessionStart` and
+   `hooks.SessionEnd` groups whose `args` name `restore-record.ps1` or
+   `restore-record.sh`, and an event's key if its list is then empty; or put
+   back `settings.json.bak-agent-menu` if nothing else has changed since.
+   Without the hooks no new chats are recorded, so none come back.
+2. To have Warp restore its own windows again, turn on Settings > Features >
+   "Restore windows, tabs, and panes on startup", or set
+   `restore_session = true` under `[general]`. Setup never turns it back on
+   itself: it cannot know whether it was on before, and
+   `settings.toml.bak-agent-menu` shows what it was.
+
+`tests/test-setup.ps1` (Windows PowerShell 5.1) and `tests/test-setup.sh`
+(bash) cover these changes against temp folders; run them after a change to
+the setup scripts or `scripts/user-settings.ps1` / `scripts/user-settings.sh`.
 
 ## Prerequisites
 

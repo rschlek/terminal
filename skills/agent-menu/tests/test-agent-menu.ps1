@@ -8,8 +8,9 @@
   folders.
 
 .DESCRIPTION
-  Everything runs against a temp folder: AGENT_MENU_DIR and WARP_TAB_CONFIGS_DIR
-  point into it, so no real config, tab config or Warp tab is touched. The key
+  Everything runs against a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR,
+  WARP_SETTINGS_FILE and CLAUDE_CONFIG_DIR point into it, so no real config, tab
+  config, settings file or Warp tab is touched. The key
   loop itself is not exercised (it needs a console). Run under Windows
   PowerShell 5.1: powershell -NoProfile -File test-agent-menu.ps1
 #>
@@ -21,12 +22,14 @@ $ErrorActionPreference = "Stop"
 $scripts = Join-Path $PSScriptRoot "..\scripts"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED; AGENT_MENU_PROCESS_SNAPSHOT = $env:AGENT_MENU_PROCESS_SNAPSHOT }
+$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; WARP_SETTINGS_FILE = $env:WARP_SETTINGS_FILE; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED; AGENT_MENU_PROCESS_SNAPSHOT = $env:AGENT_MENU_PROCESS_SNAPSHOT }
 Remove-Item Env:\AGENT_MENU_REFRESHED, Env:\AGENT_MENU_PROCESS_SNAPSHOT -ErrorAction SilentlyContinue
 # Never read the user's real session store: point Claude Code's config dir into the temp folder.
 $env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude-none"
 $env:AGENT_MENU_DIR = Join-Path $WorkDir "menu"
 $env:WARP_TAB_CONFIGS_DIR = Join-Path $WorkDir "tab_configs"
+# Setup also edits Warp's settings.toml and the harness settings: keep both in the temp folder.
+$env:WARP_SETTINGS_FILE = Join-Path $WorkDir "warp\settings.toml"
 New-Item -ItemType Directory -Force -Path $env:AGENT_MENU_DIR, $env:WARP_TAB_CONFIGS_DIR | Out-Null
 # No Warp above the menu (an empty stand-in for the process table), so no menu run here
 # restores, except in 4e, which sets its own. Both test-only variables are put back at the end.

@@ -27,6 +27,13 @@ plus `scripts/...`; Windows: `scripts/setup.ps1`; macOS and Linux:
 3. Run it for real and relay its report. It never deletes a redundant
    `<agent>-resume.toml`; remove one only when the user says so.
 
+Setup also adds the open-chat record's SessionStart and SessionEnd hooks to
+the user's own Claude Code settings and sets `restore_session = false` under
+`[general]` in Warp's settings, so Warp's own restore stays out of the
+menu's. Both are line edits that a second run leaves alone; tell the user
+Warp may need a restart. What changes and how to undo it are in the details
+reference linked below.
+
 To change flags, a model, or the projects root later, edit the config file;
 nothing else needs to change. An optional `new_project` line in an agent's block
 adds a `+ new project` row to the project view (the template has it commented

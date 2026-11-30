@@ -1,0 +1,427 @@
+<#
+.SYNOPSIS
+  Tests for what the agent-menu setup changes outside its own folder on Windows: the
+  open-chat record's hooks in Claude Code's settings.json and restore_session = false in
+  Warp's settings.toml (setup.ps1 with user-settings.ps1).
+
+.DESCRIPTION
+  Every case runs setup, or the editing functions it uses, against a temp folder:
+  AGENT_MENU_DIR, CLAUDE_CONFIG_DIR, WARP_SETTINGS_FILE and WARP_TAB_CONFIGS_DIR point
+  into it, so no real settings file, tab config or Warp tab is touched. Covered: a first
+  run (hooks and the Warp key added, exact text), a second run changing nothing (same
+  bytes, no duplicate, no new backup), -Check, the hooks already installed by hand
+  (slash direction and case ignored), a settings file with other settings and hooks
+  (kept byte for byte), one event missing, a BOM with CRLF and tabs, a minified file,
+  files that are not usable JSON, no Claude Code folder, and each Warp case (true, false,
+  missing key, no [general], a dotted key, CRLF, a comment, no file, an empty file).
+  Run under Windows PowerShell 5.1: powershell -NoProfile -File test-setup.ps1
+#>
+[CmdletBinding()]
+param(
+    [string]$WorkDir = (Join-Path $env:TEMP ("agent-menu-setup-tests-" + [guid]::NewGuid().ToString("N").Substring(0, 8)))
+)
+$ErrorActionPreference = 'Stop'
+$scripts = Join-Path $PSScriptRoot '..\scripts'
+$setup = Join-Path $scripts 'setup.ps1'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$saved = @{}
+foreach ($k in 'AGENT_MENU_DIR', 'CLAUDE_CONFIG_DIR', 'WARP_SETTINGS_FILE', 'WARP_TAB_CONFIGS_DIR', 'AGENT_MENU_REFRESHED') { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
+New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+. (Join-Path $scripts 'user-settings.ps1')
+
+$failures = 0
+$total = 0
+function Report([string]$name, [bool]$ok, [string]$detail) {
+    $script:total++
+    if ($ok) { Write-Output ("PASS  {0}" -f $name) }
+    else { $script:failures++; Write-Output ("FAIL  {0}" -f $name); if ($detail) { Write-Output ("      {0}" -f $detail) } }
+}
+function Write-Text([string]$path, [string]$text) { [System.IO.File]::WriteAllText($path, $text, $utf8) }
+function Read-Bytes([string]$path) { if (Test-Path -LiteralPath $path) { return [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($path)) } return '<none>' }
+function Read-Text([string]$path) { return [System.IO.File]::ReadAllText($path, $utf8) }
+# Here-strings take this file's line ends; the fixtures are LF.
+function LF([string]$s) { return ($s -replace "`r`n", "`n") }
+
+# Use-Case: a fresh temp folder for one case, with the four overrides pointing into it and
+# Claude Code's folder and Warp's settings folder present (empty).
+function Use-Case([string]$Name) {
+    $d = Join-Path $WorkDir $Name
+    $env:AGENT_MENU_DIR = Join-Path $d 'menu'
+    $env:CLAUDE_CONFIG_DIR = Join-Path $d 'claude'
+    $env:WARP_SETTINGS_FILE = Join-Path $d 'warp\settings.toml'
+    $env:WARP_TAB_CONFIGS_DIR = Join-Path $d 'tab_configs'
+    New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR, (Split-Path -Parent $env:WARP_SETTINGS_FILE) | Out-Null
+    $script:json = Join-Path $env:CLAUDE_CONFIG_DIR 'settings.json'
+    $script:toml = $env:WARP_SETTINGS_FILE
+    $script:hookPath = (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') -replace '\\', '/'
+}
+function Invoke-Setup { return ((& $setup 2>&1) -join "`n") }
+function Invoke-SetupCheck { return ((& $setup -Check 2>&1) -join "`n") }
+function Get-Leftovers { return @(Get-ChildItem -LiteralPath $env:CLAUDE_CONFIG_DIR, (Split-Path -Parent $toml) -Filter '*-agent-menu*' | Where-Object { $_.Name -notlike '*.bak-agent-menu' }) }
+
+$warpBase = LF @'
+[appearance]
+theme = "fixture"
+
+[general]
+default_session_mode = "tab_config"
+default_tab_config_path = 'C:\fixture\claude.toml'
+
+[terminal.input]
+honor_ps1 = true
+'@
+$warpAfter = LF @'
+[appearance]
+theme = "fixture"
+
+[general]
+default_session_mode = "tab_config"
+default_tab_config_path = 'C:\fixture\claude.toml'
+restore_session = false
+
+[terminal.input]
+honor_ps1 = true
+'@
+
+# The two groups setup writes into a file that has no hooks, at two spaces per level.
+$freshJson = LF @'
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "{path}",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "{path}",
+              "claude"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+
+'@
+
+# --- 1. A first run on a machine with neither, then a second run.
+Use-Case 'fresh'
+Write-Text $toml $warpBase
+$msg = Invoke-SetupCheck
+Report "check-changes-nothing" ((-not (Test-Path $json)) -and ((Read-Text $toml) -ceq $warpBase) -and ($msg -like '*check only*')) $msg
+Report "check-reports" (($msg -like "*would add the open-chat record's Claude Code hooks (SessionStart, SessionEnd) to $json*") -and ($msg -like "*would turn off Warp's own session restore (restore_session under ``[general``]) in $toml*")) $msg
+
+$msg = Invoke-Setup
+$got = if (Test-Path $json) { Read-Text $json } else { '<none>' }
+Report "first-run-hooks-exact" ($got -ceq $freshJson.Replace('{path}', $hookPath)) $got
+$parsed = $got | ConvertFrom-Json
+$start = @($parsed.hooks.SessionStart); $end = @($parsed.hooks.SessionEnd)
+Report "first-run-hooks-parse" (($start.Count -eq 1) -and ($end.Count -eq 1) -and ($start[0].hooks[0].args[5] -ceq $hookPath) -and ($start[0].hooks[0].timeout -eq 10) -and ($end[0].hooks[0].timeout -eq 5) -and ($end[0].hooks[0].args[6] -ceq 'claude')) ""
+Report "first-run-hook-script-installed" (Test-Path -LiteralPath ($hookPath -replace '/', '\')) $hookPath
+Report "first-run-no-backup-of-new-file" (-not (Test-Path "$json.bak-agent-menu")) ""
+Report "first-run-warp-off" ((Read-Text $toml) -ceq $warpAfter) (Read-Text $toml)
+Report "first-run-warp-backup" ((Test-Path "$toml.bak-agent-menu") -and ((Read-Text "$toml.bak-agent-menu") -ceq $warpBase)) ""
+Report "first-run-reports" (($msg -like "*added the open-chat record's Claude Code hooks (SessionStart, SessionEnd) to $json*") -and ($msg -like "*turned off Warp's own session restore*$toml*") -and ($msg -like "*saved the previous $toml as $toml.bak-agent-menu*")) $msg
+Report "first-run-no-temp-files" ((Get-Leftovers).Count -eq 0) ((Get-Leftovers) -join ', ')
+
+$jsonBytes = Read-Bytes $json; $tomlBytes = Read-Bytes $toml; $bakBytes = Read-Bytes "$toml.bak-agent-menu"
+$jsonTime = (Get-Item $json).LastWriteTimeUtc; $tomlTime = (Get-Item $toml).LastWriteTimeUtc
+$msg = Invoke-Setup
+Report "rerun-same-bytes" (((Read-Bytes $json) -ceq $jsonBytes) -and ((Read-Bytes $toml) -ceq $tomlBytes)) $msg
+Report "rerun-not-rewritten" (((Get-Item $json).LastWriteTimeUtc -eq $jsonTime) -and ((Get-Item $toml).LastWriteTimeUtc -eq $tomlTime)) ""
+Report "rerun-backups-kept" (((Read-Bytes "$toml.bak-agent-menu") -ceq $bakBytes) -and (-not (Test-Path "$json.bak-agent-menu"))) ""
+Report "rerun-reports" (($msg -like "*the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json*") -and ($msg -like "*Warp's own session restore (restore_session under ``[general``]) is already off in $toml*") -and ($msg -notlike '*added*') -and ($msg -notlike '*turned off*')) $msg
+$count = ([regex]::Matches((Read-Text $json), [regex]::Escape($hookPath))).Count
+Report "rerun-no-duplicate" ($count -eq 2) "$count"
+$msg = Invoke-SetupCheck
+Report "rerun-check-reports-current" (($msg -like '*are already in*') -and ($msg -like '*is already off*') -and ($msg -notlike '*would*')) $msg
+
+# --- 2. The hooks as installed by hand on one machine: forward slashes, exec form, after
+# other groups; the same path in another case and with backslashes counts as present.
+Use-Case 'by-hand'
+Write-Text $toml "[general]`nrestore_session = false`n"
+$e = [char]0xE9; $smile = [char]::ConvertFromUtf32(0x1F600)
+function Get-HandJson([string]$Path) {
+    return (LF @'
+{
+  "env": {
+    "GREETING": "h{e}llo {smile} \u00e9 \"q\" \\ x"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(git status:*)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo start"
+          }
+        ]
+      },
+      {"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","{path}","claude"],"timeout":10}]}
+    ],
+    "SessionEnd": [
+      {"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","{path}","claude"],"timeout":5}]}
+    ]
+  },
+  "nested": [[1, 2.50, -3e2], {"a": {"b": [true, false, null]}}]
+}
+'@).Replace('{e}', $e).Replace('{smile}', $smile).Replace('{path}', $Path)
+}
+Write-Text $json (Get-HandJson $hookPath)
+$before = Read-Bytes $json; $tomlBefore = Read-Bytes $toml
+$msg = Invoke-Setup
+Report "by-hand-unchanged" (((Read-Bytes $json) -ceq $before) -and (-not (Test-Path "$json.bak-agent-menu"))) $msg
+Report "by-hand-reports-present" ($msg -like "*hooks (SessionStart, SessionEnd) are already in*") $msg
+Report "warp-already-false-unchanged" (((Read-Bytes $toml) -ceq $tomlBefore) -and (-not (Test-Path "$toml.bak-agent-menu")) -and ($msg -like '*is already off*')) $msg
+$other = ($hookPath.ToUpperInvariant() -replace '/', '\\')
+Write-Text $json (Get-HandJson $other)
+$before = Read-Bytes $json
+$msg = Invoke-Setup
+Report "by-hand-case-and-slashes-ignored" (((Read-Bytes $json) -ceq $before) -and ($msg -like '*are already in*')) "$other | $msg"
+
+# --- 3. A settings file with other settings and hooks: the groups are appended, the rest
+# kept byte for byte, a backup of the original kept, and a second run changes nothing.
+Use-Case 'existing'
+Write-Text $toml $warpBase
+$existing = (LF @'
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "env": {
+    "GREETING": "h{e}llo {smile} \u00e9 \"q\" \\ x"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo pre"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo start",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  },
+  "nested": [[1, 2.50, -3e2], {"a": {"b": [true, false, null]}}],
+  "alwaysThinkingEnabled": true
+}
+'@).Replace('{e}', $e).Replace('{smile}', $smile)
+$expected = (LF @'
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "env": {
+    "GREETING": "h{e}llo {smile} \u00e9 \"q\" \\ x"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo pre"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo start",
+            "timeout": 3
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "{path}",
+              "claude"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "{path}",
+              "claude"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "nested": [[1, 2.50, -3e2], {"a": {"b": [true, false, null]}}],
+  "alwaysThinkingEnabled": true
+}
+'@).Replace('{e}', $e).Replace('{smile}', $smile).Replace('{path}', $hookPath)
+Write-Text $json $existing
+$msg = Invoke-Setup
+$got = Read-Text $json
+Report "existing-exact" ($got -ceq $expected) $got
+$p = $got | ConvertFrom-Json
+Report "existing-parses-and-keeps-values" ((($p.PSObject.Properties | ForEach-Object { $_.Name }) -join ',' -ceq '$schema,env,hooks,nested,alwaysThinkingEnabled') -and ($p.env.GREETING -ceq "h${e}llo $smile $e `"q`" \ x") -and (@($p.hooks.SessionStart).Count -eq 2) -and ($p.hooks.SessionStart[0].matcher -ceq 'startup') -and (@($p.hooks.PreToolUse).Count -eq 1)) ""
+Report "existing-backup-is-original" ((Test-Path "$json.bak-agent-menu") -and ((Read-Text "$json.bak-agent-menu") -ceq $existing)) ""
+Report "existing-reports-backup" ($msg -like "*saved the previous $json as $json.bak-agent-menu*") $msg
+$before = Read-Bytes $json
+$msg = Invoke-Setup
+Report "existing-rerun-unchanged" (((Read-Bytes $json) -ceq $before) -and ((Read-Text "$json.bak-agent-menu") -ceq $existing)) $msg
+
+# --- 4. One event already there: only the other is added.
+Use-Case 'one-missing'
+$g10 = Get-RecordHookGroup 'claude' $hookPath 10
+$half = (Add-JsonHookGroup '' 'SessionStart' $g10 $hookPath).Text
+Write-Text $json $half
+$msg = Invoke-Setup
+$p = (Read-Text $json) | ConvertFrom-Json
+Report "one-missing-adds-the-other" ((@($p.hooks.SessionStart).Count -eq 1) -and (@($p.hooks.SessionEnd).Count -eq 1) -and ($msg -like "*hooks (SessionEnd) to $json (SessionStart was there already)*")) $msg
+
+# --- 5. Files the hooks cannot go into are left alone; the rest of setup still runs.
+foreach ($bad in @(@('invalid', '{"a": 1,,}', 'is not valid JSON'), @('array', '[1, 2]', 'is not a JSON object'), @('hooks-array', '{"hooks": []}', 'is not a JSON object'), @('event-object', '{"hooks": {"SessionEnd": {}}}', 'has a hooks entry that is not a list'))) {
+    Use-Case "bad-$($bad[0])"
+    Write-Text $json $bad[1]
+    Write-Text $toml $warpBase
+    $msg = Invoke-Setup
+    Report "bad-json-$($bad[0])-left-alone" (((Read-Text $json) -ceq $bad[1]) -and (-not (Test-Path "$json.bak-agent-menu")) -and ($msg -like "*WARNING: $json $($bad[2])*") -and ((Read-Text $toml) -ceq $warpAfter)) $msg
+}
+Use-Case 'not-utf8'
+[System.IO.File]::WriteAllBytes($json, [byte[]](0x7B, 0x22, 0x61, 0x22, 0x3A, 0x22, 0xE9, 0x22, 0x7D))
+$before = Read-Bytes $json
+$msg = Invoke-Setup
+Report "not-utf8-left-alone" (((Read-Bytes $json) -ceq $before) -and ($msg -like '*is not UTF-8 text*')) $msg
+
+# --- 6. No Claude Code folder: nothing is created.
+Use-Case 'no-claude'
+Remove-Item -Recurse -Force $env:CLAUDE_CONFIG_DIR
+Write-Text $toml $warpBase
+$msg = Invoke-Setup
+Report "no-claude-folder-skipped" ((-not (Test-Path $env:CLAUDE_CONFIG_DIR)) -and ($msg -like "*no Claude Code folder at $($env:CLAUDE_CONFIG_DIR)*")) $msg
+
+# --- 7. Warp: no settings file, an empty one, and the line edits.
+Use-Case 'no-warp'
+$msg = Invoke-Setup
+Report "warp-no-file-not-created" ((-not (Test-Path $toml)) -and ($msg -like "*no Warp settings at $toml yet*") -and (Test-Path $json)) $msg
+Write-Text $toml ''
+$msg = Invoke-Setup
+Report "warp-empty-file-left-alone" (((Read-Text $toml) -ceq '') -and ($msg -like '*no Warp settings*')) $msg
+
+$cases = @(
+    @('true-to-false', "[general]`nfoo = 1`nrestore_session = true`n`n[x]`n", 'set', "[general]`nfoo = 1`nrestore_session = false`n`n[x]`n"),
+    @('comment-kept', "[general]`n  restore_session=true   # mine`n", 'set', "[general]`n  restore_session=false   # mine`n"),
+    @('already-false', "[general]`nrestore_session = false # mine`n", 'off', "[general]`nrestore_session = false # mine`n"),
+    @('missing-key', "[general]`nfoo = 1`n`n# about x`n[x]`na = 1`n", 'added', "[general]`nfoo = 1`nrestore_session = false`n`n# about x`n[x]`na = 1`n"),
+    @('empty-general-last', "[a]`nb = 1`n[general]", 'added', "[a]`nb = 1`n[general]`nrestore_session = false`n"),
+    @('no-general', "[x]`na = 1", 'added-table', "[x]`na = 1`n`n[general]`nrestore_session = false`n"),
+    @('subtable-only', "[general.sub]`na = 1`n", 'added-table', "[general.sub]`na = 1`n`n[general]`nrestore_session = false`n"),
+    @('dotted-root', "general.restore_session = true`n[x]`n", 'set', "general.restore_session = false`n[x]`n"),
+    @('other-table-key', "[x]`nrestore_session = true`n[general]`nfoo = 1`n", 'added', "[x]`nrestore_session = true`n[general]`nfoo = 1`nrestore_session = false`n"),
+    @('case-sensitive', "[General]`nRestore_Session = true`n", 'added-table', "[General]`nRestore_Session = true`n`n[general]`nrestore_session = false`n"),
+    @('array-line-not-a-table', "k = [`n  [1, 2],`n]`n[general]`nfoo = 1", 'added', "k = [`n  [1, 2],`n]`n[general]`nfoo = 1`nrestore_session = false`n"),
+    @('crlf', "[general]`r`nfoo = 1`r`n`r`n[x]`r`n", 'added', "[general]`r`nfoo = 1`r`nrestore_session = false`r`n`r`n[x]`r`n")
+)
+foreach ($c in $cases) {
+    $r = Set-WarpRestoreOff $c[1]
+    Report "warp-$($c[0])" (($r.Status -ceq $c[2]) -and ($r.Text -ceq $c[3])) ("$($r.Status) | " + ($r.Text -replace "`r", '<CR>' -replace "`n", '<LF>'))
+}
+
+# --- 8. File formats: a BOM with CRLF and tab indents, a minified file, an empty object,
+# an empty event list.
+$g10 = Get-RecordHookGroup 'claude' $hookPath 10
+$g5 = Get-RecordHookGroup 'claude' $hookPath 5
+$bomFile = Join-Path $WorkDir 'bom.json'
+[System.IO.File]::WriteAllBytes($bomFile, [byte[]](@(0xEF, 0xBB, 0xBF) + $utf8.GetBytes("{`r`n`t`"a`": 1`r`n}`r`n")))
+$read = Read-SettingsText $bomFile
+$r1 = Add-JsonHookGroup $read.Text 'SessionStart' $g10 $hookPath
+$r2 = Add-JsonHookGroup $r1.Text 'SessionEnd' $g5 $hookPath
+Write-SettingsText $bomFile $r2.Text $read.Bom '' | Out-Null
+$bytes = [System.IO.File]::ReadAllBytes($bomFile)
+$text = $utf8.GetString($bytes, 3, $bytes.Length - 3)
+Report "bom-crlf-tabs-kept" (($bytes[0] -eq 0xEF) -and ($bytes[1] -eq 0xBB) -and ($bytes[2] -eq 0xBF) -and ($text -notmatch "[^`r]`n") -and ($text -notmatch "`r`r") -and ($text.StartsWith("{`r`n`t`"a`": 1,`r`n`t`"hooks`": {`r`n`t`t`"SessionStart`": [`r`n`t`t`t{`r`n`t`t`t`t`"hooks`""))) ($text -replace "`r", '<CR>')
+$r3 = Add-JsonHookGroup $text 'SessionStart' $g10 $hookPath
+Report "bom-crlf-tabs-parse-and-present" ((($text | ConvertFrom-Json).hooks.SessionEnd[0].hooks[0].timeout -eq 5) -and ($r3.Status -eq 'present')) ""
+$r = Add-JsonHookGroup '{"a":1}' 'SessionStart' $g10 $hookPath
+$expectMin = '{"a":1,"hooks": {"SessionStart": [{"hooks": [{"type": "command","command": "powershell.exe","args": ["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","' + $hookPath + '","claude"],"timeout": 10}]}]}}'
+Report "minified-stays-on-one-line" (($r.Text -ceq $expectMin) -and ((($r.Text | ConvertFrom-Json).hooks.SessionStart[0].hooks[0].args[5]) -ceq $hookPath)) $r.Text
+$r = Add-JsonHookGroup "{}`n" 'SessionStart' $g10 $hookPath
+Report "empty-object" ($r.Text -ceq ($freshJson.Replace('{path}', $hookPath) -split "`n    \],`n    `"SessionEnd`"")[0] + "`n    ]`n  }`n}`n") $r.Text
+$r = Add-JsonHookGroup "{`n  `"hooks`": {`n    `"SessionStart`": []`n  }`n}`n" 'SessionStart' $g10 $hookPath
+Report "empty-event-list" (($r.Status -eq 'added') -and ($r.Text -ceq ($freshJson.Replace('{path}', $hookPath) -split "`n    \],`n    `"SessionEnd`"")[0] + "`n    ]`n  }`n}`n")) $r.Text
+$r = Add-JsonHookGroup "{`n  `"hooks`": {`n    `"SessionStart`": [`n      {`"hooks`": [{`"type`": `"command`", `"command`": `"bash '$hookPath' claude`"}]}`n    ]`n  }`n}`n" 'SessionStart' $g10 $hookPath
+Report "present-in-a-command-string" ($r.Status -eq 'present') $r.Status
+
+foreach ($k in $saved.Keys) {
+    if ($null -ne $saved[$k]) { Set-Item -Path "Env:\$k" -Value $saved[$k] } else { Remove-Item -Path "Env:\$k" -ErrorAction SilentlyContinue }
+}
+Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
+if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }
+Write-Output "All $total cases passed."

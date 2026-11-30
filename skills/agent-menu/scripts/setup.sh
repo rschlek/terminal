@@ -11,7 +11,14 @@
 #      config is first copied to $AGENT_MENU_DIR/backup/;
 #   (1 also records the plugin folder and version in plugin-source.txt next to the menu,
 #   so the menu can refresh itself when the plugin is updated.)
-#   4. reports any <agent>-resume.toml as redundant - it never deletes one.
+#   4. reports any <agent>-resume.toml as redundant - it never deletes one;
+#   5. adds the open-chat record's SessionStart and SessionEnd hooks (restore-record.sh in
+#      $AGENT_MENU_DIR) to the user's own Claude Code settings, settings.json in
+#      ${CLAUDE_CONFIG_DIR:-~/.claude}, when that folder exists and the hooks are not there yet;
+#   6. sets restore_session = false under [general] in Warp's settings.toml, so Warp's own
+#      session restore does not reopen tabs next to the menu's restore.
+#   Steps 5 and 6 edit only their own lines, write only when something changes, and keep the
+#   file as it was the first time as <file>.bak-agent-menu (user-settings.sh).
 #
 #   setup.sh [--check] [--carry-args] [--agent-args 'name=<args>']... [--projects-root <dir>]
 #            [--agents "claude codex"]
@@ -23,11 +30,15 @@
 # --projects-root fills projects_root. All three apply only when the config is created; an
 # existing one is never rewritten. WARP_TAB_CONFIGS_DIR overrides Warp's tab_configs dir
 # (macOS ~/.warp/tab_configs, Linux ${XDG_DATA_HOME:-~/.local/share}/warp-terminal/tab_configs).
+# WARP_SETTINGS_FILE overrides Warp's settings file (macOS ~/.warp/settings.toml, Linux
+# ${XDG_CONFIG_HOME:-~/.config}/warp-terminal/settings.toml).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 skill="$(dirname "$here")"
 # shellcheck source=agent-menu.sh
 . "$here/agent-menu.sh"
+# shellcheck source=user-settings.sh
+. "$here/user-settings.sh"
 
 check=0; carry=0; root_arg=""; agents="claude codex"
 # Explicit args, parallel arrays (bash 3.2 has no associative arrays).
@@ -59,6 +70,9 @@ explicit_for() {
 if [ -n "${WARP_TAB_CONFIGS_DIR:-}" ]; then tabdir="$WARP_TAB_CONFIGS_DIR"
 elif [ "$(uname -s)" = Darwin ]; then tabdir="$HOME/.warp/tab_configs"
 else tabdir="${XDG_DATA_HOME:-$HOME/.local/share}/warp-terminal/tab_configs"; fi
+if [ -n "${WARP_SETTINGS_FILE:-}" ]; then warp_settings="$WARP_SETTINGS_FILE"
+elif [ "$(uname -s)" = Darwin ]; then warp_settings="$HOME/.warp/settings.toml"
+else warp_settings="${XDG_CONFIG_HOME:-$HOME/.config}/warp-terminal/settings.toml"; fi
 mdir="$(menu_dir)"; config="$mdir/agents.yaml"; menu="$mdir/agent-menu.sh"
 
 for a in $agents; do
@@ -134,7 +148,11 @@ else
   done
 fi
 
-if [ "$check" = 1 ]; then say "check only - nothing changed"; exit 0; fi
+if [ "$check" = 1 ]; then
+  update_record_hooks "$mdir" 1 | while IFS= read -r m; do say "$m"; done
+  update_warp_restore "$warp_settings" 1 | while IFS= read -r m; do say "$m"; done
+  say "check only - nothing changed"; exit 0
+fi
 
 # 1. The menu script, refreshed every run.
 mkdir -p "$mdir"
@@ -188,3 +206,10 @@ for a in $agents; do
   fi
   mv -f "$tmp" "$f"; say "wrote $f"
 done
+
+# 5. The open-chat record's hooks in the user's own harness settings (the plugin ships none),
+# pointing at the record script installed in step 1.
+update_record_hooks "$mdir" 0 | while IFS= read -r m; do say "$m"; done
+
+# 6. Warp's own session restore off: the menu reopens the chats itself.
+update_warp_restore "$warp_settings" 0 | while IFS= read -r m; do say "$m"; done
