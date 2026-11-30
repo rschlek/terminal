@@ -26,6 +26,9 @@ secrets: no prompts, no transcript text, no keys. Setup installs the script
 next to the menu; registering the hooks comes with setup in a later release.
 `scripts/restore-due.ps1` and `scripts/restore-due.sh` read the record and pick
 the chats due back when Warp starts fresh, in the order they were first opened.
+`scripts/restore-open.ps1` and `scripts/restore-open.sh` bring them back: the
+first menu tab in a fresh Warp opens each due chat after the first in a new tab
+through a self-deleting tab config, then becomes the first chat itself.
 
 ## Prerequisites
 

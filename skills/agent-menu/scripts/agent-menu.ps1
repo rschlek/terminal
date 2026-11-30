@@ -48,6 +48,13 @@
   hook (restore-record.ps1) can record which entry started it; both are removed when
   the command returns.
 
+  Restore at a fresh Warp start: before the home screen, restore-open.ps1 (installed next to
+  this script) checks whether this is the first menu tab of a new Warp instance. If so, it
+  reopens the chats that were open when the last Warp went away (restore-due.ps1 picks
+  them), each after the first in a new tab, and this tab runs the first one's resume line
+  instead of showing the menu. Any later tab shows the menu. With -NoLaunch it only prints
+  what it would reopen.
+
   Self-refresh: the installed copy carries plugin-source.txt (written by setup).
   When the plugin it came from has a newer version, the menu copies the newer
   scripts over itself and runs them; on any failure it runs as it is. agents.yaml
@@ -178,6 +185,50 @@ function Step-AgentMode {
     Set-AgentMode (Get-NextMode $agentModes $script:agentMode)
     try { Save-SelectedMode $Agent $script:agentMode } catch { }
     return $true
+}
+
+# --- A fresh Warp start: reopen the chats that were open when Warp went away, each after the
+# first in a new tab, and turn this tab into the first one (restore-open.ps1). On any other
+# start this costs one small file read and one process lookup. A failure leaves the menu.
+# The quick check comes first, so the normal start does not load restore-open.ps1: while the
+# Warp stored at the last restore still runs (its process id with the stored start time, to
+# 2 s), this tab is in that Warp and the menu shows as usual. A process id and start time name
+# one process, so the name is not looked up (on Windows PowerShell that alone takes a snapshot
+# of every process).
+function Test-RestoredWarpRunning {
+    if ($env:AGENT_MENU_ANCESTRY) { return $false }     # tests: restore-open.ps1 reads the stand-in
+    try {
+        $m = [regex]::Match([IO.File]::ReadAllText((Join-Path (Get-AgentMenuDir) 'restore-state.txt')), '^\s*(\d{1,10})\t(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?Z')
+        if (-not $m.Success) { return $false }
+        $g = $m.Groups
+        $stored = [datetime]::new([int]$g[2].Value, [int]$g[3].Value, [int]$g[4].Value, [int]$g[5].Value, [int]$g[6].Value, [int]$g[7].Value, [DateTimeKind]::Utc).Ticks
+        if ($g[8].Success) { $stored += [int64]($g[8].Value + '00').Substring(0, 3) * 10000 }
+        $diff = [Diagnostics.Process]::GetProcessById([int]$g[1].Value).StartTime.ToUniversalTime().Ticks - $stored
+        return ($diff -le 20000000 -and $diff -ge -20000000)
+    } catch { return $false }
+}
+$restoreScript = Join-Path $PSScriptRoot 'restore-open.ps1'
+if ([IO.File]::Exists($restoreScript) -and -not (Test-RestoredWarpRunning)) {
+    $reopen = $null
+    try { . $restoreScript; $reopen = Invoke-StartRestore $config -DryRun:$NoLaunch }
+    catch { Write-Host "agent-menu: could not reopen the chats from the last Warp: $($_.Exception.Message)" -ForegroundColor Yellow }
+    if ($null -ne $reopen) {
+        if ($NoLaunch) {
+            if ($reopen.Mode) { Write-Host "agent-menu: mode $($reopen.Mode)" }
+            Write-Host "agent-menu: would run, in $($reopen.Dir):"
+            Write-Host "  $($reopen.Line)"
+            return
+        }
+        Set-Location -LiteralPath $reopen.Dir
+        if ($reopen.Mode) {
+            $entryModes = Get-AgentModes $config $reopen.Entry
+            $color = 'Cyan'; if ($entryModes.Count -gt 0 -and $reopen.Mode -cne $entryModes[0]) { $color = 'Magenta' }
+            Write-Host "[$($reopen.Mode)] " -ForegroundColor $color -NoNewline
+        }
+        Write-Host "$($reopen.Dir)> $($reopen.Line)" -ForegroundColor DarkGray
+        Invoke-AgentLine $reopen.Line $reopen.Entry $reopen.Mode
+        return
+    }
 }
 
 # --- Drawing. Each screen owns a fixed block of rows below the cursor and redraws

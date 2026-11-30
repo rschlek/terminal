@@ -47,5 +47,11 @@ started in, or, with Tab, in another project; `session_list: off` in a block
 turns that off, `session_list: claude` turns it on for another block. Setup
 records which plugin folder the menu came from, and the menu refreshes its own
 scripts when that plugin is updated; a menu installed by an older version
-starts doing so after setup runs once more. Paths, format, keys, and platform
-notes: [references/menu-details.md](references/menu-details.md).
+starts doing so after setup runs once more.
+
+When the open-chat record is on, the first menu tab after Warp starts reopens
+the chats that were open when Warp last closed: each one after the first in a
+new tab, in the order they were first opened, and the menu's own tab becomes
+the first. Any later tab shows the menu as usual. Paths, format, keys, the
+restore, and platform notes:
+[references/menu-details.md](references/menu-details.md).

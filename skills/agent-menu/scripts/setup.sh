@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # agent-menu setup (macOS, Linux) - install the agent menu for the current user and point
 # the standing Warp tab configs at it. Safe to re-run. It:
-#   1. copies agent-menu.sh, restore-record.sh (the open-chat record's hook script) and
-#      restore-due.sh (which picks the chats due back) to $AGENT_MENU_DIR (refreshed every
-#      run; default ${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu), so the tab configs never
-#      point into the versioned plugin directory;
+#   1. copies agent-menu.sh, restore-record.sh (the open-chat record's hook script),
+#      restore-due.sh (which picks the chats due back) and restore-open.sh (which reopens
+#      them at a fresh Warp start) to $AGENT_MENU_DIR (refreshed every run; default
+#      ${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu), so the tab configs never point into the
+#      versioned plugin directory;
 #   2. creates $AGENT_MENU_DIR/agents.yaml from the template ONLY when it does not exist;
 #   3. writes <tab_configs>/<agent>.toml for each agent, running the menu; a replaced tab
 #      config is first copied to $AGENT_MENU_DIR/backup/;
@@ -138,7 +139,7 @@ if [ "$check" = 1 ]; then say "check only - nothing changed"; exit 0; fi
 # 1. The menu script, refreshed every run.
 mkdir -p "$mdir"
 cp -f "$here/agent-menu.sh" "$menu.tmp.$$" && mv -f "$menu.tmp.$$" "$menu"
-for f in restore-record.sh restore-due.sh; do
+for f in restore-record.sh restore-due.sh restore-open.sh; do
   cp -f "$here/$f" "$mdir/$f.tmp.$$" && mv -f "$mdir/$f.tmp.$$" "$mdir/$f"
 done
 say "installed the menu at $menu"

@@ -3,7 +3,9 @@
   Tests for the agent menu's non-interactive parts on Windows: the agents.yaml
   reader ({args} substitution, quoted values verbatim), the project listing
   (project.yaml fields, sort order, the recent-projects file), the menu's -Print
-  and -List modes, and the setup script against temp folders.
+  and -List modes, the restore at a fresh Warp start (restore-open.ps1, against an
+  injected process table and a stub link opener), and the setup script against temp
+  folders.
 
 .DESCRIPTION
   Everything runs against a temp folder: AGENT_MENU_DIR and WARP_TAB_CONFIGS_DIR
@@ -19,13 +21,19 @@ $ErrorActionPreference = "Stop"
 $scripts = Join-Path $PSScriptRoot "..\scripts"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED }
-Remove-Item Env:\AGENT_MENU_REFRESHED -ErrorAction SilentlyContinue
+$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED
+    AGENT_MENU_ANCESTRY = $env:AGENT_MENU_ANCESTRY; AGENT_MENU_OPEN_LINK = $env:AGENT_MENU_OPEN_LINK }
+Remove-Item Env:\AGENT_MENU_REFRESHED, Env:\AGENT_MENU_ANCESTRY, Env:\AGENT_MENU_OPEN_LINK -ErrorAction SilentlyContinue
 # Never read the user's real session store: point Claude Code's config dir into the temp folder.
 $env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude-none"
 $env:AGENT_MENU_DIR = Join-Path $WorkDir "menu"
 $env:WARP_TAB_CONFIGS_DIR = Join-Path $WorkDir "tab_configs"
 New-Item -ItemType Directory -Force -Path $env:AGENT_MENU_DIR, $env:WARP_TAB_CONFIGS_DIR | Out-Null
+# No Warp above the menu (an empty stand-in for the process table), so no menu run here
+# restores, except in 4e, which sets its own.
+$noWarp = Join-Path $WorkDir 'no-warp.tsv'
+[System.IO.File]::WriteAllText($noWarp, '')
+$env:AGENT_MENU_ANCESTRY = $noWarp
 . (Join-Path $scripts "agent-config.ps1")
 
 $failures = 0
@@ -280,6 +288,277 @@ Invoke-AgentLine $launchLine 'claude' ''
 Report "marker-no-mode" ([System.IO.File]::ReadAllText($markerOut) -ceq 'claude|') ([System.IO.File]::ReadAllText($markerOut))
 Report "menu-launches-through-marker" ([bool](Select-String -LiteralPath (Join-Path $scripts 'agent-menu.ps1') -SimpleMatch 'Invoke-AgentLine $line $Agent $agentMode' -Quiet)) ""
 
+# --- 4e. The restore at a fresh Warp start (restore-open.ps1), in its own temp folders: the
+# fresh-start check against an injected ancestry and stored state, the first-restore limit, the
+# generated tab configs (then run against a probe), the order, nothing due, chats that cannot
+# come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, and a stub launcher that
+# records each link instead of opening Warp.
+. (Join-Path $scripts 'restore-open.ps1')
+$menuDirBefore = $env:AGENT_MENU_DIR; $tabsBefore = $env:WARP_TAB_CONFIGS_DIR
+$rw = Join-Path $WorkDir 'restore'
+$env:AGENT_MENU_DIR = Join-Path $rw 'menu'
+$env:WARP_TAB_CONFIGS_DIR = Join-Path $rw 'tab_configs'
+$openChats = Join-Path $env:AGENT_MENU_DIR 'open-chats'
+$probe = Join-Path $rw 'probe.ps1'; $probeLog = Join-Path $rw 'probe.log'
+$opener = Join-Path $rw 'opener.ps1'; $linkLog = Join-Path $rw 'links.log'
+$anc = Join-Path $rw 'ancestry.tsv'
+New-Item -ItemType Directory -Force -Path $openChats, $env:WARP_TAB_CONFIGS_DIR | Out-Null
+# The probe stands in for the agent: it records its folder, the two markers and its arguments.
+Write-Text $probe @'
+$log = $args[0]
+$rest = @(); if ($args.Count -gt 1) { $rest = $args[1..($args.Count - 1)] }
+[IO.File]::AppendAllText($log, ((Get-Location).ProviderPath + '|' + [string]$env:AGENT_MENU_ENTRY + '|' + [string]$env:AGENT_MENU_MODE + '|' + ($rest -join ' ')) + "`n")
+'@
+# The stub launcher: the link, whether its config exists, any CLAUDE* or ANTHROPIC* variable it
+# can see, and one other variable that must get through.
+Write-Text $opener @'
+$link = $args[0]
+$cfg = Join-Path $env:WARP_TAB_CONFIGS_DIR (($link -replace '^warp://tab_config/', '') + '.toml')
+$leak = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC)' } | ForEach-Object { $_.Name }) -join ','
+[IO.File]::AppendAllText($env:RESTORE_TEST_LINK_LOG, ($link + '|' + [IO.File]::Exists($cfg) + '|' + $leak + '|' + [string]$env:RESTORE_TEST_KEEP) + "`n")
+'@
+$env:AGENT_MENU_ANCESTRY = $anc
+$env:AGENT_MENU_OPEN_LINK = $opener
+$env:RESTORE_TEST_LINK_LOG = $linkLog
+$env:RESTORE_TEST_KEEP = 'kept'
+function t([string]$Clock) { return "2026-11-20T$($Clock)Z" }
+$W0 = @{ Pid = 900; Start = (t '06:00:00.125') }
+$W1 = @{ Pid = 1000; Start = (t '08:00:00.250') }
+$W2 = @{ Pid = 2000; Start = (t '10:00:00.500') }
+# The tab shell's parent upward: a cmd.exe, then Warp (or none), then the desktop.
+function Set-Ancestry($Warp) {
+    $lines = @("8000`tcmd.exe`t" + (t '07:00:00.000'))
+    if ($null -ne $Warp) { $lines += "$($Warp.Pid)`twarp.exe`t$($Warp.Start)" }
+    $lines += "8001`texplorer.exe`t" + (t '05:00:00.000')
+    Write-Text $anc (($lines -join "`n") + "`n")
+}
+function ConvertTo-StateOf($Warp) { return @{ Pid = [int64]$Warp.Pid; Start = $Warp.Start; StartMs = (ConvertTo-RestoreMs $Warp.Start) } }
+$recKeys = 'version', 'session_id', 'harness', 'folder', 'entry', 'mode', 'first_start', 'last_start', 'last_start_source',
+    'chat_pid', 'chat_start', 'warp_pid', 'warp_start', 'end', 'end_reason'
+$script:recPid = 6000
+function Write-Rec([string]$Id, [string]$Folder, [string]$First, $Warp, [hashtable]$Set = @{}) {
+    $script:recPid++
+    $r = [ordered]@{ version = 1; session_id = $Id; harness = 'claude'; folder = $Folder; entry = 'claude'; mode = $null
+        first_start = $First; last_start = $First; last_start_source = 'startup'; chat_pid = $script:recPid; chat_start = $First
+        warp_pid = $Warp.Pid; warp_start = $Warp.Start; end = $null; end_reason = $null }
+    foreach ($k in $Set.Keys) { $r[$k] = $Set[$k] }
+    if ($null -ne $r['end'] -and $null -eq $r['end_reason']) { $r['end_reason'] = 'other' }
+    $lines = for ($i = 0; $i -lt $recKeys.Count; $i++) {
+        $v = $r[$recKeys[$i]]
+        $j = if ($null -eq $v) { 'null' } elseif ($v -is [int] -or $v -is [long]) { [string]$v } else { '"' + ([string]$v).Replace('\', '\\').Replace('"', '\"') + '"' }
+        '  "{0}": {1}{2}' -f $recKeys[$i], $j, $(if ($i -lt $recKeys.Count - 1) { ',' } else { '' })
+    }
+    Write-Text (Join-Path $openChats "$Id.json") ("{`n" + ($lines -join "`n") + "`n}`n")
+}
+# A clean slate: no records, tab configs, state, locks or logs.
+function Clear-Restore {
+    Remove-Item -Recurse -Force -LiteralPath $openChats, $env:WARP_TAB_CONFIGS_DIR -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $env:AGENT_MENU_DIR -File -Filter 'restore-*' | Remove-Item -Force
+    Remove-Item -LiteralPath $probeLog, $linkLog -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $openChats, $env:WARP_TAB_CONFIGS_DIR | Out-Null
+}
+function Get-Lines([string]$Path) { if (Test-Path -LiteralPath $Path) { return @([IO.File]::ReadAllLines($Path)) }; return @() }
+function Get-TomlValue([string]$Text, [string]$Key) {
+    $m = [regex]::Match($Text, '(?m)^' + $Key + ' = \[?"((?:[^"\\]|\\.)*)"')
+    return ([regex]::Replace($m.Groups[1].Value, '\\(["\\])', '$1'))
+}
+$fa = Join-Path $rw 'work\a folder'; $fb = Join-Path $rw "work\it's b"; $fc = Join-Path $rw 'work\c'
+New-Item -ItemType Directory -Force -Path $fa, $fb, $fc | Out-Null
+# Two entries: claude, and claude-alt, an entry that signs in as another account, with a mode.
+Write-Text (Join-Path $env:AGENT_MENU_DIR 'agents.yaml') (@(
+    "claude:", "  args: --fixture-flag", "  new: claude {args}", "  resume: & '$probe' '$probeLog' claude {args} --resume",
+    "claude-alt:", "  new: alt-launcher", "  resume: & '$probe' '$probeLog' alt-launcher --resume",
+    "  mode: default", "  mode: alt.example/v1", "  alt.example/v1.resume: & '$probe' '$probeLog' alt-mode-launcher {args} --resume"
+) -join "`n")
+$cfgR = Read-AgentConfig (Join-Path $env:AGENT_MENU_DIR 'agents.yaml')
+
+# Fresh start or not: the stored Warp against the one above the tab shell.
+Set-Ancestry $null
+Report "restore-not-in-warp" ($null -eq (Get-FreshWarp $null)) ""
+Set-Ancestry $W2
+$f = Get-FreshWarp $null
+Report "restore-fresh-no-state" (($null -ne $f) -and ($f.Pid -eq 2000) -and ($f.Start -ceq $W2.Start) -and ($f.StartMs -eq (ConvertTo-RestoreMs $W2.Start))) "$($f.Pid) $($f.Start)"
+$f = Get-FreshWarp (ConvertTo-StateOf $W1)
+Report "restore-fresh-earlier-warp" (($null -ne $f) -and ($f.Pid -eq 2000)) ""
+Report "restore-not-fresh-same-warp" ($null -eq (Get-FreshWarp (ConvertTo-StateOf $W2))) ""
+Report "restore-fresh-pid-reused" ($null -ne (Get-FreshWarp (ConvertTo-StateOf @{ Pid = 2000; Start = (t '08:00:00.250') }))) ""
+Report "restore-not-fresh-whole-seconds" ($null -eq (Get-FreshWarp (ConvertTo-StateOf @{ Pid = 2000; Start = (t '10:00:00.000') }))) ""
+Report "restore-running-needs-warp" (-not (Test-WarpRunning 8000 (ConvertTo-RestoreMs (t '07:00:00.000')))) ""
+Remove-Item Env:\AGENT_MENU_ANCESTRY
+$me = [Diagnostics.Process]::GetCurrentProcess()
+Report "restore-running-live-lookup" ((-not (Test-WarpRunning $PID ([int64](($me.StartTime.ToUniversalTime().Ticks - 621355968000000000) / 10000)))) -and (-not (Test-WarpRunning 4000000000 0))) ""
+$env:AGENT_MENU_ANCESTRY = $anc
+Write-RestoreState $W2
+$st = Read-RestoreState
+Report "restore-state-round-trip" (($st.Pid -eq 2000) -and ($st.Start -ceq $W2.Start) -and ([IO.File]::ReadAllText((Get-RestoreStatePath)) -ceq "2000`t$($W2.Start)`n")) ([IO.File]::ReadAllText((Get-RestoreStatePath)))
+Write-Text (Get-RestoreStatePath) 'not a state'
+Report "restore-state-garbage" ($null -eq (Read-RestoreState)) ""
+$lw = @{ Pid = 4242; StartMs = 123 }
+Report "restore-lock-once" ((Enter-RestoreLock $lw) -and -not (Enter-RestoreLock $lw)) ""
+
+# Three chats due back from the last Warp, one closed with its X before the quit, one running
+# in this Warp already. The files sort in another order than the chats were first opened.
+Clear-Restore
+Write-RestoreState $W1
+Write-Text (Join-Path $env:AGENT_MENU_DIR ('restore-1000-{0}.lock' -f (ConvertTo-RestoreMs $W1.Start))) ''
+Write-Rec 'zz-a' $fa (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'mm-b' $fb (t '08:20:00.000') $W1 @{ entry = 'claude-alt'; mode = 'alt.example/v1'; end = (t '09:00:00.100') }
+Write-Rec 'aa-c' $fc (t '08:30:00.000') $W1 @{ end = (t '09:00:00.200') }
+Write-Rec 'x-closed' $fc (t '08:05:00.000') $W1 @{ end = (t '08:40:00.000') }
+Write-Rec 'r-running' $fa (t '10:05:00.000') $W2
+$runningText = [IO.File]::ReadAllText((Join-Path $openChats 'r-running.json'))
+Write-Text (Join-Path $env:WARP_TAB_CONFIGS_DIR 'agent-menu-reopen-old.toml') 'a leftover'
+Write-Text (Join-Path $env:WARP_TAB_CONFIGS_DIR 'claude.toml') 'a standing config'
+$env:CLAUDE_CODE_CHILD_SESSION = '1'; $env:ANTHROPIC_FIXTURE_VALUE = 'x'
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$first = Invoke-StartRestore $cfgR 6>$null
+$elapsed = $sw.ElapsedMilliseconds
+Report "restore-first-chat-here" (($first.Id -ceq 'zz-a') -and ($first.Dir -ceq $fa) -and ($first.Entry -ceq 'claude') -and ($first.Mode -ceq '') -and ($first.Line -ceq "& '$probe' '$probeLog' claude --fixture-flag --resume zz-a")) "$($first.Id) $($first.Dir) $($first.Line)"
+$links = Get-Lines $linkLog
+Report "restore-links-in-order" (($links -join "`n") -ceq "warp://tab_config/agent-menu-reopen-mm-b|True||kept`nwarp://tab_config/agent-menu-reopen-aa-c|True||kept") ($links -join ' | ')
+Report "restore-links-1.5s-apart" ($elapsed -ge 1450) "$elapsed ms"
+Report "restore-strip-put-back" (($env:CLAUDE_CODE_CHILD_SESSION -ceq '1') -and ($env:ANTHROPIC_FIXTURE_VALUE -ceq 'x')) ""
+Remove-Item Env:\CLAUDE_CODE_CHILD_SESSION, Env:\ANTHROPIC_FIXTURE_VALUE
+$st = Read-RestoreState
+Report "restore-state-stored" (($st.Pid -eq 2000) -and ($st.Start -ceq $W2.Start)) "$($st.Pid) $($st.Start)"
+$locks = @(Get-ChildItem -LiteralPath $env:AGENT_MENU_DIR -Filter 'restore-*.lock' | ForEach-Object { $_.Name })
+Report "restore-lock-kept-old-cleared" (($locks -join ',') -ceq ('restore-2000-{0}.lock' -f (ConvertTo-RestoreMs $W2.Start))) ($locks -join ',')
+$recs = (Get-ChildItem -LiteralPath $openChats -Filter '*.json' | ForEach-Object { $_.BaseName } | Sort-Object) -join ','
+$aText = [IO.File]::ReadAllText((Join-Path $openChats 'zz-a.json'))
+Report "restore-pruned-once" (($recs -ceq 'aa-c,mm-b,r-running,zz-a') -and ($aText -match '"end": null,') -and ([IO.File]::ReadAllText((Join-Path $openChats 'r-running.json')) -ceq $runningText)) $recs
+$tabNames = (Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR | ForEach-Object { $_.Name } | Sort-Object) -join ','
+Report "restore-tab-configs-written" ($tabNames -ceq 'agent-menu-reopen-aa-c.toml,agent-menu-reopen-mm-b.toml,claude.toml') $tabNames
+$bPath = Join-Path $env:WARP_TAB_CONFIGS_DIR 'agent-menu-reopen-mm-b.toml'
+$bText = [IO.File]::ReadAllText($bPath)
+$bCmd = Get-TomlValue $bText 'commands'
+$q = { param($s) "'" + $s.Replace("'", "''") + "'" }
+$wantB = "Remove-Item -LiteralPath $(& $q $bPath) -ErrorAction SilentlyContinue; Set-Location -LiteralPath $(& $q $fb) -ErrorAction Stop; " +
+    "`$env:AGENT_MENU_ENTRY = 'claude-alt'; `$env:AGENT_MENU_MODE = 'alt.example/v1'; & '$probe' '$probeLog' alt-mode-launcher --resume mm-b; " +
+    "Remove-Item Env:\AGENT_MENU_ENTRY, Env:\AGENT_MENU_MODE -ErrorAction SilentlyContinue"
+Report "restore-config-command" ($bCmd -ceq $wantB) $bCmd
+Report "restore-config-deletes-itself-first" ($bCmd.StartsWith("Remove-Item -LiteralPath $(& $q $bPath) ")) ""
+Report "restore-config-fields" (((Get-TomlValue $bText 'name') -ceq "it's b") -and ((Get-TomlValue $bText 'directory') -ceq $fb) -and ($bText -match '(?m)^\[\[panes\]\]$') -and ($bText -match '(?m)^type = "terminal"$')) $bText
+$bytes = [IO.File]::ReadAllBytes($bPath)
+Report "restore-config-no-bom" (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB)) ""
+# Each config's command, run as a Warp tab runs it, against the probe.
+$cCmd = Get-TomlValue ([IO.File]::ReadAllText((Join-Path $env:WARP_TAB_CONFIGS_DIR 'agent-menu-reopen-aa-c.toml'))) 'commands'
+foreach ($cmd in @($bCmd, $cCmd)) { Push-Location; try { Invoke-Expression $cmd } finally { Pop-Location } }
+$ran = Get-Lines $probeLog
+Report "restore-config-runs" (($ran -join "`n") -ceq "$fb|claude-alt|alt.example/v1|alt-mode-launcher --resume mm-b`n$fc|claude||claude --fixture-flag --resume aa-c") ($ran -join ' | ')
+Report "restore-config-gone-after-run" (@(Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR -Filter 'agent-menu-reopen-*').Count -eq 0) ""
+Report "restore-config-markers-cleared" ((-not $env:AGENT_MENU_ENTRY) -and (-not $env:AGENT_MENU_MODE)) ""
+# A further tab: the stored Warp is this one, so the normal menu, and nothing else opens.
+Report "restore-further-tab-normal-menu" (($null -eq (Invoke-StartRestore $cfgR 6>$null)) -and ((Get-Lines $linkLog).Count -eq 2)) ""
+
+# The menu itself: -NoLaunch prints the plan and changes nothing; a real start reopens the
+# others and runs the first chat's resume line in its own tab, with the markers.
+$menu = Join-Path $scripts 'agent-menu.ps1'
+function New-ThreeDue {
+    Clear-Restore
+    Write-RestoreState $W1
+    Write-Rec 'zz-a' $fa (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+    Write-Rec 'mm-b' $fb (t '08:20:00.000') $W1 @{ entry = 'claude-alt'; mode = 'alt.example/v1'; end = (t '09:00:00.100') }
+    Write-Rec 'aa-c' $fc (t '08:30:00.000') $W1 @{ end = (t '09:00:00.200') }
+}
+New-ThreeDue
+$before = (Get-ChildItem -LiteralPath $openChats | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '|'
+$out = @(& $menu claude -NoLaunch 6>&1 | ForEach-Object { "$_" })
+$want = @("agent-menu: would reopen in a new tab, in ${fb}: & '$probe' '$probeLog' alt-mode-launcher --resume mm-b",
+    "agent-menu: would reopen in a new tab, in ${fc}: & '$probe' '$probeLog' claude --fixture-flag --resume aa-c",
+    "agent-menu: would run, in ${fa}:", "  & '$probe' '$probeLog' claude --fixture-flag --resume zz-a")
+Report "restore-menu-nolaunch-plan" (($out -join "`n") -ceq ($want -join "`n")) ($out -join ' | ')
+$after = (Get-ChildItem -LiteralPath $openChats | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '|'
+Report "restore-menu-nolaunch-changes-nothing" (($before -ceq $after) -and ((Read-RestoreState).Pid -eq 1000) -and ((Get-Lines $linkLog).Count -eq 0) -and (@(Get-ChildItem -LiteralPath $env:AGENT_MENU_DIR -Filter 'restore-*.lock').Count -eq 0)) ""
+Push-Location
+try { & $menu claude 6>$null } finally { Pop-Location }
+$ran = Get-Lines $probeLog
+Report "restore-menu-runs-first-chat" ((($ran -join "`n") -ceq "$fa|claude||claude --fixture-flag --resume zz-a") -and ((Get-Lines $linkLog).Count -eq 2) -and ((Read-RestoreState).Pid -eq 2000)) (($ran + (Get-Lines $linkLog)) -join ' | ')
+Report "restore-menu-markers-cleared" ((-not $env:AGENT_MENU_ENTRY) -and (-not $env:AGENT_MENU_MODE)) ""
+
+# The first restore (no state stored yet) brings back only the Warp that closed last; the due
+# chats of older Warps are pruned.
+Clear-Restore
+Write-Rec 'o-1' $fa (t '06:10:00.000') $W0 @{ end = (t '07:00:00.000') }
+Write-Rec 'o-2' $fb (t '06:20:00.000') $W0 @{ end = (t '07:00:00.100') }
+Write-Rec 'p-1' $fc (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'p-2' $fa (t '08:20:00.000') $W1 @{ end = (t '09:00:00.050') }
+$first = Invoke-StartRestore $cfgR 6>$null
+$recs = (Get-ChildItem -LiteralPath $openChats -Filter '*.json' | ForEach-Object { $_.BaseName } | Sort-Object) -join ','
+Report "restore-first-run-latest-only" (($first.Id -ceq 'p-1') -and ((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-p-2|True||kept') "$($first.Id) | $((Get-Lines $linkLog) -join '|')"
+Report "restore-first-run-older-pruned" (($recs -ceq 'p-1,p-2') -and ((Read-RestoreState).Pid -eq 2000)) $recs
+
+# Nothing due: no tab opens and the menu shows; the start is still stored.
+Clear-Restore
+Write-RestoreState $W1
+Write-Rec 'r-now' $fa (t '10:05:00.000') $W2
+Report "restore-nothing-due" (($null -eq (Invoke-StartRestore $cfgR 6>$null)) -and ((Get-Lines $linkLog).Count -eq 0) -and ((Read-RestoreState).Pid -eq 2000)) ""
+Clear-Restore
+Write-RestoreState $W1
+Report "restore-no-records" (($null -eq (Invoke-StartRestore $cfgR 6>$null)) -and ((Get-Lines $linkLog).Count -eq 0)) ""
+
+# A chat whose folder is gone, or whose entry is gone from agents.yaml, is left out with a
+# message and stays due for the next fresh start.
+Clear-Restore
+Write-RestoreState $W1
+Write-Rec 'g-gone' (Join-Path $rw 'work\deleted') (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'h-noentry' $fa (t '08:20:00.000') $W1 @{ entry = 'gone-entry'; end = (t '09:00:00.100') }
+Write-Rec 'i-ok' $fc (t '08:30:00.000') $W1 @{ end = (t '09:00:00.200') }
+$msgs = @()
+$first = Invoke-StartRestore $cfgR 6>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.InformationRecord]) { $script:msgs += "$_" } else { $_ } }
+Report "restore-skips-what-cannot-come-back" (($first.Id -ceq 'i-ok') -and ((Get-Lines $linkLog).Count -eq 0) -and (($msgs -join '|') -like '*not reopening chat g-gone: its folder*no longer exists*') -and (($msgs -join '|') -like "*not reopening chat h-noentry: agents.yaml has no 'gone-entry' entry*")) ($msgs -join ' | ')
+$dueNext = & { param($d) . $d; @(Get-DueChats @(Read-OpenChats) 3000 (ConvertTo-EpochMs '2026-11-20T12:00:00.750Z')) | ForEach-Object { $_.session_id } } (Join-Path $scripts 'restore-due.ps1')
+Report "restore-left-out-stays-due" ((@($dueNext) -join ',') -ceq 'g-gone,h-noentry,i-ok') (@($dueNext) -join ',')
+
+# Two menu tabs starting at the same moment: exactly one restores.
+New-ThreeDue
+$race = Join-Path $rw 'race.ps1'
+Write-Text $race @'
+param([string]$Scripts, [string]$Ready, [string]$Go, [string]$Out)
+. (Join-Path $Scripts 'agent-config.ps1')
+. (Join-Path $Scripts 'restore-open.ps1')
+$cfg = Read-AgentConfig (Join-Path $env:AGENT_MENU_DIR 'agents.yaml')
+[IO.File]::WriteAllText($Ready, 'ready')
+while (-not [IO.File]::Exists($Go)) { Start-Sleep -Milliseconds 2 }
+$r = Invoke-StartRestore $cfg 6>$null
+[IO.File]::WriteAllText($Out, $(if ($null -ne $r) { $r.Id } else { 'menu' }))
+'@
+$go = Join-Path $rw 'go'
+$procs = foreach ($n in 1, 2) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe', ("-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$race`" `"$scripts`" `"$rw\ready$n`" `"$go`" `"$rw\out$n`"")
+    $psi.UseShellExecute = $false
+    [System.Diagnostics.Process]::Start($psi)
+}
+$deadline = [DateTime]::UtcNow.AddSeconds(60)
+while (-not ((Test-Path "$rw\ready1") -and (Test-Path "$rw\ready2")) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 20 }
+Write-Text $go 'go'
+foreach ($p in $procs) { [void]$p.WaitForExit(60000) }
+$outs = (@("$rw\out1", "$rw\out2") | ForEach-Object { if (Test-Path $_) { [IO.File]::ReadAllText($_) } else { 'none' } } | Sort-Object) -join ','
+Report "restore-two-tabs-one-restores" (($outs -ceq 'menu,zz-a') -and ((Get-Lines $linkLog).Count -eq 2)) "$outs | $((Get-Lines $linkLog) -join ' | ')"
+
+# The strip on its own: removed inside, put back after, even when the block throws.
+$env:CLAUDE_FIXTURE_X = '1'; $env:ANTHROPIC_FIXTURE_Y = '2'
+$inside = Invoke-WithoutAgentEnv { "$(Test-Path Env:\CLAUDE_FIXTURE_X)|$(Test-Path Env:\ANTHROPIC_FIXTURE_Y)|$(Test-Path Env:\RESTORE_TEST_KEEP)" }
+try { Invoke-WithoutAgentEnv { throw 'fixture failure' } } catch { }
+Report "restore-strip-env" (($inside -ceq 'False|False|True') -and ($env:CLAUDE_FIXTURE_X -ceq '1') -and ($env:ANTHROPIC_FIXTURE_Y -ceq '2')) $inside
+# The menu's quick check before it loads restore-open.ps1 (taken from agent-menu.ps1): the
+# stored process id with its start time, to 2 s, against the live process table.
+$menuAst = [System.Management.Automation.Language.Parser]::ParseFile($menu, [ref]$null, [ref]$null)
+$quick = $menuAst.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Test-RestoredWarpRunning' }, $true)
+Invoke-Expression $quick.Extent.Text
+Remove-Item Env:\AGENT_MENU_ANCESTRY
+$meStart = [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime()
+function Set-StateText([string]$Text) { Write-Text (Get-RestoreStatePath) $Text }
+Set-StateText ("$PID`t" + $meStart.AddMilliseconds(1500).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture) + "`n"); $q1 = Test-RestoredWarpRunning
+Set-StateText ("$PID`t" + $meStart.AddSeconds(5).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture) + "`n"); $q2 = Test-RestoredWarpRunning
+Set-StateText ("4000000000`t" + $meStart.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture) + "`n"); $q3 = Test-RestoredWarpRunning
+Set-StateText 'not a state'; $q4 = Test-RestoredWarpRunning
+Remove-Item -LiteralPath (Get-RestoreStatePath); $q5 = Test-RestoredWarpRunning
+$env:AGENT_MENU_ANCESTRY = $anc
+Set-StateText ("$PID`t" + $meStart.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture) + "`n"); $q6 = Test-RestoredWarpRunning
+Report "restore-menu-quick-check" ("$q1|$q2|$q3|$q4|$q5|$q6" -ceq 'True|False|False|False|False|False') "$q1|$q2|$q3|$q4|$q5|$q6"
+Remove-Item Env:\CLAUDE_FIXTURE_X, Env:\ANTHROPIC_FIXTURE_Y, Env:\AGENT_MENU_OPEN_LINK, Env:\RESTORE_TEST_LINK_LOG, Env:\RESTORE_TEST_KEEP
+$env:AGENT_MENU_DIR = $menuDirBefore; $env:WARP_TAB_CONFIGS_DIR = $tabsBefore; $env:AGENT_MENU_ANCESTRY = $noWarp
+
 # --- 5. Setup, against temp folders only.
 $tabs = $env:WARP_TAB_CONFIGS_DIR
 $env:AGENT_MENU_DIR = Join-Path $WorkDir "menu2"
@@ -305,7 +584,7 @@ $cfg = Read-AgentConfig $newConfig
 Report "setup-created-config" ((Test-Path $newConfig) -and ((Get-ProjectsRoot $cfg) -ceq 'D:\fixture root')) $msg
 Report "setup-template-starts-home" (((Get-HomeEntries $cfg) | ForEach-Object { $_.Key }) -join ',' -ceq 'home,resume,project') ""
 Report "setup-carried-args" (((Get-AgentCommand $cfg 'codex' 'resume') -ceq "codex resume $quoted") -and ((Get-AgentCommand $cfg 'claude' 'new') -ceq 'claude --fixture-flag')) (Get-AgentCommand $cfg 'codex' 'resume')
-Report "setup-installed-scripts" ((Test-Path $installedMenu) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'agent-config.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-due.ps1'))) ""
+Report "setup-installed-scripts" ((Test-Path $installedMenu) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'agent-config.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-due.ps1')) -and (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-open.ps1'))) ""
 $bytes = [System.IO.File]::ReadAllBytes((Join-Path $tabs 'claude.toml'))
 Report "setup-tab-config-no-bom" (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) ""
 $m = [regex]::Match([System.IO.File]::ReadAllText((Join-Path $tabs 'codex.toml')), '(?m)^commands = \["((?:[^"\\]|\\.)*)"\]')
@@ -350,6 +629,7 @@ function New-FakePlugin([string]$Dir, [string]$Version, [string]$Marker = '', [s
         Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\agent-menu.ps1') -Value "# $Marker"
         Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\restore-record.ps1') -Value "# $Marker"
         Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\restore-due.ps1') -Value "# $Marker"
+        Add-Content -LiteralPath (Join-Path $Dir 'skills\agent-menu\scripts\restore-open.ps1') -Value "# $Marker"
     }
 }
 function Get-Record { return (Read-AgentConfig (Join-Path $env:AGENT_MENU_DIR 'plugin-source.txt')).Top }
@@ -372,6 +652,7 @@ $rec = Get-Record
 Report "refresh-newer-sibling" (($out -ceq 'home,resume,project') -and (Test-Marker 'marker-1.5.0') -and ($rec['plugin'] -ceq (Join-Path $cache '1.5.0')) -and ($rec['version'] -ceq '1.5.0')) "$out | $($rec['plugin']) $($rec['version'])"
 Report "refresh-record-script" ([bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') -SimpleMatch 'marker-1.5.0' -Quiet)) ""
 Report "refresh-due-script" ([bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'restore-due.ps1') -SimpleMatch 'marker-1.5.0' -Quiet)) ""
+Report "refresh-open-script" ([bool](Select-String -LiteralPath (Join-Path $env:AGENT_MENU_DIR 'restore-open.ps1') -SimpleMatch 'marker-1.5.0' -Quiet)) ""
 Report "refresh-quiet"(@($all | Where-Object { $_ -isnot [string] }).Count -eq 0) (($all | Where-Object { $_ -isnot [string] }) -join ' | ')
 Report "refresh-keeps-config" ([System.IO.File]::ReadAllText((Join-Path $env:AGENT_MENU_DIR 'agents.yaml')) -ceq $cfgBefore) ""
 Report "refresh-env-cleared" (-not $env:AGENT_MENU_REFRESHED) ""

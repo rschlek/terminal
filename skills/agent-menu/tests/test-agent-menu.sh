@@ -2,7 +2,9 @@
 # Tests for agent-menu.sh and setup.sh (macOS, Linux; also runs under Git Bash on
 # Windows): the agents.yaml reader ({args} substitution, quoted values verbatim), the
 # project listing (project.yaml fields, sort order, recent.tsv), scripted menu sessions
-# (keys from a file through AGENT_MENU_TTY_IN), and the setup script.
+# (keys from a file through AGENT_MENU_TTY_IN), the restore at a fresh Warp start
+# (restore-open.sh, against an injected process table and a stub link opener), and the setup
+# script.
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR and HOME point
 # into it, so no real config, tab config or Warp tab is touched.
@@ -13,8 +15,11 @@ scripts="$here/../scripts"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" AGENT_MENU_DIR="$work/menu" WARP_TAB_CONFIGS_DIR="$work/tab_configs"
-unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED
+unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED AGENT_MENU_OPEN_LINK
 mkdir -p "$HOME" "$AGENT_MENU_DIR" "$WARP_TAB_CONFIGS_DIR"
+# No Warp above the menu (an empty stand-in for the process table), so no menu run here
+# restores, except in 4d, which sets its own.
+: > "$work/no-warp.tsv"; export AGENT_MENU_ANCESTRY="$work/no-warp.tsv"
 # shellcheck source=../scripts/agent-menu.sh
 . "$scripts/agent-menu.sh"
 
@@ -278,6 +283,189 @@ check modes-session-lower-m-filters "cd -- '$root/gamma' && mc --fixture-flag" "
 cp "$work/agents.base" "$AGENT_MENU_DIR/agents.yaml"; rm -f "$(mode_file)"
 unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR
 
+# --- 4d. The restore at a fresh Warp start (restore-open.sh), in its own temp folders: the
+# fresh-start check against an injected ancestry and stored state, the first-restore limit,
+# the generated tab configs (then run against a probe), the order, nothing due, chats that
+# cannot come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, and a stub opener
+# that records each link instead of opening Warp.
+. "$scripts/restore-open.sh"
+menu_saved="$AGENT_MENU_DIR"; tabs_saved="$WARP_TAB_CONFIGS_DIR"
+rw="$work/restore"
+export AGENT_MENU_DIR="$rw/menu" WARP_TAB_CONFIGS_DIR="$rw/tab_configs"
+oc="$AGENT_MENU_DIR/open-chats"; anc="$rw/ancestry.tsv"; links="$rw/links.log"; plog="$rw/probe.log"
+mkdir -p "$oc" "$WARP_TAB_CONFIGS_DIR"
+# The probe stands in for the agent: its folder, the two markers and its arguments.
+printf '%s\n' '#!/usr/bin/env bash' 'log="$1"; shift' \
+  'printf "%s|%s|%s|%s\n" "$PWD" "${AGENT_MENU_ENTRY:-}" "${AGENT_MENU_MODE:-}" "$*" >> "$log"' > "$rw/probe.sh"
+# The stub opener: the link, whether its config exists, any CLAUDE* or ANTHROPIC* variable it
+# can see, and one other variable that must get through.
+printf '%s\n' '#!/usr/bin/env bash' 'cfg="$WARP_TAB_CONFIGS_DIR/${1#warp://tab_config/}.toml"' \
+  'leak="$(env | awk -F= '"'"'/^(CLAUDE|ANTHROPIC)/ { printf "%s%s", (n++ ? "," : ""), $1 }'"'"')"' \
+  'printf "%s|%s|%s|%s\n" "$1" "$([ -f "$cfg" ] && echo yes || echo no)" "$leak" "${RESTORE_TEST_KEEP:-}" >> "$RESTORE_TEST_LINK_LOG"' > "$rw/opener.sh"
+chmod +x "$rw/probe.sh" "$rw/opener.sh"
+export AGENT_MENU_ANCESTRY="$anc" AGENT_MENU_OPEN_LINK="$rw/opener.sh" RESTORE_TEST_LINK_LOG="$links" RESTORE_TEST_KEEP=kept
+rt() { printf '2026-11-20T%sZ' "$1"; }
+set_ancestry() { # set_ancestry [<warp pid> <warp start> [<name>]]: the menu's parent upward
+  { printf '8000\tbash\t%s\n' "$(rt 07:00:00.000)"
+    [ -z "${1:-}" ] || printf '%s\t%s\t%s\n' "$1" "${3:-warp}" "$2"
+    printf '1\tinit\t%s\n' "$(rt 05:00:00.000)"; } > "$anc"
+}
+rchat=6000
+rrec() { # rrec <id> <folder> <first start> <warp pid> <warp start> [<end> [<entry> [<mode>]]]
+  local end=null reason=null entry="${7:-claude}" mode=null
+  [ -z "${6:-}" ] || { end="\"$6\""; reason='"other"'; }
+  [ -z "${8:-}" ] || mode="\"$8\""
+  rchat=$((rchat + 1))
+  printf '{\n  "version": 1,\n  "session_id": "%s",\n  "harness": "claude",\n  "folder": "%s",\n  "entry": "%s",\n  "mode": %s,\n  "first_start": "%s",\n  "last_start": "%s",\n  "last_start_source": "startup",\n  "chat_pid": %s,\n  "chat_start": "%s",\n  "warp_pid": %s,\n  "warp_start": "%s",\n  "end": %s,\n  "end_reason": %s\n}\n' \
+    "$1" "$(jesc "$2")" "$entry" "$mode" "$3" "$3" "$rchat" "$3" "$4" "$5" "$end" "$reason" > "$oc/$1.json"
+}
+clear_restore() {
+  rm -rf "$oc" "$WARP_TAB_CONFIGS_DIR" "$links" "$plog" "$AGENT_MENU_DIR"/restore-*
+  mkdir -p "$oc" "$WARP_TAB_CONFIGS_DIR"
+}
+joined() { ls -A "$1" 2>/dev/null | paste -sd, -; }
+nlines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+w0s="$(rt 06:00:00.000)"; w1s="$(rt 08:00:00.000)"; w2s="$(rt 10:00:00.000)"
+fa="$rw/work/a folder"; fb="$rw/work/it's b"; fc="$rw/work/c"
+mkdir -p "$fa" "$fb" "$fc"
+# Two entries: claude, and claude-alt, an entry that signs in as another account, with a mode.
+{
+  echo "claude:"; echo "  args: --fixture-flag"; echo "  new: claude {args}"; echo "  resume: '$rw/probe.sh' '$plog' claude {args} --resume"
+  echo "claude-alt:"; echo "  new: alt-launcher"; echo "  resume: '$rw/probe.sh' '$plog' alt-launcher --resume"
+  echo "  mode: default"; echo "  mode: alt.example/v1"; echo "  alt.example/v1.resume: '$rw/probe.sh' '$plog' alt-mode-launcher {args} --resume"
+} > "$AGENT_MENU_DIR/agents.yaml"
+exec 3>"$rw/screen"
+
+# Fresh start or not: the stored Warp against the one above the menu.
+set_ancestry
+check restore-not-in-warp "1" "$(ro_fresh_warp; echo $?)"
+set_ancestry 2000 "$w2s"
+check restore-fresh-no-state "0|2000|$w2s|0" "$(ro_fresh_warp; echo "$?|$RO_WARP_PID|$RO_WARP_START|$RO_HAD_STATE")"
+ro_write_state 1000 "$w1s"
+check restore-fresh-earlier-warp "0|2000|1" "$(ro_fresh_warp; echo "$?|$RO_WARP_PID|$RO_HAD_STATE")"
+ro_write_state 2000 "$w2s"
+check restore-not-fresh-same-warp "1" "$(ro_fresh_warp; echo $?)"
+ro_write_state 2000 "$w1s"
+check restore-fresh-pid-reused "0" "$(ro_fresh_warp; echo $?)"
+ro_write_state 2000 "$(rt 10:00:01.500)"
+check restore-not-fresh-whole-seconds "1" "$(ro_fresh_warp; echo $?)"
+set_ancestry 2000 "$w2s" "/Applications/Warp.app/Contents/MacOS/stable"
+check restore-warp-app-bundle "0|2000" "$(ro_menu_warp; echo "$?|$RO_WARP_PID")"
+check restore-running-needs-warp "1" "$(ro_warp_running 8000 1795158000000; echo $?)"
+ro_write_state 2000 "$w2s"
+check restore-state-round-trip "2000	$w2s|2000|$w2s" "$(cat "$(ro_state_path)")|$(ro_read_state; echo "$RO_STATE_PID|$RO_STATE_START")"
+echo "not a state" > "$(ro_state_path)"
+check restore-state-garbage "1" "$(ro_read_state; echo $?)"
+check restore-lock-once "0|1" "$(ro_enter_lock 4242 123; echo "$?|$(ro_enter_lock 4242 123; echo $?)")"
+
+# Three chats due back from the last Warp, one closed with its X before the quit, one running
+# in this Warp already. The files sort in another order than the chats were first opened.
+new_three_due() {
+  clear_restore
+  ro_write_state 1000 "$w1s"
+  rrec zz-a "$fa" "$(rt 08:10:00.000)" 1000 "$w1s" "$(rt 09:00:00.000)"
+  rrec mm-b "$fb" "$(rt 08:20:00.000)" 1000 "$w1s" "$(rt 09:00:00.100)" claude-alt alt.example/v1
+  rrec aa-c "$fc" "$(rt 08:30:00.000)" 1000 "$w1s" "$(rt 09:00:00.200)"
+}
+set_ancestry 2000 "$w2s"
+new_three_due
+ro_iso_ms "$w1s"; : > "$AGENT_MENU_DIR/restore-1000-$REPLY.lock"
+rrec x-closed "$fc" "$(rt 08:05:00.000)" 1000 "$w1s" "$(rt 08:40:00.000)"
+rrec r-running "$fa" "$(rt 10:05:00.000)" 2000 "$w2s"
+running_text="$(cat "$oc/r-running.json")"
+echo "a leftover" > "$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-old.toml"
+echo "a standing config" > "$WARP_TAB_CONFIGS_DIR/claude.toml"
+export CLAUDE_CODE_CHILD_SESSION=1 ANTHROPIC_FIXTURE_VALUE=x
+started=$SECONDS
+ro_start_restore "$scripts"; rc=$?
+elapsed=$((SECONDS - started))
+check restore-first-chat-here "0|zz-a|$fa|claude||'$rw/probe.sh' '$plog' claude --fixture-flag --resume zz-a" "$rc|$RO_ID|$RO_DIR|$RO_ENTRY|$RO_MODE|$RO_LINE"
+check restore-links-in-order "warp://tab_config/agent-menu-reopen-mm-b|yes||kept
+warp://tab_config/agent-menu-reopen-aa-c|yes||kept" "$(cat "$links")"
+check restore-links-apart "yes" "$([ "$elapsed" -ge 1 ] && echo yes || echo no)"
+check restore-strip-put-back "1|x" "${CLAUDE_CODE_CHILD_SESSION:-}|${ANTHROPIC_FIXTURE_VALUE:-}"
+unset CLAUDE_CODE_CHILD_SESSION ANTHROPIC_FIXTURE_VALUE
+check restore-state-stored "2000	$w2s" "$(cat "$(ro_state_path)")"
+ro_iso_ms "$w2s"
+check restore-lock-kept-old-cleared "restore-2000-$REPLY.lock" "$(cd "$AGENT_MENU_DIR" && ls restore-*.lock | paste -sd, -)"
+check restore-pruned-once "aa-c.json,mm-b.json,r-running.json,zz-a.json|yes|yes" "$(joined "$oc")|$(grep -q '"end": null,' "$oc/zz-a.json" && echo yes || echo no)|$([ "$(cat "$oc/r-running.json")" = "$running_text" ] && echo yes || echo no)"
+check restore-tab-configs-written "agent-menu-reopen-aa-c.toml,agent-menu-reopen-mm-b.toml,claude.toml" "$(joined "$WARP_TAB_CONFIGS_DIR")"
+cfg_b="$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-mm-b.toml"
+toml_value() { sed -n "s/^$2 = \[\{0,1\}\"\(.*\)\"\]\{0,1\}\$/\1/p" "$1" | sed 's/\\\(.\)/\1/g'; }
+cmd_b="$(toml_value "$cfg_b" commands)"
+want_b="rm -f -- $(shell_quote "$cfg_b"); cd -- $(shell_quote "$fb") && export AGENT_MENU_ENTRY='claude-alt' AGENT_MENU_MODE='alt.example/v1' && '$rw/probe.sh' '$plog' alt-mode-launcher --resume mm-b; unset AGENT_MENU_ENTRY AGENT_MENU_MODE"
+check restore-config-command "$want_b" "$cmd_b"
+check restore-config-deletes-itself-first "yes" "$(case "$cmd_b" in "rm -f -- $(shell_quote "$cfg_b"); "*) echo yes ;; *) echo no ;; esac)"
+check restore-config-fields "it's b|$fb|yes" "$(toml_value "$cfg_b" name)|$(toml_value "$cfg_b" directory)|$(grep -qx '\[\[panes\]\]' "$cfg_b" && grep -qx 'type = "terminal"' "$cfg_b" && echo yes || echo no)"
+# Each config's command, run as a Warp tab runs it, against the probe.
+cmd_c="$(toml_value "$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-aa-c.toml" commands)"
+( eval "$cmd_b" ); ( eval "$cmd_c" )
+check restore-config-runs "$fb|claude-alt|alt.example/v1|alt-mode-launcher --resume mm-b
+$fc|claude||claude --fixture-flag --resume aa-c" "$(cat "$plog")"
+check restore-config-gone-after-run "claude.toml" "$(joined "$WARP_TAB_CONFIGS_DIR")"
+# A further tab: the stored Warp is this one, so the normal menu, and nothing else opens.
+check restore-further-tab-normal-menu "1|2" "$(ro_start_restore "$scripts"; echo "$?|$(nlines "$links")")"
+
+# The menu itself: on a fresh start it reopens the others and prints the first chat's launch,
+# with the markers, instead of drawing the menu.
+new_three_due
+out="$(session_raw claude "$ESC")"
+check restore-menu-prints-first-chat "cd -- $(shell_quote "$fa") && export AGENT_MENU_ENTRY='claude' AGENT_MENU_MODE='' && '$rw/probe.sh' '$plog' claude --fixture-flag --resume zz-a
+unset AGENT_MENU_ENTRY AGENT_MENU_MODE" "$out"
+check restore-menu-opened-others "2|yes" "$(nlines "$links")|$(grep -qF 'agent-menu: reopening 3 chat(s)' "$work/screen" && echo yes || echo no)"
+( eval "$out" )
+check restore-menu-line-runs "$fa|claude||claude --fixture-flag --resume zz-a" "$(cat "$plog")"
+check restore-menu-next-tab "" "$(session claude "$ESC")"
+
+# The first restore (no state stored yet) brings back only the Warp that closed last; the due
+# chats of older Warps are pruned.
+clear_restore
+rrec o-1 "$fa" "$(rt 06:10:00.000)" 900 "$w0s" "$(rt 07:00:00.000)"
+rrec o-2 "$fb" "$(rt 06:20:00.000)" 900 "$w0s" "$(rt 07:00:00.100)"
+rrec p-1 "$fc" "$(rt 08:10:00.000)" 1000 "$w1s" "$(rt 09:00:00.000)"
+rrec p-2 "$fa" "$(rt 08:20:00.000)" 1000 "$w1s" "$(rt 09:00:00.050)"
+ro_start_restore "$scripts"
+check restore-first-run-latest-only "p-1|warp://tab_config/agent-menu-reopen-p-2|yes||kept" "$RO_ID|$(cat "$links")"
+check restore-first-run-older-pruned "p-1.json,p-2.json|2000	$w2s" "$(joined "$oc")|$(cat "$(ro_state_path)")"
+
+# Nothing due: no tab opens and the menu shows; the start is still stored.
+clear_restore
+ro_write_state 1000 "$w1s"
+rrec r-now "$fa" "$(rt 10:05:00.000)" 2000 "$w2s"
+check restore-nothing-due "1|0|2000	$w2s" "$(ro_start_restore "$scripts"; echo "$?|$(nlines "$links")|$(cat "$(ro_state_path)")")"
+clear_restore
+ro_write_state 1000 "$w1s"
+check restore-no-records "1|0" "$(ro_start_restore "$scripts"; echo "$?|$(nlines "$links")")"
+
+# A chat whose folder is gone, or whose entry is gone from agents.yaml, is left out with a
+# message and stays due for the next fresh start.
+clear_restore
+ro_write_state 1000 "$w1s"
+rrec g-gone "$rw/work/deleted" "$(rt 08:10:00.000)" 1000 "$w1s" "$(rt 09:00:00.000)"
+rrec h-noentry "$fa" "$(rt 08:20:00.000)" 1000 "$w1s" "$(rt 09:00:00.100)" gone-entry
+rrec i-ok "$fc" "$(rt 08:30:00.000)" 1000 "$w1s" "$(rt 09:00:00.200)"
+: > "$rw/screen"
+ro_start_restore "$scripts"
+check restore-skips-what-cannot-come-back "i-ok|0|yes|yes" "$RO_ID|$(nlines "$links")|$(grep -qF "not reopening chat g-gone: its folder $rw/work/deleted no longer exists" "$rw/screen" && echo yes || echo no)|$(grep -qF "not reopening chat h-noentry: agents.yaml has no 'gone-entry' entry" "$rw/screen" && echo yes || echo no)"
+check restore-left-out-stays-due "g-gone,h-noentry,i-ok" "$(bash "$scripts/restore-due.sh" --warp-pid 3000 --warp-start "$(rt 12:00:00.000)" | cut -f1 | paste -sd, -)"
+
+# Two menu tabs starting at the same moment: exactly one restores.
+new_three_due
+printf '%s\n' '#!/usr/bin/env bash' '. "$1/agent-menu.sh"; . "$1/restore-open.sh"; exec 3>/dev/null' ': > "$2"' \
+  'while [ ! -e "$3" ]; do sleep 0.01; done' \
+  'if ro_start_restore "$1"; then printf "%s" "$RO_ID" > "$4"; else printf menu > "$4"; fi' > "$rw/race.sh"
+for n in 1 2; do bash "$rw/race.sh" "$scripts" "$rw/ready$n" "$rw/go" "$rw/out$n" & done
+for _ in $(seq 1 600); do [ -e "$rw/ready1" ] && [ -e "$rw/ready2" ] && break; sleep 0.05; done
+: > "$rw/go"
+wait
+check restore-two-tabs-one-restores "menu,zz-a|2" "$(printf '%s\n' "$(cat "$rw/out1" 2>/dev/null)" "$(cat "$rw/out2" 2>/dev/null)" | sort | paste -sd, -)|$(nlines "$links")"
+
+# The strip on its own: removed in the subshell, and only the agent's variables.
+check restore-strip-env "unset|unset|kept" "$(export CLAUDE_FIXTURE_X=1 ANTHROPIC_FIXTURE_Y=2; ro_strip_agent_env; printf '%s|%s|%s' "${CLAUDE_FIXTURE_X:-unset}" "${ANTHROPIC_FIXTURE_Y:-unset}" "${RESTORE_TEST_KEEP:-unset}")"
+exec 3>&-
+unset AGENT_MENU_OPEN_LINK RESTORE_TEST_LINK_LOG RESTORE_TEST_KEEP
+export AGENT_MENU_DIR="$menu_saved" WARP_TAB_CONFIGS_DIR="$tabs_saved" AGENT_MENU_ANCESTRY="$work/no-warp.tsv"
+
 # --- 5. Setup, against temp folders only.
 export AGENT_MENU_DIR="$work/menu2"
 tabs="$WARP_TAB_CONFIGS_DIR"
@@ -299,6 +487,7 @@ check setup-carried-args "codex resume $quoted" "$(agent_command codex resume)"
 check setup-installed-script "yes" "$([ -f "$AGENT_MENU_DIR/agent-menu.sh" ] && echo yes || echo no)"
 check setup-installed-record-script "yes" "$([ -f "$AGENT_MENU_DIR/restore-record.sh" ] && echo yes || echo no)"
 check setup-installed-due-script "yes" "$([ -f "$AGENT_MENU_DIR/restore-due.sh" ] && echo yes || echo no)"
+check setup-installed-open-script "yes" "$([ -f "$AGENT_MENU_DIR/restore-open.sh" ] && echo yes || echo no)"
 check setup-tab-command "commands = [\"eval \\\"\$(bash '$AGENT_MENU_DIR/agent-menu.sh' codex)\\\"\"]" "$(grep '^commands' "$tabs/codex.toml")"
 check setup-kept-resume-file "yes" "$([ -f "$tabs/claude-resume.toml" ] && echo yes || echo no)"
 check setup-backed-up-old-tab "$before" "$(cat "$AGENT_MENU_DIR"/backup/claude.*.toml)"
@@ -324,7 +513,7 @@ fake_plugin() { # fake_plugin <folder> <version> [marker]: a copy of this plugin
   rm -rf "$d"; mkdir -p "$d/.claude-plugin" "$d/skills/agent-menu"
   printf '{\n  "name": "terminal",\n  "version": "%s"\n}\n' "$2" > "$d/.claude-plugin/plugin.json"
   cp -R "$scripts" "$d/skills/agent-menu/scripts"; cp -R "$here/../templates" "$d/skills/agent-menu/templates"
-  [ -z "${3:-}" ] || printf '# %s\n' "$3" | tee -a "$d/skills/agent-menu/scripts/agent-menu.sh" "$d/skills/agent-menu/scripts/restore-due.sh" >> "$d/skills/agent-menu/scripts/restore-record.sh"
+  [ -z "${3:-}" ] || printf '# %s\n' "$3" | tee -a "$d/skills/agent-menu/scripts/agent-menu.sh" "$d/skills/agent-menu/scripts/restore-due.sh" "$d/skills/agent-menu/scripts/restore-open.sh" >>"$d/skills/agent-menu/scripts/restore-record.sh"
 }
 export AGENT_MENU_DIR="$work/menu4"
 cache="$work/cache/terminal"
@@ -341,6 +530,7 @@ out="$(bash "$installed" --entries 2>"$work/refresh-err")"
 check refresh-newer-sibling "home,resume,project|yes|$cache/1.5.0|1.5.0" "$(printf '%s\n' "$out" | cut -f1 | paste -sd,)|$(grep -q 'marker-1.5.0' "$installed" && echo yes || echo no)|$(record_get "$rec" plugin)|$(record_get "$rec" version)"
 check refresh-record-script "yes" "$(grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/restore-record.sh" && echo yes || echo no)"
 check refresh-due-script "yes" "$(grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/restore-due.sh" && echo yes || echo no)"
+check refresh-open-script "yes" "$(grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/restore-open.sh" && echo yes || echo no)"
 check refresh-keeps-config "$cfg_before" "$(cat "$AGENT_MENU_DIR/agents.yaml")"
 check refresh-quiet "" "$(cat "$work/refresh-err")"
 check refresh-not-again "1" "$(bash "$installed" --entries > /dev/null; grep -c 'marker-1.5.0' "$installed")"
