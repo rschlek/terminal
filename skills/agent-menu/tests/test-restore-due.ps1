@@ -5,7 +5,8 @@
   windows, the only tab, a force-kill, a Windows restart), an X close before a quit or a
   force-kill, a failed end hook, a /clear in a tab, a chat already resumed into the current
   Warp, carry-over across starts, first-start order, the burst window's edge, files that are
-  not records, pruning, the output format, and the functions the menu can reuse.
+  not records, pruning, the first restore's limit to the Warp that closed last (-LatestOnly),
+  the output format, and the functions the menu can reuse.
 
 .DESCRIPTION
   Each case writes fixture records into its own temp folder (AGENT_MENU_DIR points at it)
@@ -289,6 +290,30 @@ Report "prune-kept-reason" ((Get-RecText 'prune' 'new-id') -match '"end_reason":
 Report "prune-current-untouched" (((Get-RecText 'prune' 'running') -ceq $texts['running']) -and ((Get-RecText 'prune' 'x-now') -ceq $texts['x-now']) -and ((Get-RecText 'prune' 'recent') -ceq $texts['recent'])) ""
 Check "prune-again-stable" 'recent,new-id,quit' (Get-DueIds 'prune' $W2)
 
+# --- 9b. -LatestOnly, the menu's first restore: only the earlier Warp active last keeps its
+# due chats. The due chats of older Warps are `older`, and -Prune deletes them.
+Write-Rec 'latest' 'x' (t '08:05:00.000') $W1 @{ end = (t '08:30:00.000') }
+Write-Rec 'latest' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'latest' 'b' (t '08:20:00.000') $W1 @{ end = (t '09:00:00.200') }
+Write-Rec 'latest' 'c' (t '10:10:00.000') $W2 @{ end = (t '11:00:00.000') }
+Write-Rec 'latest' 'd' (t '10:20:00.000') $W2 @{ end = (t '11:00:00.300') }
+Check "latest-only-off" 'x=closed,a=due,b=due,c=due,d=due' (Get-Verdicts 'latest' $W3)
+Check "latest-only-on" 'x=closed,a=older,b=older,c=due,d=due' (Get-Verdicts 'latest' $W3 @('-LatestOnly'))
+$r = Invoke-Due 'latest' $W3 @('-Explain', '-LatestOnly')
+Report "latest-only-reason" ((@($r.Out -split "`n") | Where-Object { $_ -like "older`ta`t*" }) -like '*older Warp than the one that closed last*') $r.Out
+$r = Invoke-Due 'latest' $W3 @('-LatestOnly', '-Prune')
+Check "latest-only-prune-due" 'c,d' ((@($r.Out -split "`n") | Where-Object { $_ } | ForEach-Object { ($_ -split "`t")[0] }) -join ',')
+Check "latest-only-prune-deleted" 'c.json,d.json' (Get-Folder 'latest')
+# One earlier Warp only: -LatestOnly changes nothing.
+Write-Rec 'latest-one' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'latest-one' 'b' (t '08:20:00.000') $W1
+Check "latest-only-one-warp" 'a=closed,b=due' (Get-Verdicts 'latest-one' $W3 @('-LatestOnly'))
+# Active last, not started last: W1's cut-off chat ran on past W2's quit.
+Write-Rec 'latest-active' 'a' (t '08:10:00.000') $W1 @{ last_start = (t '11:30:00.000') }
+Write-Rec 'latest-active' 'c' (t '10:10:00.000') $W2 @{ end = (t '11:00:00.000') }
+Write-Rec 'latest-active' 'd' (t '10:20:00.000') $W2 @{ end = (t '11:00:00.300') }
+Check "latest-only-by-activity" 'a=due,c=older,d=older' (Get-Verdicts 'latest-active' $W3 @('-LatestOnly'))
+
 # --- 10. The output format: TSV, UTF-8, the mode empty when there is none.
 Write-Rec 'format' 'f-1' (t '08:10:00.000') $W1 @{ folder = ("C:\work\caf" + [char]0xE9 + " `"q`" it's"); entry = 'claude-personal'; mode = 'alt.example/v1'; end = (t '09:00:00.000') }
 Write-Raw 'format' 'f-2.json' (((Get-Content -Raw -LiteralPath (Join-Path $WorkDir 'quit\open-chats\a.json')) -replace '"a"', '"f-2"' -replace '"C:\\\\work\\\\a"', '"C:\\work\\caf\u00e9"' -replace '"harness": "claude"', '"harness": "codex"'))
@@ -320,6 +345,9 @@ Check "fn-same-process" 'True|True|False|False|True' ((@(
 Check "fn-epoch-ms" '1795980109679|1795980109000|' ("$(ConvertTo-EpochMs '2026-11-29T19:21:49.679Z')|$(ConvertTo-EpochMs '2026-11-29T19:21:49Z')|$(ConvertTo-EpochMs '2026-02-30T00:00:00.000Z')")
 $dueRecs = @(Get-DueChats @(Read-OpenChats (Join-Path $WorkDir 'x-then-quit\open-chats')) $W2.Pid (ConvertTo-EpochMs $W2.Start))
 Check "fn-due-chats" 'b:C:\work\b:claude:,c:C:\work\c:claude:' (($dueRecs | ForEach-Object { "$($_.session_id):$($_.folder):$($_.entry):$($_.mode)" }) -join ',')
+$latestRecs = @(Read-OpenChats (Join-Path $WorkDir 'latest-active\open-chats'))
+Check "fn-due-chats-latest-only" 'a|a,c,d' ((@(Get-DueChats $latestRecs $W3.Pid (ConvertTo-EpochMs $W3.Start) -LatestOnly | ForEach-Object { $_.session_id }) -join ',') + '|' +
+    (@(Get-DueChats $latestRecs $W3.Pid (ConvertTo-EpochMs $W3.Start) | ForEach-Object { $_.session_id }) -join ','))
 
 Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
 if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }

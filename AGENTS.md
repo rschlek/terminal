@@ -84,7 +84,9 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   the per-user `agents.yaml`; the Windows launcher dot-sources it too.
   `restore-record.ps1` / `restore-record.sh` keep the open-chat record from
   Claude Code's session hooks; `restore-due.ps1` / `restore-due.sh` pick the
-  recorded chats due back at a fresh Warp start. `templates/` holds the shipped
+  recorded chats due back at a fresh Warp start, and `restore-open.ps1` /
+  `restore-open.sh`, which the menu loads at start, reopen them in Warp tabs.
+  `templates/` holds the shipped
   config and tab config templates.
 - `skills/warp-setup/assets/`: the Warp settings it merges (`settings.toml`
   plus the Windows and Linux overlays). `skills/wezterm-setup/assets/wezterm.lua`:
@@ -122,6 +124,7 @@ set up the agent menu.
   `powershell -NoProfile -File skills/agent-menu/tests/test-restore-due.ps1`
   under Windows PowerShell 5.1 and `bash skills/agent-menu/tests/test-restore-due.sh`
   (also under Git Bash). They run the selector on fixture records in a temp folder.
+  The restore cases in the agent-menu tests run it too, so run those as well.
 - After a change to a pane helper, check its syntax (`bash -n` for
   `pane.sh`, the PowerShell parser for `pane.ps1`) and try it end to end on a
   desktop session.

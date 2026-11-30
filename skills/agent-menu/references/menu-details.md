@@ -1,7 +1,8 @@
 # Agent menu - details
 
 Reference for the `agent-menu` skill: where its files live, the config format,
-what the menu does, the tab configs setup writes, and the tests.
+what the menu does, the tab configs setup writes, which chats come back when
+Warp starts and how, and the tests.
 
 ## Files
 
@@ -26,9 +27,16 @@ In that folder:
   script, copied and refreshed with the menu.
 - `restore-due.ps1` or `restore-due.sh` - picks the recorded chats that are due back
   at a fresh Warp start (below), copied and refreshed with the menu.
+- `restore-open.ps1` or `restore-open.sh` - reopens those chats when the menu
+  starts in a fresh Warp (below), copied and refreshed with the menu.
 - `open-chats/` - the open-chat record: one `<session id>.json` per chat in a
   Warp tab, written from Claude Code's SessionStart and SessionEnd hooks, and
   tidied by restore-due's prune step.
+- `restore-state.txt` - the Warp instance the last restore ran for, one
+  `<warp pid><TAB><warp start>` line. Without it the next restore is a first
+  restore (below).
+- `restore-<pid>-<start ms>.lock` - the lock of the current Warp's restore; the
+  next restore deletes it.
 - `plugin-source.txt` - written by setup: the plugin folder the menu was
   copied from, the plugin's name and its version. Safe to delete; the menu
   then stops refreshing itself until setup runs again.
@@ -302,8 +310,8 @@ record and print the chats a fresh Warp start reopens. The caller passes the War
 instance running now: its process id and its start time in UTC ISO-8601, the pair the
 record keeps in `warp_pid` and `warp_start`.
 
-`restore-due.ps1 -WarpPid <pid> -WarpStart <start> [-Prune] [-Explain]`,
-`restore-due.sh --warp-pid <pid> --warp-start <start> [--prune] [--explain]`. Each due
+`restore-due.ps1 -WarpPid <pid> -WarpStart <start> [-LatestOnly] [-Prune] [-Explain]`,
+`restore-due.sh --warp-pid <pid> --warp-start <start> [--latest-only] [--prune] [--explain]`. Each due
 chat is one line, `<session id><TAB><harness><TAB><folder><TAB><entry><TAB><mode>` (the
 mode empty when there is none), UTF-8 with LF line ends. `-Explain` prints
 `<verdict><TAB><session id><TAB><why>` for every record instead, then
@@ -355,9 +363,14 @@ The rule:
    and cannot resume it after.
 6. **Order.** The due chats of every instance come back in the order they were first
    opened (`first_start`, a tie by session id).
+7. **Latest only.** With `-LatestOnly` (`--latest-only`), which the menu passes on a
+   first restore, only the earlier instance active last (the latest start or end among
+   its records) keeps its due chats. The due chats of older instances get the verdict
+   `older`. Without it, a first restore after setup would bring back every quit of the
+   last 30 days that the record happens to hold.
 
 **Pruning and carry-over.** `-Prune` (`--prune`) acts on the same verdicts: it deletes
-the closed, superseded and expired records of earlier instances and clears `end` (not
+the closed, superseded, older and expired records of earlier instances and clears `end` (not
 `end_reason`) on each due one. Records under the current instance, files that are not
 records, and a file a hook rewrote after it was read are left alone. The restore passes
 it once per fresh Warp start, and that is what keeps carry-over right: a reopened chat's
@@ -371,11 +384,77 @@ Dot-sourced (`. restore-due.ps1`) or sourced (`. restore-due.sh`), the script on
 defines its functions, for the menu to reuse: `Read-OpenChats [<folder>]` (the records as
 objects), `Get-ChatTabs <records>` (one per tab; sets `superseded_by` on the rest),
 `Test-SameProcess <pid> <start ms> <pid> <start ms>`, `Get-ChatVerdicts` and
-`Get-DueChats <records> <warp pid> <warp start ms>`, `Invoke-ChatPrune <verdicts>` and
-`ConvertTo-EpochMs <time>`; in bash `rd_read_open_chats <folder>` (fills the `CR_*`
-arrays), `rd_chat_tabs` (sets `CR_SUP`), `rd_same_process`, `rd_verdicts <warp pid>
-<warp start ms>` (sets `CR_VERDICT` and `CR_REASON`), `rd_order`, `rd_prune` and
-`rd_iso_ms`. The script's header lists the fields.
+`Get-DueChats <records> <warp pid> <warp start ms> [-LatestOnly]`, `Invoke-ChatPrune
+<verdicts>` and `ConvertTo-EpochMs <time>`; in bash `rd_read_open_chats <folder>` (fills
+the `CR_*` arrays), `rd_chat_tabs` (sets `CR_SUP`), `rd_same_process`, `rd_verdicts <warp
+pid> <warp start ms> [latest]` (sets `CR_VERDICT` and `CR_REASON`), `rd_order`,
+`rd_prune` and `rd_iso_ms`. The script's header lists the fields.
+
+## Restore at a fresh Warp start
+
+When the menu starts in a tab of a Warp that has not been restored for yet, it reopens
+the chats that are due back instead of showing its home screen. `restore-open.ps1`
+(Windows) and `restore-open.sh` (macOS, Linux) do the work; the menu loads the one
+beside it at every interactive start. The decision record
+`docs/decisions/2026-11-28-how-open-chats-come-back.md` has the recipe and why.
+
+- **Fresh start.** A Warp instance is its process id and start time.
+  `restore-state.txt` holds the instance the last restore ran for. The menu first asks
+  whether that process still runs with that start time (one small file read and one
+  process lookup). If it does, this tab is in that Warp: the normal menu. Only if it
+  does not does the menu walk up its parent processes to the nearest Warp process, by
+  the open-chat record's rule, and compare that. No Warp above the menu (another
+  terminal), or the same instance: the normal menu.
+- **One tab restores.** Two tabs can start the menu at almost the same moment. The tab
+  that creates `restore-<pid>-<start ms>.lock` for the current Warp restores; the file
+  is created exclusively, so a second tab fails to create it and shows the normal menu.
+  The winner writes the current Warp to `restore-state.txt` (a temp file renamed into
+  place), so later tabs take the quick check, and deletes the lock files of earlier
+  Warps.
+- **Which chats.** restore-due picks the due chats for the current Warp and prunes the
+  record once, on the same verdicts. With no `restore-state.txt` yet (the first restore
+  after setup, or after the file was deleted) it runs with `-LatestOnly`, so only the
+  Warp that closed last comes back and older leftovers are pruned.
+- **The other chats.** Each due chat after the first, in the order first opened, gets a
+  tab config `agent-menu-reopen-<session id>.toml` in Warp's `tab_configs` folder,
+  which is opened as `warp://tab_config/<name>` (`Start-Process` on Windows, `open` on
+  macOS, `xdg-open` on Linux), 1.5 s apart. Opened that way, each tab joins the current
+  window, in order. The link is opened with every `CLAUDE*` and `ANTHROPIC*` variable
+  removed, since a chat's own variables would otherwise reach the new tab's chat. The
+  config's folder is in its `directory` field, and its one command first deletes the
+  config file (so nothing is left in Warp's + menu), then changes to the folder, sets
+  `AGENT_MENU_ENTRY` and `AGENT_MENU_MODE` to the chat's entry and mode, and runs the
+  entry's resume line with the session id. On Windows:
+  `Remove-Item -LiteralPath '<config>'; Set-Location -LiteralPath '<folder>'
+  -ErrorAction Stop; $env:AGENT_MENU_ENTRY = '<entry>'; $env:AGENT_MENU_MODE =
+  '<mode>'; <resume line> <id>; Remove-Item Env:\AGENT_MENU_ENTRY,
+  Env:\AGENT_MENU_MODE`; on macOS and Linux `rm -f -- '<config>'; cd -- '<folder>' &&
+  export AGENT_MENU_ENTRY='<entry>' AGENT_MENU_MODE='<mode>' && <resume line> <id>;
+  unset AGENT_MENU_ENTRY AGENT_MENU_MODE`. A config Warp never opened is deleted at the
+  next restore.
+- **The first chat.** The menu's own tab then runs the first chat's resume line, in its
+  folder and with the same two markers, so it becomes that chat.
+- **What stays.** A chat already running is under the current Warp and never due. A
+  chat whose folder is gone, or whose entry is gone from `agents.yaml`, is left out with
+  a message. The prune keeps every due chat's record (it only clears its end), so a chat
+  that does not come back is due again at the next fresh start, and is still in Resume.
+- `-NoLaunch` on Windows prints what the restore would open and run, and changes
+  nothing.
+
+Each chat's entry decides how it comes back: a chat started from an entry that signs in
+as another account (its own launcher or config folder in the `resume` line) comes back
+through that entry's resume line, on that account.
+
+`tests/test-agent-menu.ps1` and `tests/test-agent-menu.sh` cover the restore: the
+fresh-start check against an injected process table and stored state, the first-restore
+limit, the generated tab configs (name, self-delete first, directory field, the change of
+folder, the markers, the resume line with the id), each config's command run against a
+probe, the order, nothing due, chats that cannot come back staying due, the two-tab race,
+the `CLAUDE*` and `ANTHROPIC*` strip, and the menu itself on a fresh start. Two test-only
+variables stand in for the machine: `AGENT_MENU_ANCESTRY` names a file of
+`<pid><TAB><name><TAB><start>` lines that replaces the process table (a process not
+listed is not running), and `AGENT_MENU_OPEN_LINK` names a program run with each link
+instead of opening Warp. `tests/test-restore-due.ps1` and `.sh` cover `-LatestOnly`.
 
 ## Platform notes
 

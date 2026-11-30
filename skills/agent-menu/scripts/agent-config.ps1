@@ -736,9 +736,9 @@ function Update-InstalledMenu([string]$MenuDir) {
         $scripts = 'skills\agent-menu\scripts'
         $newer = Find-NewerPlugin $root $name $version "$scripts\agent-menu.ps1"
         if ($null -eq $newer) { return $false }
-        foreach ($f in @('agent-config.ps1', 'agent-menu.ps1', 'restore-record.ps1', 'restore-due.ps1')) {
+        foreach ($f in @('agent-config.ps1', 'agent-menu.ps1', 'restore-record.ps1', 'restore-due.ps1', 'restore-open.ps1')) {
             $src = Join-Path (Join-Path $newer.Root $scripts) $f
-            if (($f -eq 'restore-record.ps1' -or $f -eq 'restore-due.ps1') -and -not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+            if ($f -like 'restore-*' -and -not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
             $tmp = Join-Path $MenuDir "$f.new"
             Copy-Item -LiteralPath $src -Destination $tmp -Force
             Move-Item -LiteralPath $tmp -Destination (Join-Path $MenuDir $f) -Force

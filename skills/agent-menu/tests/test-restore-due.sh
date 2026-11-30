@@ -4,8 +4,9 @@
 # (a single X, a quit, a window close, one of two windows, the only tab, a force-kill, a
 # Windows restart), an X close before a quit or a force-kill, a failed end hook, a /clear in
 # a tab, a chat already resumed into the current Warp, carry-over across starts, first-start
-# order, the burst window's edge, files that are not records, pruning, the output format,
-# and the functions the menu can reuse.
+# order, the burst window's edge, files that are not records, pruning, the first restore's
+# limit to the Warp that closed last (--latest-only), the output format, and the functions
+# the menu can reuse.
 #
 # Each case writes fixture records into its own temp folder (AGENT_MENU_DIR points at it), so
 # no real record is read or touched.
@@ -240,6 +241,29 @@ check prune-current-untouched "$(printf '%s\n' "$snap" | grep -E '^(running|x-no
 check prune-no-temp-files "0" "$(find "$work/prune/open-chats" -name '*.tmp' | wc -l | tr -d ' ')"
 check prune-again-stable "recent,new-id,quit" "$(due_ids prune $W2)"
 
+# --- 9b. --latest-only, the menu's first restore: only the earlier Warp active last keeps its
+# due chats. The due chats of older Warps are `older`, and --prune deletes them.
+rec latest x "$(t 08:05:00.000)" $W1 end="$(t 08:30:00.000)"
+rec latest a "$(t 08:10:00.000)" $W1 end="$(t 09:00:00.000)"
+rec latest b "$(t 08:20:00.000)" $W1 end="$(t 09:00:00.200)"
+rec latest c "$(t 10:10:00.000)" $W2 end="$(t 11:00:00.000)"
+rec latest d "$(t 10:20:00.000)" $W2 end="$(t 11:00:00.300)"
+check latest-only-off "x=closed,a=due,b=due,c=due,d=due" "$(verdicts latest $W3)"
+check latest-only-on "x=closed,a=older,b=older,c=due,d=due" "$(verdicts latest $W3 --latest-only)"
+check latest-only-reason "due from an older Warp than the one that closed last: a first restore brings back only that one" \
+  "$(run_due latest $W3 --explain --latest-only | awk -F '\t' '$2 == "a" { print $3 }')"
+check latest-only-prune-due "c,d" "$(run_due latest $W3 --latest-only --prune | awk -F '\t' '{ printf "%s%s", (NR > 1 ? "," : ""), $1 }')"
+check latest-only-prune-deleted "c.json,d.json" "$(folder_list latest)"
+# One earlier Warp only: --latest-only changes nothing.
+rec latest-one a "$(t 08:10:00.000)" $W1 end="$(t 09:00:00.000)"
+rec latest-one b "$(t 08:20:00.000)" $W1
+check latest-only-one-warp "a=closed,b=due" "$(verdicts latest-one $W3 --latest-only)"
+# Active last, not started last: W1's cut-off chat ran on past W2's quit.
+rec latest-active a "$(t 08:10:00.000)" $W1 last="$(t 11:30:00.000)"
+rec latest-active c "$(t 10:10:00.000)" $W2 end="$(t 11:00:00.000)"
+rec latest-active d "$(t 10:20:00.000)" $W2 end="$(t 11:00:00.300)"
+check latest-only-by-activity "a=due,c=older,d=older" "$(verdicts latest-active $W3 --latest-only)"
+
 # --- 10. The output format: TSV, the folder unescaped, the mode empty when there is none.
 rec format f-1 "$(t 08:10:00.000)" $W1 folder='"/work/café \"q\" it'"'"'s"' entry=claude-personal mode=alt.example/v1 end="$(t 09:00:00.000)"
 rec format f-2 "$(t 08:10:00.000)" $W1 folder='"C:\\work\\caf\u00e9"' harness=codex end="$(t 09:00:00.000)"
@@ -276,8 +300,14 @@ fn="$(
   rd_verdicts 2000 "$REPLY"
   rd_order
   for i in "${RD_ORDER[@]}"; do [ "${CR_VERDICT[i]}" = due ] && printf '%s:%s:%s:%s,' "${CR_ID[i]}" "${CR_FOLDER[i]}" "${CR_ENTRY[i]}" "${CR_MODE[i]}"; done
+  printf '|'
+  rd_read_open_chats "$work/latest-active/open-chats"
+  rd_iso_ms "$(t 12:00:00.750)"
+  rd_verdicts 3000 "$REPLY" latest
+  rd_order
+  for i in "${RD_ORDER[@]}"; do printf '%s=%s,' "${CR_ID[i]}" "${CR_VERDICT[i]}"; done
 )"
-check fn-functions "b s1 s2 x|s1>s2|TTFFT|1795980109679,1795980109000,bad|b:/work/b:claude:,c:/work/c:claude:," "$fn"
+check fn-functions "b s1 s2 x|s1>s2|TTFFT|1795980109679,1795980109000,bad|b:/work/b:claude:,c:/work/c:claude:,|a=due,c=older,d=older," "$fn"
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."

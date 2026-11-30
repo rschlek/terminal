@@ -44,6 +44,11 @@
 # chat that is not, and Enter or Tab on an open one asks first: y opens a second copy, any
 # other key goes back.
 #
+# Restore at a fresh Warp start: the first interactive start in a Warp instance other than the
+# one stored at the last restore reopens the chats that were open when the last Warp closed
+# (restore-open.sh, beside this script): each one after the first in a new tab, and this tab
+# prints the first one's launch instead of showing the menu. Any later tab shows the menu.
+#
 # Self-refresh: the installed copy carries plugin-source.txt (written by setup). When the
 # plugin it came from has a newer version, the menu copies the newer script over itself and
 # runs it; on any failure it runs as it is. agents.yaml is never touched.
@@ -699,7 +704,7 @@ refresh_menu() {
   newer="$(newer_plugin "$root" "$name" "$version")" || return 1
   cp -f "$newer/skills/agent-menu/scripts/agent-menu.sh" "$d/agent-menu.sh.tmp.$$" 2>/dev/null &&
     mv -f "$d/agent-menu.sh.tmp.$$" "$d/agent-menu.sh" || { rm -f "$d/agent-menu.sh.tmp.$$"; return 1; }
-  for f in restore-record.sh restore-due.sh; do
+  for f in restore-record.sh restore-due.sh restore-open.sh; do
     [ -f "$newer/skills/agent-menu/scripts/$f" ] || continue
     cp -f "$newer/skills/agent-menu/scripts/$f" "$d/$f.tmp.$$" 2>/dev/null &&
       mv -f "$d/$f.tmp.$$" "$d/$f" || rm -f "$d/$f.tmp.$$"
@@ -1111,6 +1116,15 @@ EOF
   # AGENT_MENU_TTY_* variables swap in files so tests can script a session.
   exec 3>"${AGENT_MENU_TTY_OUT:-/dev/tty}" 4<"${AGENT_MENU_TTY_IN:-/dev/tty}" || { echo "agent-menu: no terminal" >&2; return 1; }
   tty_size
+  # Restore at a fresh Warp start (restore-open.sh): the chats due back after the first open in
+  # new tabs, and this tab becomes the first one instead of showing the menu.
+  if [ -f "$self_dir/restore-open.sh" ] && . "$self_dir/restore-open.sh" && ro_start_restore "$self_dir"; then
+    if [ -n "$RO_MODE" ]; then printf '[%s] %s> %s\n' "$RO_MODE" "$RO_DIR" "$RO_LINE" >&3
+    else printf '%s> %s\n' "$RO_DIR" "$RO_LINE" >&3; fi
+    printf 'cd -- %s && export AGENT_MENU_ENTRY=%s AGENT_MENU_MODE=%s && %s\nunset AGENT_MENU_ENTRY AGENT_MENU_MODE\n' \
+      "$(shell_quote "$RO_DIR")" "$(shell_quote "$RO_ENTRY")" "$(shell_quote "$RO_MODE")" "$RO_LINE"
+    return 0
+  fi
   printf '\033[?25l' >&3
   trap 'printf "\033[?25h" >&3' EXIT
   trap 'clear_region; exit 130' INT

@@ -6,26 +6,31 @@
   restore-due.sh and prints the same lines.
 
 .DESCRIPTION
-      restore-due.ps1 -WarpPid <pid> -WarpStart <start> [-Prune] [-Explain]
+      restore-due.ps1 -WarpPid <pid> -WarpStart <start> [-LatestOnly] [-Prune] [-Explain]
 
   -WarpPid and -WarpStart name the Warp instance running now: the warp.exe process id and
   its start time in UTC ISO-8601 (yyyy-MM-ddTHH:mm:ss.fffZ, the form the record uses).
   Chats recorded under it are running or already reopened, so they are never due. The rule
   for the earlier instances is in references/menu-details.md, "Which chats are due back".
 
+  -LatestOnly, which the menu's first restore passes, keeps only the chats due from the
+  earlier Warp instance that was active last; the chats due from older instances get the
+  verdict `older` and are pruned with the closed ones, so a first restore does not reopen
+  every quit of the last 30 days.
+
   Output: one line per due chat, the earliest first start first,
       <session id> TAB <harness> TAB <folder> TAB <entry> TAB <mode, empty when none>
   With -Explain, one line per record instead, in the same order, then one per file that is
   not a record:
-      <due|closed|current|superseded|expired|skipped> TAB <session id or file name> TAB <why>
+      <due|closed|current|superseded|older|expired|skipped> TAB <session id or file name> TAB <why>
   Run as a process (powershell.exe -File) the lines are UTF-8 with LF line ends; called from
   PowerShell they are strings. A PowerShell caller can dot-source the script instead and use
   the functions below, which return the records as objects.
 
   Without -Prune it only reads. -Prune, which the restore passes once per fresh Warp start,
   then tidies the earlier instances' records on the same verdicts: it deletes the closed,
-  superseded and expired ones and clears the end of each due one, so a chat that does not
-  come back is still due at the next start. Records under the current instance and files
+  superseded, older and expired ones and clears the end of each due one, so a chat that does
+  not come back is still due at the next start. Records under the current instance and files
   that are not records are never touched. Exit code 0, or 2 on a bad argument.
 
   Dot-sourced (. restore-due.ps1) it defines these functions and runs nothing:
@@ -36,9 +41,9 @@
         superseded_by on the others
     Test-SameProcess <pid> <start ms> <pid> <start ms>
         whether two (pid, start) pairs name one process
-    Get-ChatVerdicts <records> <warp pid> <warp start ms>
+    Get-ChatVerdicts <records> <warp pid> <warp start ms> [-LatestOnly]
         every record with its verdict and reason, in first-start order
-    Get-DueChats <records> <warp pid> <warp start ms>
+    Get-DueChats <records> <warp pid> <warp start ms> [-LatestOnly]
         the due records, in first-start order
     Invoke-ChatPrune <verdicts>
         the -Prune step
@@ -56,6 +61,7 @@
 param(
     [string]$WarpPid = '',
     [string]$WarpStart = '',
+    [switch]$LatestOnly,
     [switch]$Prune,
     [switch]$Explain
 )
@@ -248,8 +254,20 @@ function Set-InstanceVerdicts($Tabs) {
 #   superseded  an older session id of a tab (Get-ChatTabs)
 #   due         to be reopened
 #   closed      closed by the user while Warp ran on
+#   older       due, but from an older instance than the latest one (only with -LatestOnly)
 #   expired     last active more than MaxAgeDays before the current Warp started
-function Get-ChatVerdicts($Records, [int64]$WarpPid, [int64]$WarpStartMs) {
+# With -LatestOnly, only the earlier instance active last (the latest start or end among its
+# records) keeps its due chats: the first restore after the menu is set up brings back the
+# Warp that closed last, not every Warp of the last 30 days.
+function Get-InstanceActivity($Group) {
+    $newest = [int64]0
+    foreach ($r in $Group) {
+        if ($r.last_ms -gt $newest) { $newest = [int64]$r.last_ms }
+        if ($null -ne $r.end_ms -and $r.end_ms -gt $newest) { $newest = [int64]$r.end_ms }
+    }
+    return $newest
+}
+function Get-ChatVerdicts($Records, [int64]$WarpPid, [int64]$WarpStartMs, [switch]$LatestOnly) {
     $recs = @($Records)
     foreach ($r in $recs) { $r.verdict = $null; $r.reason = $null }
     [void](Get-ChatTabs $recs)
@@ -271,6 +289,16 @@ function Get-ChatVerdicts($Records, [int64]$WarpPid, [int64]$WarpStartMs) {
         $group.Add($r)
     }
     foreach ($g in $instances) { Set-InstanceVerdicts $g }
+    if ($LatestOnly -and $instances.Count -gt 1) {
+        $latest = $instances[0]
+        foreach ($g in $instances) { if ((Get-InstanceActivity $g) -gt (Get-InstanceActivity $latest)) { $latest = $g } }
+        foreach ($g in $instances) {
+            if ([object]::ReferenceEquals($g, $latest)) { continue }
+            foreach ($r in $g) {
+                if ($r.verdict -eq 'due') { $r.verdict = 'older'; $r.reason = 'due from an older Warp than the one that closed last: a first restore brings back only that one' }
+            }
+        }
+    }
     $cutoff = $WarpStartMs - [int64]$script:MaxAgeDays * 86400000
     foreach ($r in $recs) {
         if ($r.verdict -eq 'current') { continue }
@@ -287,13 +315,13 @@ function Get-ChatVerdicts($Records, [int64]$WarpPid, [int64]$WarpStartMs) {
     return $sorted
 }
 
-function Get-DueChats($Records, [int64]$WarpPid, [int64]$WarpStartMs) {
-    foreach ($r in Get-ChatVerdicts $Records $WarpPid $WarpStartMs) { if ($r.verdict -eq 'due') { $r } }
+function Get-DueChats($Records, [int64]$WarpPid, [int64]$WarpStartMs, [switch]$LatestOnly) {
+    foreach ($r in Get-ChatVerdicts $Records $WarpPid $WarpStartMs -LatestOnly:$LatestOnly) { if ($r.verdict -eq 'due') { $r } }
 }
 
-# --- -Prune: on the verdicts just made, delete the closed, superseded and expired records of
-# the earlier instances and clear the end of their due ones. A file is changed only while it
-# still holds the text that was read (a hook may have rewritten it since, on a resume).
+# --- -Prune: on the verdicts just made, delete the closed, superseded, older and expired
+# records of the earlier instances and clear the end of their due ones. A file is changed only
+# while it still holds the text that was read (a hook may have rewritten it since, on a resume).
 $script:endPair = [regex]'"end"\s*:\s*"(?:[^"\\]|\\.)*"'
 function Test-RecordUnchanged($R) {
     try { return ([IO.File]::ReadAllText($R.file) -ceq $R.text) } catch { return $false }
@@ -301,7 +329,7 @@ function Test-RecordUnchanged($R) {
 function Invoke-ChatPrune($Verdicts) {
     $done = 0
     foreach ($r in @($Verdicts)) {
-        if ($r.verdict -eq 'closed' -or $r.verdict -eq 'superseded' -or $r.verdict -eq 'expired') {
+        if ($r.verdict -eq 'closed' -or $r.verdict -eq 'superseded' -or $r.verdict -eq 'older' -or $r.verdict -eq 'expired') {
             if (Test-RecordUnchanged $r) {
                 try { [IO.File]::Delete($r.file); $done++ } catch { }
             }
@@ -351,11 +379,11 @@ function Write-Lines($Lines) {
 $warpPidValue = [int64]0
 $warpStartMs = ConvertTo-EpochMs $WarpStart
 if (-not [int64]::TryParse($WarpPid, [ref]$warpPidValue) -or $warpPidValue -le 0 -or $null -eq $warpStartMs) {
-    [Console]::Error.WriteLine('usage: restore-due.ps1 -WarpPid <pid> -WarpStart <yyyy-MM-ddTHH:mm:ss.fffZ> [-Prune] [-Explain]')
+    [Console]::Error.WriteLine('usage: restore-due.ps1 -WarpPid <pid> -WarpStart <yyyy-MM-ddTHH:mm:ss.fffZ> [-LatestOnly] [-Prune] [-Explain]')
     exit 2
 }
 $dir = Get-OpenChatsDir
-$verdicts = @(Get-ChatVerdicts @(Read-OpenChats $dir) $warpPidValue $warpStartMs)
+$verdicts = @(Get-ChatVerdicts @(Read-OpenChats $dir) $warpPidValue $warpStartMs -LatestOnly:$LatestOnly)
 if ($Prune) { [void](Invoke-ChatPrune $verdicts) }
 $lines = New-Object System.Collections.Generic.List[string]
 if ($Explain) {

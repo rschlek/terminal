@@ -6,7 +6,8 @@
 .DESCRIPTION
   Safe to re-run. It:
     1. copies agent-menu.ps1, agent-config.ps1, restore-record.ps1 (the open-chat
-       record's hook script) and restore-due.ps1 (which picks the chats due back)
+       record's hook script), restore-due.ps1 (which picks the chats due back) and
+       restore-open.ps1 (which reopens them at a fresh Warp start)
        to <AGENT_MENU_DIR> (refreshed
        every run; AGENT_MENU_DIR defaults to %LOCALAPPDATA%\agent-menu), so the
        tab configs never point into the versioned plugin directory, and records
@@ -133,7 +134,7 @@ if ($Check) { Say "check only - nothing changed"; return }
 
 # --- 1. The menu scripts, refreshed every run.
 if (-not (Test-Path -LiteralPath $menuDir)) { New-Item -ItemType Directory -Force -Path $menuDir | Out-Null }
-foreach ($f in @('agent-menu.ps1', 'agent-config.ps1', 'restore-record.ps1', 'restore-due.ps1')) {
+foreach ($f in @('agent-menu.ps1', 'agent-config.ps1', 'restore-record.ps1', 'restore-due.ps1', 'restore-open.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $menuDir $f) -Force
 }
 Say "installed the menu at $menuPath"

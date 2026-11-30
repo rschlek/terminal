@@ -4,23 +4,28 @@
 # they were first opened. macOS and Linux (also runs under Git Bash); bash 3.2 or later and
 # nothing else. The Windows twin is restore-due.ps1 and prints the same lines.
 #
-#   restore-due.sh --warp-pid <pid> --warp-start <start> [--prune] [--explain]
+#   restore-due.sh --warp-pid <pid> --warp-start <start> [--latest-only] [--prune] [--explain]
 #
 # --warp-pid and --warp-start name the Warp instance running now: the Warp process id and
 # its start time in UTC ISO-8601 (YYYY-MM-DDTHH:MM:SS.fffZ, the form the record uses). Chats
 # recorded under it are running or already reopened, so they are never due. The rule for the
 # earlier instances is in references/menu-details.md, "Which chats are due back".
 #
+# --latest-only, which the menu's first restore passes, keeps only the chats due from the
+# earlier Warp instance that was active last; the chats due from older instances get the
+# verdict `older` and are pruned with the closed ones, so a first restore does not reopen
+# every quit of the last 30 days.
+#
 # Output: one line per due chat, the earliest first start first,
 #   <session id> TAB <harness> TAB <folder> TAB <entry> TAB <mode, empty when none>
 # With --explain, one line per record instead, in the same order, then one per file that is
 # not a record:
-#   <due|closed|current|superseded|expired|skipped> TAB <session id or file name> TAB <why>
+#   <due|closed|current|superseded|older|expired|skipped> TAB <session id or file name> TAB <why>
 #
 # Without --prune it only reads. --prune, which the restore passes once per fresh Warp start,
 # then tidies the earlier instances' records on the same verdicts: it deletes the closed,
-# superseded and expired ones and clears the end of each due one, so a chat that does not
-# come back is still due at the next start. Records under the current instance and files
+# superseded, older and expired ones and clears the end of each due one, so a chat that does
+# not come back is still due at the next start. Records under the current instance and files
 # that are not records are never touched. Exit code 0, or 2 on a bad argument.
 #
 # Sourced (. restore-due.sh) it defines these functions and runs nothing:
@@ -30,7 +35,9 @@
 #                                            of the tab's newest record, empty for that one
 #   rd_same_process <pid> <ms> <pid> <ms>    exit 0 when the two (pid, start) pairs name one
 #                                            process (an empty start matches any)
-#   rd_verdicts <warp pid> <warp start ms>   sets CR_VERDICT[i] and CR_REASON[i] (calls rd_chat_tabs)
+#   rd_verdicts <warp pid> <warp start ms> [latest]
+#                                            sets CR_VERDICT[i] and CR_REASON[i] (calls rd_chat_tabs);
+#                                            `latest` is --latest-only
 #   rd_order                                 RD_ORDER = the record indexes, earliest first start first
 #   rd_prune                                 the --prune step, on the verdicts
 #   rd_iso_ms <ISO-8601 text>                REPLY = milliseconds since 1970; exit 1 when unreadable
@@ -278,9 +285,13 @@ rd_instance_verdicts() {
 #   superseded  an older session id of a tab (rd_chat_tabs)
 #   due         to be reopened
 #   closed      closed by the user while Warp ran on
+#   older       due, but from an older instance than the latest one (only with `latest`)
 #   expired     last active more than RD_MAX_AGE_DAYS before the current Warp started
+# With `latest`, only the earlier instance active last (the latest start or end among its
+# records) keeps its due chats: the first restore after the menu is set up brings back the
+# Warp that closed last, not every Warp of the last 30 days.
 rd_verdicts() {
-  local i j g ng=0 rep members cutoff newest
+  local i j g ng=0 rep members cutoff newest best=-1 best_ms=-1 act
   local -a REP GROUP
   rd_chat_tabs
   for ((i = 0; i < CR_N; i++)); do
@@ -304,6 +315,24 @@ rd_verdicts() {
     # shellcheck disable=SC2086
     rd_instance_verdicts $members
   done
+  if [ "${3:-}" = latest ] && [ "$ng" -gt 1 ]; then
+    for ((j = 0; j < ng; j++)); do
+      act=0
+      for i in ${GROUP[j]}; do
+        ((CR_LAST_MS[i] > act)) && act="${CR_LAST_MS[i]}"
+        [ -n "${CR_END_MS[i]}" ] && ((CR_END_MS[i] > act)) && act="${CR_END_MS[i]}"
+      done
+      ((act > best_ms)) && { best=$j; best_ms=$act; }
+    done
+    for ((j = 0; j < ng; j++)); do
+      ((j == best)) && continue
+      for i in ${GROUP[j]}; do
+        if [ "${CR_VERDICT[i]}" = due ]; then
+          CR_VERDICT[i]=older; CR_REASON[i]="due from an older Warp than the one that closed last: a first restore brings back only that one"
+        fi
+      done
+    done
+  fi
   cutoff=$(($2 - RD_MAX_AGE_DAYS * 86400000))
   for ((i = 0; i < CR_N; i++)); do
     [ "${CR_VERDICT[i]}" = current ] && continue
@@ -328,16 +357,16 @@ rd_order() {
   done
 }
 
-# --- --prune: on the verdicts just made, delete the closed, superseded and expired records of
-# the earlier instances and clear the end of their due ones. A file is changed only while it
-# still holds the text that was read (a hook may have rewritten it since, on a resume).
+# --- --prune: on the verdicts just made, delete the closed, superseded, older and expired
+# records of the earlier instances and clear the end of their due ones. A file is changed only
+# while it still holds the text that was read (a hook may have rewritten it since, on a resume).
 rd_unchanged() { local now; now="$(cat "${CR_FILE[$1]}" 2>/dev/null)" && [ "$now" = "${CR_TEXT[$1]}" ]; }
 rd_prune() {
   local i re new tmp rep='"end": null'
   re='"end"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"'
   for ((i = 0; i < CR_N; i++)); do
     case "${CR_VERDICT[i]}" in
-      closed|superseded|expired)
+      closed|superseded|older|expired)
         rd_unchanged "$i" && rm -f "${CR_FILE[i]}" ;;
       due)
         [ -n "${CR_END[i]}" ] || continue
@@ -352,7 +381,7 @@ rd_prune() {
 }
 
 main() {
-  local wpid="" wstart="" prune=0 explain=0 dir i k
+  local wpid="" wstart="" prune=0 explain=0 latest="" dir i k
   # Bytewise string order, so file and session id order match restore-due.ps1.
   LC_ALL=C
   while [ $# -gt 0 ]; do
@@ -360,18 +389,19 @@ main() {
       --warp-pid) wpid="${2:-}"; shift 2 || shift ;;
       --warp-start) wstart="${2:-}"; shift 2 || shift ;;
       --prune) prune=1; shift ;;
+      --latest-only) latest=latest; shift ;;
       --explain) explain=1; shift ;;
       *) wpid=""; break ;;
     esac
   done
   if ! [[ "$wpid" =~ ^[0-9]+$ ]] || [ "$wpid" = 0 ] || ! rd_iso_ms "$wstart"; then
-    echo "usage: restore-due.sh --warp-pid <pid> --warp-start <YYYY-MM-DDTHH:MM:SS.fffZ> [--prune] [--explain]" >&2
+    echo "usage: restore-due.sh --warp-pid <pid> --warp-start <YYYY-MM-DDTHH:MM:SS.fffZ> [--latest-only] [--prune] [--explain]" >&2
     return 2
   fi
   local wms="$REPLY"
   dir="${AGENT_MENU_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu}/open-chats"
   rd_read_open_chats "$dir"
-  rd_verdicts "$wpid" "$wms"
+  rd_verdicts "$wpid" "$wms" "$latest"
   [ "$prune" = 1 ] && rd_prune
   rd_order
   for i in ${RD_ORDER[@]+"${RD_ORDER[@]}"}; do
