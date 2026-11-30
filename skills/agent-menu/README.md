@@ -10,7 +10,10 @@ in another project), or a fresh or resumed session in a project under the
 user's projects root. Each agent's launch lines live in one per-user config file
 (`agents.yaml`), which the `new-warp-chat` launcher also reads, so a flag or
 model change is one edit. The installed menu refreshes its own scripts when
-the plugin it came from is updated.
+the plugin it came from is updated. When Warp starts fresh, the first menu tab
+reopens the chats that were open when it last closed (`scripts/restore-open.ps1`,
+`scripts/restore-open.sh`): each due chat after the first in a new tab through
+a self-deleting tab config, then the tab becomes the first chat itself.
 
 ## Open-chat record
 
@@ -26,9 +29,6 @@ secrets: no prompts, no transcript text, no keys. Setup installs the script
 next to the menu; registering the hooks comes with setup in a later release.
 `scripts/restore-due.ps1` and `scripts/restore-due.sh` read the record and pick
 the chats due back when Warp starts fresh, in the order they were first opened.
-`scripts/restore-open.ps1` and `scripts/restore-open.sh` bring them back: the
-first menu tab in a fresh Warp opens each due chat after the first in a new tab
-through a self-deleting tab config, then becomes the first chat itself.
 
 ## Prerequisites
 

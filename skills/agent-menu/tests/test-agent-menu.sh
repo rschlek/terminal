@@ -15,10 +15,11 @@ scripts="$here/../scripts"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" AGENT_MENU_DIR="$work/menu" WARP_TAB_CONFIGS_DIR="$work/tab_configs"
-unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED AGENT_MENU_OPEN_LINK
+unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED
 mkdir -p "$HOME" "$AGENT_MENU_DIR" "$WARP_TAB_CONFIGS_DIR"
 # No Warp above the menu (an empty stand-in for the process table), so no menu run here
 # restores, except in 4d, which sets its own.
+unset AGENT_MENU_OPEN_LINK
 : > "$work/no-warp.tsv"; export AGENT_MENU_ANCESTRY="$work/no-warp.tsv"
 # shellcheck source=../scripts/agent-menu.sh
 . "$scripts/agent-menu.sh"

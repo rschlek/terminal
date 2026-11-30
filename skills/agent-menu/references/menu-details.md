@@ -421,6 +421,17 @@ Each chat's entry decides how it comes back: a chat started from an entry that s
 as another account (its own launcher or config folder in the `resume` line) comes back
 through that entry's resume line, on that account.
 
+`tests/test-agent-menu.ps1` and `tests/test-agent-menu.sh` cover the restore: the
+fresh-start check against an injected process table and stored state, the first-restore
+limit, the generated tab configs (name, self-delete first, directory field, the change of
+folder, the markers, the resume line with the id), each config's command run against a
+probe, the order, nothing due, chats that cannot come back staying due, the two-tab race,
+the `CLAUDE*` and `ANTHROPIC*` strip, and the menu itself on a fresh start. Two test-only
+variables stand in for the machine: `AGENT_MENU_ANCESTRY` names a file of
+`<pid><TAB><name><TAB><start>` lines that replaces the process table (a process not
+listed is not running), and `AGENT_MENU_OPEN_LINK` names a program run with each link
+instead of opening Warp. `tests/test-restore-due.ps1` and `.sh` cover `-LatestOnly`.
+
 ## Platform notes
 
 - On bash 3.2 (the macOS default) a lone Esc takes about a second to register,
@@ -446,17 +457,6 @@ self-refresh (a newer sibling version, a checkout updated in place, a gone
 source, an unparsable version, another plugin's folder). `AGENT_MENU_TEMP_DIR`
 (test-only) replaces the temp folders the session list skips, since the tests
 themselves run in one.
-
-The restore at a fresh Warp start is covered by the same two files: the fresh-start
-check against an injected process table and stored state, the first-restore limit, the
-generated tab configs (name, self-delete first, directory field, the change of folder,
-the markers, the resume line with the id), each config's command run against a probe,
-the order, nothing due, chats that cannot come back staying due, the two-tab race, the
-`CLAUDE*` and `ANTHROPIC*` strip, and the menu itself on a fresh start. Two test-only
-variables stand in for the machine: `AGENT_MENU_ANCESTRY` names a file of
-`<pid><TAB><name><TAB><start>` lines that replaces the process table (a process not
-listed is not running), and `AGENT_MENU_OPEN_LINK` names a program run with each link
-instead of opening Warp. `tests/test-restore-due.ps1` and `.sh` cover `-LatestOnly`.
 The bash test also scripts whole menu sessions by feeding keys from a file
 (`AGENT_MENU_TTY_IN` / `AGENT_MENU_TTY_OUT`, test-only) and evaluates the
 printed line. The PowerShell key loop needs a real console and is not covered.

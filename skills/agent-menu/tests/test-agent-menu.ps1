@@ -21,16 +21,17 @@ $ErrorActionPreference = "Stop"
 $scripts = Join-Path $PSScriptRoot "..\scripts"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED
-    AGENT_MENU_ANCESTRY = $env:AGENT_MENU_ANCESTRY; AGENT_MENU_OPEN_LINK = $env:AGENT_MENU_OPEN_LINK }
-Remove-Item Env:\AGENT_MENU_REFRESHED, Env:\AGENT_MENU_ANCESTRY, Env:\AGENT_MENU_OPEN_LINK -ErrorAction SilentlyContinue
+$saved = @{ AGENT_MENU_DIR = $env:AGENT_MENU_DIR; WARP_TAB_CONFIGS_DIR = $env:WARP_TAB_CONFIGS_DIR; CLAUDE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR; AGENT_MENU_TEMP_DIR = $env:AGENT_MENU_TEMP_DIR; AGENT_MENU_REFRESHED = $env:AGENT_MENU_REFRESHED }
+Remove-Item Env:\AGENT_MENU_REFRESHED -ErrorAction SilentlyContinue
 # Never read the user's real session store: point Claude Code's config dir into the temp folder.
 $env:CLAUDE_CONFIG_DIR = Join-Path $WorkDir "claude-none"
 $env:AGENT_MENU_DIR = Join-Path $WorkDir "menu"
 $env:WARP_TAB_CONFIGS_DIR = Join-Path $WorkDir "tab_configs"
 New-Item -ItemType Directory -Force -Path $env:AGENT_MENU_DIR, $env:WARP_TAB_CONFIGS_DIR | Out-Null
 # No Warp above the menu (an empty stand-in for the process table), so no menu run here
-# restores, except in 4e, which sets its own.
+# restores, except in 4e, which sets its own. Both test-only variables are put back at the end.
+foreach ($k in 'AGENT_MENU_ANCESTRY', 'AGENT_MENU_OPEN_LINK') { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
+Remove-Item Env:\AGENT_MENU_OPEN_LINK -ErrorAction SilentlyContinue
 $noWarp = Join-Path $WorkDir 'no-warp.tsv'
 [System.IO.File]::WriteAllText($noWarp, '')
 $env:AGENT_MENU_ANCESTRY = $noWarp
