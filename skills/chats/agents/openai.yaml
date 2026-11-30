@@ -1,0 +1,4 @@
+interface:
+  display_name: "Chats"
+  short_description: "List open and due chats and reopen them in Warp tabs"
+  default_prompt: "Which chats are open, and which are due back?"
