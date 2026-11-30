@@ -19,6 +19,8 @@ Options considered:
 - A "Reopen closed" menu entry: Resume already lists the closed chat near the top, and the "(open)" mark makes it the top unmarked one. Not taken.
 - One standing tab config per chat: every file in Warp's tab_configs folder shows in the + menu. Not taken.
 
+Corrected 2026-11-30: Warp's startup window does not run the default tab config. Warp applies `default_session_mode = "tab_config"` only to a new tab (+ or Ctrl+T); the startup window always opens a plain shell, and no setting changes that (Warp source, `app/src/pane_group/mod.rs`, checked against v0.2026.11.18). So the restore runs in the first menu tab opened after Warp starts, not in the startup window. Decided the same day: that tab is opened by hand; no shell profile hook runs the menu.
+
 Facts it rests on: docs/research/2026-11-28-warp-close-behavior.md, docs/research/2026-11-28-chat-traces-after-close.md, docs/research/2026-11-28-laptop-close-test.md.
 
 Open for the build: in the prototype's real Warp start, the first tab began its work 37 s after Warp's process started; the release test checks it.

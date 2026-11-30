@@ -44,7 +44,9 @@ profile from the same tab; the menu then shows a mode line and M cycles it.
 When the open-chat record is on, the first menu tab after Warp starts reopens
 the chats that were open when Warp last closed: each one after the first in a
 new tab, in the order they were first opened, and the menu's own tab becomes
-the first. Any later tab shows the menu as usual.
+the first. Any later tab shows the menu as usual. Warp's startup window is a
+plain shell that never runs the menu, so the restore waits for the first tab
+opened with + or Ctrl+T.
 
 For the `claude` block, Resume lists past chats from every folder (read from
 Claude Code's session store) and reopens the picked one in the folder it was

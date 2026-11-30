@@ -397,6 +397,9 @@ the chats that are due back instead of showing its home screen. `restore-open.ps
 (Windows) and `restore-open.sh` (macOS, Linux) do the work; the menu loads the one
 beside it at every interactive start. The decision record
 `docs/decisions/2026-11-28-how-open-chats-come-back.md` has the recipe and why.
+Warp applies the default tab config only to a new tab (+ or Ctrl+T), never to its
+startup window, which is a plain shell; so the restore runs in the first menu tab
+opened after Warp starts.
 
 - **Fresh start.** A Warp instance is its process id and start time.
   `restore-state.txt` holds the instance the last restore ran for. The menu first asks
