@@ -6,11 +6,14 @@
 #   session restore does not reopen windows and tabs next to the agent menu's restore
 #   (update_warp_restore, built on warp_restore_off).
 # - Each harness listed by record_hook_targets gets the open-chat record's SessionStart and
-#   SessionEnd hooks in its own settings file (update_record_hooks, built on
-#   json_add_hook_group). A hook counts as present when any string in that event's list
-#   holds the script path, compared without regard to slash direction or case.
+#   SessionEnd hooks in its own settings (update_record_hooks): Claude Code in its
+#   settings.json; Codex in its config.toml when that file already declares hooks inline,
+#   else in its hooks.json (json_add_hook_group, toml_hooks). A hook counts as present when
+#   a string in that event's hooks holds the script path (Claude Code) or names a
+#   restore-record script with the argument codex (Codex), compared without regard to slash
+#   direction or case.
 #
-# Both edits are splices done in awk (no python or jq): the rest of the file is kept byte
+# All edits are splices done in awk (no python or jq): the rest of the file is kept byte
 # for byte (key order, formatting, line ends, a BOM). A file is only written when something
 # changes, through a temp file renamed into place (keeping the file's mode), and the first
 # change keeps a copy of the file as it was next to it (<file>.bak-agent-menu, never
@@ -40,6 +43,7 @@ us_replace() {
 US_TOML_AWK="$(cat <<'AWK'
 { line[NR] = $0 }
 END {
+  out = ENVIRON["US_OUT"]
   n = NR; nl = ""; table = ""; gen = 0; last = 0; key = 0
   for (i = 1; i <= n; i++) {
     c = line[i]
@@ -85,7 +89,7 @@ AWK
 warp_restore_off() {
   local trail=0
   us_ends_with_newline "$1" && trail=1
-  LC_ALL=C awk -v BINMODE=3 -v out="$2" -v trail="$trail" "$US_TOML_AWK" "$1"
+  US_OUT="$2" LC_ALL=C awk -v BINMODE=3 -v trail="$trail" "$US_TOML_AWK" < "$1"
 }
 
 # update_warp_restore <settings.toml> <check>: turns Warp's own session restore off. A
@@ -198,7 +202,8 @@ function done(status, text) {
 }
 { s = (NR == 1) ? $0 : s "\n" $0 }
 END {
-  group = ENVIRON["US_GROUP"]
+  out = ENVIRON["US_OUT"]
+  group = ENVIRON["US_GROUP"]; pattern = ENVIRON["US_PATTERN"]
   needle = tolower(ENVIRON["US_NEEDLE"]); gsub(/\\/, "/", needle); gsub(/\/\/+/, "/", needle)
   bom = ""; if (substr(s, 1, 3) == "\357\273\277") { bom = substr(s, 1, 3); s = substr(s, 4) }
   fresh = 0; if (s ~ /^[ \t\r\n]*$/) { s = "{}"; fresh = 1 }
@@ -223,17 +228,25 @@ END {
   es = ivs[ek]; ee = ive[ek]
   if (substr(s, es, 1) != "[") done("not-array")
   span = tolower(substr(s, es, ee - es)); gsub(/\\/, "/", span); gsub(/\/\/+/, "/", span)
-  if (index(span, needle)) done("present")
+  if (needle != "" && index(span, needle)) done("present")
+  for (j = es; pattern != "" && j < ee; j++) {
+    if (substr(s, j, 1) != "\"") continue
+    k = str_end(j); t = tolower(substr(s, j + 1, k - j - 2)); gsub(/\\/, "/", t); gsub(/\/\/+/, "/", t)
+    if (t ~ pattern) done("present")
+    j = k - 1
+  }
   items(es)
   done("added", insert(es, ni, ist[1], ive[ni], cpos, group))
 }
 AWK
 )"
 
-# json_add_hook_group <in> <out> <event> <group> <needle>: adds <group> (depth-marked lines:
-# one digit, the nesting depth, then the text) to the hooks.<event> list of the settings
-# JSON in <in> (a missing or empty file is an empty object) and prints the outcome:
-# present (a string in that list holds <needle>), added (written to <out>), or, with <out>
+# json_add_hook_group <in> <out> <event> <group> <needle> [<pattern>]: adds <group>
+# (depth-marked lines: one digit, the nesting depth, then the text) to the hooks.<event>
+# list of the settings JSON in <in> (a missing or empty file is an empty object) and prints
+# the outcome: present (that list holds <needle>, or a string in it matches the extended
+# regular expression <pattern>; either may be empty; compared lowercased, with backslashes
+# as slashes), added (written to <out>), or, with <out>
 # not written, invalid (not JSON), not-object (the file or its "hooks" is not an object) or
 # not-array (hooks.<event> is not a list). The indent unit is the top-level object's first
 # member's (two spaces when it has none); the line end is CRLF when the file has one.
@@ -241,18 +254,137 @@ json_add_hook_group() {
   local in="$1" trail=0
   [ -f "$in" ] || in=/dev/null
   us_ends_with_newline "$in" && trail=1
-  US_GROUP="$4" US_NEEDLE="$5" LC_ALL=C awk -v BINMODE=3 -v out="$2" -v ev="$3" -v trail="$trail" "$US_JSON_AWK" "$in"
+  US_GROUP="$4" US_NEEDLE="$5" US_PATTERN="${6:-}" US_OUT="$2" LC_ALL=C awk -v BINMODE=3 -v ev="$3" -v trail="$trail" "$US_JSON_AWK" < "$in"
+}
+
+# --- A harness's config.toml: hook tables declared inline, as line edits (Codex).
+
+US_HOOKS_TOML_AWK="$(cat <<'AWK'
+function trim(v) { gsub(/^[ \t]+|[ \t]+$/, "", v); return v }
+# header(c): 1 when c is a table header; harr (an array table), np and part[1..np] (the
+# dotted key's parts with quotes removed, so [hooks.state."a[0]:b"] is hooks / state / a[0]:b).
+function header(c,   L, i, j, ch, cur, rest) {
+  sub(/^[ \t]+/, "", c)
+  if (substr(c, 1, 1) != "[") return 0
+  harr = (substr(c, 1, 2) == "[[")
+  i = harr ? 3 : 2; L = length(c); np = 0; cur = ""
+  while (i <= L) {
+    ch = substr(c, i, 1)
+    if (ch == "\"") {
+      j = i + 1
+      while (j <= L && substr(c, j, 1) != "\"") { if (substr(c, j, 1) == "\\") j++; j++ }
+      if (j > L) return 0
+      cur = cur substr(c, i + 1, j - i - 1); i = j + 1; continue
+    }
+    if (ch == "'") {
+      j = index(substr(c, i + 1), "'"); if (!j) return 0
+      cur = cur substr(c, i + 1, j - 1); i = i + j + 1; continue
+    }
+    if (ch == ".") { part[++np] = trim(cur); cur = ""; i++; continue }
+    if (ch == "]") {
+      part[++np] = trim(cur); rest = substr(c, i + 1)
+      if (harr) { if (substr(rest, 1, 1) != "]") return 0; rest = substr(rest, 2) }
+      return (rest ~ /^[ \t]*(#.*)?$/)
+    }
+    cur = cur ch; i++
+  }
+  return 0
+}
+# tstr(v): the text of a TOML string value (literal or basic; anything else as written).
+function tstr(v,   r, o, i, ch) {
+  if (substr(v, 1, 3) == "'''" || substr(v, 1, 3) == "\"\"\"") return v
+  if (match(v, /^'[^']*'/)) return substr(v, 2, RLENGTH - 2)
+  if (match(v, /^"([^"\\]|\\.)*"/)) {
+    r = substr(v, 2, RLENGTH - 2); o = ""
+    for (i = 1; i <= length(r); i++) { ch = substr(r, i, 1); if (ch == "\\") { i++; ch = substr(r, i, 1) }; o = o ch }
+    return o
+  }
+  return v
+}
+function hit(v) {
+  v = tolower(v); gsub(/\\/, "/", v); gsub(/\/\/+/, "/", v)
+  return (needle != "" && index(v, needle)) || (pattern != "" && v ~ pattern)
+}
+{ line[NR] = $0 }
+END {
+  out = ENVIRON["US_OUT"]
+  needle = tolower(ENVIRON["US_NEEDLE"]); gsub(/\\/, "/", needle); gsub(/\/\/+/, "/", needle)
+  pattern = ENVIRON["US_PATTERN"]
+  n = NR; cr = ""; bom = ""
+  if (substr(line[1], 1, 3) == "\357\273\277") { bom = substr(line[1], 1, 3); line[1] = substr(line[1], 4) }
+  root = 1; htab = 0; harrt = 0; fam = 0; indset = 0; flast = 0; hlast = 0
+  inline = 0; present = 0; static = 0; indent = ""
+  for (i = 1; i <= n; i++) {
+    c = line[i]; if (sub(/\r$/, "", c)) cr = "\r"
+    if (header(c)) {
+      root = 0
+      htab = !harr && np == 1 && part[1] == "hooks"
+      harrt = harr && part[1] == "hooks" && (np == 2 || (np == 3 && part[3] == "hooks"))
+      fam = np >= 2 && part[1] == "hooks" && part[2] == ev
+      if (harrt) { inline = 1; hlast = i }
+      if (fam) { flast = i; if (!harr && np == 2) static = 1 }
+      continue
+    }
+    if (c ~ /^[ \t]*(#.*)?$/) continue
+    if (fam) flast = i
+    if (harrt) { hlast = i; if (!indset) { match(c, /^[ \t]*/); indent = substr(c, 1, RLENGTH); indset = 1 } }
+    if (htab && c ~ /^[ \t]*[A-Z][A-Za-z]*[ \t]*=/) {
+      inline = 1; k = c; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*$/, "", k); if (k == ev) static = 1
+    }
+    if (root && c ~ /^[ \t]*hooks[ \t]*\.[ \t]*[A-Z][A-Za-z]*[ \t]*[.=]/) {
+      inline = 1; k = c; sub(/^[ \t]*hooks[ \t]*\.[ \t]*/, "", k); match(k, /^[A-Za-z]*/); if (substr(k, 1, RLENGTH) == ev) static = 1
+    }
+    if (fam && match(c, /^[ \t]*(command|command_windows|commandWindows)[ \t]*=[ \t]*/) && hit(tstr(substr(c, RLENGTH + 1)))) present = 1
+  }
+  if (out == "") { print (inline ? "inline" : "none"), (present ? "present" : "absent"); exit }
+  if (present) { print "present"; exit }
+  if (static) { print "not-array"; exit }
+  at = flast ? flast : (hlast ? hlast : n)
+  if (at == n && n > 0 && !trail) line[n] = line[n] cr
+  m = split(ENVIRON["US_BLOCK"], b, "\n"); k = 0
+  for (i = 1; i <= at; i++) o[++k] = line[i]
+  if (at > 0) o[++k] = cr
+  for (j = 1; j <= m; j++) { t = b[j]; if (t != "" && substr(t, 1, 1) != "[") t = indent t; o[++k] = t cr }
+  for (i = at + 1; i <= n; i++) o[++k] = line[i]
+  printf "%s", bom > out
+  for (i = 1; i <= k; i++) printf "%s%s", o[i], (i < k || trail || at == n ? "\n" : "") > out
+  print "added"
+}
+AWK
+)"
+
+# toml_hooks <in> <out> <event> <block> <needle> <pattern>: what the config.toml in <in>
+# holds for hooks under <event>, and adding <block> (table headers and key lines,
+# unindented, one per line) there. With <out> empty it prints two words: inline or none (the
+# file declares hooks inline: a [[hooks.<event>]] or [[hooks.<event>.hooks]] table, an event
+# key in [hooks], or a root hooks.<event> key; [hooks.state...] trust tables do not count),
+# then present or absent (a command, command_windows or commandWindows string in <event>'s
+# tables holds <needle> or matches <pattern>, as in json_add_hook_group). With <out> set it
+# prints present, not-array (<event> is declared as a key or a plain table, which a new
+# [[hooks.<event>]] cannot extend; nothing written) or added: the block goes after
+# <event>'s last table (else after the last hook table), after a blank line, with the key
+# indent the hook tables use, and the file is written to <out>.
+toml_hooks() {
+  local trail=0
+  us_ends_with_newline "$1" && trail=1
+  US_BLOCK="$4" US_NEEDLE="$5" US_PATTERN="$6" US_OUT="$2" LC_ALL=C awk -v BINMODE=3 -v ev="$3" -v trail="$trail" "$US_HOOKS_TOML_AWK" < "$1"
 }
 
 # --- The open-chat record's hooks: which harnesses, which files, which events.
 
-# record_hook_targets: one line per harness whose own settings get the hooks - harness,
-# label, the folder that must exist (the harness has run on this machine), its settings
-# file, and its events as event:timeout-in-seconds, tab-separated. A second harness is one
-# more line here, plus its hook shape in record_hook_group if that differs.
+# record_hook_targets <menu dir>: one line per harness whose own settings get the hooks,
+# tab-separated, "-" for an empty field: harness, label, the folder that must exist (the
+# harness has run on this machine), its JSON hooks file, its config.toml when hooks may be
+# declared inline there (they are added there when it already declares some, so the
+# harness keeps one source of hooks), its events as event:timeout-in-seconds, how an
+# installed hook is recognised (a string holding this text; a string matching this extended
+# regular expression), and 1 when the harness asks the user to trust new hooks. Another
+# harness is one more line here, plus its hook shape in record_hook_command.
 record_hook_targets() {
-  local claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-  printf '%s\t%s\t%s\t%s\t%s\n' claude 'Claude Code' "$claude_dir" "$claude_dir/settings.json" 'SessionStart:10 SessionEnd:5'
+  local claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex_dir="${CODEX_HOME:-$HOME/.codex}"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    claude 'Claude Code' "$claude_dir" "$claude_dir/settings.json" - 'SessionStart:10 SessionEnd:5' "$1/restore-record.sh" - 0 \
+    codex Codex "$codex_dir" "$codex_dir/hooks.json" "$codex_dir/config.toml" 'SessionStart:10 SessionEnd:3' - 'restore-record\..* codex$' 1
 }
 
 # us_json_string <s>: REPLY = s as a JSON string token.
@@ -262,62 +394,130 @@ us_json_string() {
   REPLY="\"$s\""
 }
 
+# us_toml_string <s>: REPLY = s as a TOML literal string, or a basic string when it holds a
+# quote or a line end.
+us_toml_string() {
+  local s="$1"
+  case "$s" in
+    *"'"* | *$'\n'* | *$'\r'*) ;;
+    *) REPLY="'$s'"; return ;;
+  esac
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\r'/\\r}"; s="${s//$'\n'/\\n}"
+  REPLY="\"$s\""
+}
+
+# record_hook_command <harness> <script>: REPLY = the codex hook's command string - bash
+# running the record script (its path in single quotes) with the harness name as its
+# argument. Codex runs it through the user's shell, so it is one string, not exec form.
+record_hook_command() {
+  local sq="'" q="'\\''" p="$2"
+  p="${p//$sq/$q}"
+  REPLY="bash '$p' $1"
+}
+
 # record_hook_group <harness> <script> <timeout>: the hook group for one event as
-# depth-marked lines - the record script run through bash in exec form (command plus
-# args, so no shell quoting), the harness name as its argument.
+# depth-marked lines. Claude Code: the record script run through bash in exec form
+# (command plus args, so no shell quoting), the harness name as its argument. Codex: one
+# command string.
 record_hook_group() {
+  if [ "$1" = codex ]; then
+    record_hook_command "$1" "$2"; us_json_string "$REPLY"
+    printf '%s\n' '0{' '1"hooks": [' '2{' '3"type": "command",' "3\"command\": $REPLY," "3\"timeout\": $3" '2}' '1]' '0}'
+    return
+  fi
   us_json_string "$2"
   printf '%s\n' '0{' '1"hooks": [' '2{' '3"type": "command",' '3"command": "bash",' '3"args": [' \
     "4$REPLY," "4\"$1\"" '3],' "3\"timeout\": $3" '2}' '1]' '0}'
+}
+
+# record_hook_toml_block <harness> <script> <event> <timeout>: the same group as config.toml
+# tables (Codex only).
+record_hook_toml_block() {
+  record_hook_command "$1" "$2"; us_toml_string "$REPLY"
+  printf '%s\n' "[[hooks.$3]]" '' "[[hooks.$3.hooks]]" 'type = "command"' "command = $REPLY" "timeout = $4"
 }
 
 # us_join <word>...: the words joined with ", ".
 us_join() { local out="${1:-}"; [ $# -eq 0 ] || shift; while [ $# -gt 0 ]; do out="$out, $1"; shift; done; printf '%s' "$out"; }
 
 # update_record_hooks <menu dir> <check>: adds the record's hooks for every harness in
-# record_hook_targets, pointing at restore-record.sh in the menu dir. A harness whose folder
-# does not exist is skipped with a note; a settings file that is not a JSON object is left
-# alone with a warning.
+# record_hook_targets, pointing at restore-record.sh in the menu dir. An event counts as
+# done when either of the harness's files has its hook. A harness whose folder does not
+# exist is skipped with a note; a file setup cannot add to safely is left alone with a
+# warning.
 update_record_hooks() {
-  local script="$1/restore-record.sh" check="$2" harness label dir file events spec ev cur next st bad bak what also i
-  local added present
-  while IFS="$US_TAB" read -r harness label dir file events; do
+  local script="$1/restore-record.sh" check="$2" harness label dir json toml events needle pattern trust
+  local file other in_toml spec ev cur next st bad bad_ev bak what also where i added present pin_file pin_other
+  while IFS="$US_TAB" read -r harness label dir json toml events needle pattern trust; do
+    [ "$toml" != - ] || toml=""; [ "$needle" != - ] || needle=""; [ "$pattern" != - ] || pattern=""
     what="the open-chat record's $label hooks"
     if [ ! -d "$dir" ]; then
       printf '%s\n' "no $label folder at $dir; $what were not added - run setup again after $label has started once"
       continue
     fi
-    cur="$file"; added=""; present=""; bad=""; i=0
+    in_toml=0
+    if [ -n "$toml" ] && [ -f "$toml" ]; then
+      case "$(toml_hooks "$toml" "" "" "" "" "")" in inline*) in_toml=1 ;; esac
+    fi
+    file="$json"; other="$toml"
+    [ "$in_toml" = 0 ] || { file="$toml"; other="$json"; }
+    cur="$file"; added=""; present=""; bad=""; bad_ev=""; pin_file=0; pin_other=0; i=0
     for spec in $events; do
-      ev="${spec%%:*}"; next="$file.new-agent-menu.$$.$i"; i=$((i + 1))
-      st="$(json_add_hook_group "$cur" "$next" "$ev" "$(record_hook_group "$harness" "$script" "${spec#*:}")" "$script")"
+      ev="${spec%%:*}"
+      if [ "$in_toml" = 1 ] && [ -f "$json" ] && [ "$(json_add_hook_group "$json" /dev/null "$ev" '0{}' "$needle" "$pattern")" = present ]; then
+        present="$present $ev"; pin_other=1; continue
+      fi
+      if [ "$in_toml" = 0 ] && [ -n "$toml" ] && [ -f "$toml" ]; then
+        case "$(toml_hooks "$toml" "" "$ev" "" "$needle" "$pattern")" in *" present") present="$present $ev"; pin_other=1; continue ;; esac
+      fi
+      next="$file.new-agent-menu.$$.$i"; i=$((i + 1))
+      if [ "$in_toml" = 1 ]; then
+        st="$(toml_hooks "$cur" "$next" "$ev" "$(record_hook_toml_block "$harness" "$script" "$ev" "${spec#*:}")" "$needle" "$pattern")"
+      else
+        st="$(json_add_hook_group "$cur" "$next" "$ev" "$(record_hook_group "$harness" "$script" "${spec#*:}")" "$needle" "$pattern")"
+      fi
       case "$st" in
         added) [ "$cur" = "$file" ] || rm -f "$cur"; cur="$next"; added="$added $ev" ;;
-        present) present="$present $ev" ;;
-        *) bad="$st"; break ;;
+        present) present="$present $ev"; pin_file=1 ;;
+        *) bad="$st"; bad_ev="$ev"; break ;;
       esac
     done
     if [ -n "$bad" ]; then
       [ "$cur" = "$file" ] || rm -f "$cur"
-      case "$bad" in
-        invalid) bad="is not valid JSON" ;;
-        not-array) bad="has a hooks entry that is not a list" ;;
-        *) bad='is not a JSON object with a "hooks" object' ;;
-      esac
+      if [ "$in_toml" = 1 ]; then bad="declares hooks.$bad_ev in a form setup cannot add to"
+      else
+        case "$bad" in
+          invalid) bad="is not valid JSON" ;;
+          not-array) bad="has a hooks entry that is not a list" ;;
+          *) bad='is not a JSON object with a "hooks" object' ;;
+        esac
+      fi
       printf '%s\n' "WARNING: $file $bad; $what were not added - fix the file and run setup again"
       continue
     fi
-    # shellcheck disable=SC2086
-    if [ -z "$added" ]; then printf '%s\n' "$what ($(us_join $present)) are already in $file"; continue; fi
+    if [ -z "$added" ]; then
+      where=""; [ "$pin_file" = 0 ] || where="$file"
+      [ "$pin_other" = 0 ] || where="${where:+$where and }$other"
+      # shellcheck disable=SC2086
+      printf '%s\n' "$what ($(us_join $present)) are already in $where"
+      continue
+    fi
     # shellcheck disable=SC2086
     also=""; [ -z "$present" ] || also=" ($(us_join $present) was there already)"
-    # shellcheck disable=SC2086
-    if [ "$check" = 1 ]; then rm -f "$cur"; printf '%s\n' "would add $what ($(us_join $added)) to $file$also"; continue; fi
+    if [ "$check" = 1 ]; then
+      rm -f "$cur"
+      # shellcheck disable=SC2086
+      printf '%s\n' "would add $what ($(us_join $added)) to $file$also"
+      [ "$trust" != 1 ] || printf '%s\n' "  $label runs them only after the user trusts them in /hooks"
+      continue
+    fi
     bak="$(us_replace "$file" "$cur")"
     [ -z "$bak" ] || printf '%s\n' "saved the previous $file as $bak"
     # shellcheck disable=SC2086
     printf '%s\n' "added $what ($(us_join $added)) to $file$also"
+    # shellcheck disable=SC2086
+    [ "$trust" != 1 ] || printf '%s\n' "ACTION: in $label, run /hooks and trust the open-chat record's hooks ($(us_join $added)); $label skips a new or changed hook until it is trusted"
   done <<EOF
-$(record_hook_targets)
+$(record_hook_targets "$1")
 EOF
 }

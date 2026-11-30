@@ -1,19 +1,25 @@
 <#
 .SYNOPSIS
   Tests for what the agent-menu setup changes outside its own folder on Windows: the
-  open-chat record's hooks in Claude Code's settings.json and restore_session = false in
-  Warp's settings.toml (setup.ps1 with user-settings.ps1).
+  open-chat record's hooks in Claude Code's settings.json and in Codex's hooks.json or
+  config.toml, and restore_session = false in Warp's settings.toml (setup.ps1 with
+  user-settings.ps1).
 
 .DESCRIPTION
   Every case runs setup, or the editing functions it uses, against a temp folder:
-  AGENT_MENU_DIR, CLAUDE_CONFIG_DIR, WARP_SETTINGS_FILE and WARP_TAB_CONFIGS_DIR point
-  into it, so no real settings file, tab config or Warp tab is touched. Covered: a first
-  run (hooks and the Warp key added, exact text), a second run changing nothing (same
-  bytes, no duplicate, no new backup), -Check, the hooks already installed by hand
+  AGENT_MENU_DIR, CLAUDE_CONFIG_DIR, CODEX_HOME, WARP_SETTINGS_FILE and
+  WARP_TAB_CONFIGS_DIR point into it, so no real settings file, tab config or Warp tab is
+  touched. Covered: a first run (hooks and the Warp key added, exact text), a second run
+  changing nothing (same bytes, no duplicate, no new backup), -Check, the hooks already
+  installed by hand
   (slash direction and case ignored), a settings file with other settings and hooks
   (kept byte for byte), one event missing, a BOM with CRLF and tabs, a minified file,
-  files that are not usable JSON, no Claude Code folder, and each Warp case (true, false,
-  missing key, no [general], a dotted key, CRLF, a comment, no file, an empty file).
+  files that are not usable JSON, no Claude Code folder, each Warp case (true, false,
+  missing key, no [general], a dotted key, CRLF, a comment, no file, an empty file), and
+  Codex: no folder, no hooks.json, a hooks.json with other hooks, a config.toml with
+  inline hooks (then the tables go there), each with a second run, hooks there by hand,
+  one event there, the hooks in the other file, an event as a plain key, CRLF, and the
+  ACTION line asking the user to trust the hooks in /hooks.
   Run under Windows PowerShell 5.1: powershell -NoProfile -File test-setup.ps1
 #>
 [CmdletBinding()]
@@ -25,7 +31,7 @@ $scripts = Join-Path $PSScriptRoot '..\scripts'
 $setup = Join-Path $scripts 'setup.ps1'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $saved = @{}
-foreach ($k in 'AGENT_MENU_DIR', 'CLAUDE_CONFIG_DIR', 'WARP_SETTINGS_FILE', 'WARP_TAB_CONFIGS_DIR', 'AGENT_MENU_REFRESHED') { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
+foreach ($k in 'AGENT_MENU_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'WARP_SETTINGS_FILE', 'WARP_TAB_CONFIGS_DIR', 'AGENT_MENU_REFRESHED') { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 . (Join-Path $scripts 'user-settings.ps1')
 
@@ -48,6 +54,7 @@ function Use-Case([string]$Name) {
     $d = Join-Path $WorkDir $Name
     $env:AGENT_MENU_DIR = Join-Path $d 'menu'
     $env:CLAUDE_CONFIG_DIR = Join-Path $d 'claude'
+    $env:CODEX_HOME = Join-Path $d 'codex'
     $env:WARP_SETTINGS_FILE = Join-Path $d 'warp\settings.toml'
     $env:WARP_TAB_CONFIGS_DIR = Join-Path $d 'tab_configs'
     New-Item -ItemType Directory -Force -Path $env:CLAUDE_CONFIG_DIR, (Split-Path -Parent $env:WARP_SETTINGS_FILE) | Out-Null
@@ -158,7 +165,7 @@ $msg = Invoke-Setup
 Report "rerun-same-bytes" (((Read-Bytes $json) -ceq $jsonBytes) -and ((Read-Bytes $toml) -ceq $tomlBytes)) $msg
 Report "rerun-not-rewritten" (((Get-Item $json).LastWriteTimeUtc -eq $jsonTime) -and ((Get-Item $toml).LastWriteTimeUtc -eq $tomlTime)) ""
 Report "rerun-backups-kept" (((Read-Bytes "$toml.bak-agent-menu") -ceq $bakBytes) -and (-not (Test-Path "$json.bak-agent-menu"))) ""
-Report "rerun-reports" (($msg -like "*the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json*") -and ($msg -like "*Warp's own session restore (restore_session under ``[general``]) is already off in $toml*") -and ($msg -notlike '*added*') -and ($msg -notlike '*turned off*')) $msg
+Report "rerun-reports" (($msg -like "*the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json*") -and ($msg -like "*Warp's own session restore (restore_session under ``[general``]) is already off in $toml*") -and ($msg -notlike '*setup: added*') -and ($msg -notlike '*turned off*')) $msg
 $count = ([regex]::Matches((Read-Text $json), [regex]::Escape($hookPath))).Count
 Report "rerun-no-duplicate" ($count -eq 2) "$count"
 $msg = Invoke-SetupCheck
@@ -418,6 +425,312 @@ $r = Add-JsonHookGroup "{`n  `"hooks`": {`n    `"SessionStart`": []`n  }`n}`n" '
 Report "empty-event-list" (($r.Status -eq 'added') -and ($r.Text -ceq ($freshJson.Replace('{path}', $hookPath) -split "`n    \],`n    `"SessionEnd`"")[0] + "`n    ]`n  }`n}`n")) $r.Text
 $r = Add-JsonHookGroup "{`n  `"hooks`": {`n    `"SessionStart`": [`n      {`"hooks`": [{`"type`": `"command`", `"command`": `"bash '$hookPath' claude`"}]}`n    ]`n  }`n}`n" 'SessionStart' $g10 $hookPath
 Report "present-in-a-command-string" ($r.Status -eq 'present') $r.Status
+
+# --- 9. Codex: the hooks go in hooks.json, or in config.toml when that file already
+# declares hooks inline; each event once, in either file.
+function Use-Codex([string]$Name) {
+    Use-Case $Name
+    New-Item -ItemType Directory -Force -Path $env:CODEX_HOME | Out-Null
+    $script:cjson = Join-Path $env:CODEX_HOME 'hooks.json'
+    $script:ctoml = Join-Path $env:CODEX_HOME 'config.toml'
+    $script:codexCmd = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') + '" codex'
+    $script:codexCmdJson = $codexCmd.Replace('\', '\\').Replace('"', '\"')
+}
+$codexAction = "ACTION: in Codex, run /hooks and trust the open-chat record's hooks (SessionStart, SessionEnd); Codex skips a new or changed hook until it is trusted"
+
+Use-Case 'codex-none'
+$msg = Invoke-Setup
+Report "codex-no-folder-skipped" ((-not (Test-Path $env:CODEX_HOME)) -and ($msg -like "*no Codex folder at $($env:CODEX_HOME); the open-chat record's Codex hooks were not added - run setup again after Codex has started once*") -and ($msg -notlike '*ACTION*')) $msg
+
+# No hooks.json, and a config.toml with trust state but no hook tables: hooks.json is made.
+Use-Codex 'codex-fresh'
+$stateOnly = LF @'
+model = "gpt-fixture"
+
+[hooks.state."hooks.json:session_start[0]:hooks[0]"]
+trusted_hash = "sha256:aaaa"
+'@
+Write-Text $ctoml $stateOnly
+$msg = Invoke-SetupCheck
+Report "codex-check-changes-nothing" ((-not (Test-Path $cjson)) -and ((Read-Text $ctoml) -ceq $stateOnly)) $msg
+Report "codex-check-reports" (($msg -like "*would add the open-chat record's Codex hooks (SessionStart, SessionEnd) to $cjson*") -and ($msg -like '*  Codex runs them only after the user trusts them in /hooks*') -and ($msg -notlike '*ACTION*')) $msg
+$codexJsonFresh = LF @'
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
+
+'@
+$msg = Invoke-Setup
+$got = if (Test-Path $cjson) { Read-Text $cjson } else { '<none>' }
+Report "codex-hooks-json-created-exact" ($got -ceq $codexJsonFresh.Replace('{cmd}', $codexCmdJson)) $got
+$p = $got | ConvertFrom-Json
+Report "codex-hooks-json-parses" ((@($p.PSObject.Properties).Count -eq 1) -and ($p.hooks.SessionStart[0].hooks[0].command -ceq $codexCmd) -and ($p.hooks.SessionStart[0].hooks[0].timeout -eq 10) -and ($p.hooks.SessionEnd[0].hooks[0].timeout -eq 3)) ""
+Report "codex-config-without-inline-hooks-untouched" (((Read-Text $ctoml) -ceq $stateOnly) -and (-not (Test-Path "$ctoml.bak-agent-menu")) -and (-not (Test-Path "$cjson.bak-agent-menu"))) ""
+Report "codex-first-run-reports" (($msg -like "*added the open-chat record's Codex hooks (SessionStart, SessionEnd) to $cjson*") -and ($msg -like "*$codexAction*")) $msg
+$before = Read-Bytes $cjson; $t0 = (Get-Item $cjson).LastWriteTimeUtc
+$msg = Invoke-Setup
+Report "codex-rerun-unchanged" (((Read-Bytes $cjson) -ceq $before) -and ((Get-Item $cjson).LastWriteTimeUtc -eq $t0) -and ($msg -like "*the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $cjson*") -and ($msg -notlike '*ACTION*')) $msg
+
+# A hooks.json with other hooks: the groups are appended and the rest kept byte for byte.
+Use-Codex 'codex-json-others'
+$codexOthers = (LF @'
+{
+  "description": "fixture hooks",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "echo pre", "timeout": 5 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          { "type": "command", "command": "echo start", "statusMessage": "h{e}llo" }
+        ]
+      }
+    ]
+  }
+}
+
+'@).Replace('{e}', $e)
+$codexOthersAfter = (LF @'
+{
+  "description": "fixture hooks",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "echo pre", "timeout": 5 }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          { "type": "command", "command": "echo start", "statusMessage": "h{e}llo" }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
+
+'@).Replace('{e}', $e).Replace('{cmd}', $codexCmdJson)
+Write-Text $cjson $codexOthers
+$msg = Invoke-Setup
+Report "codex-json-others-exact" ((Read-Text $cjson) -ceq $codexOthersAfter) (Read-Text $cjson)
+Report "codex-json-others-backup" ((Read-Text "$cjson.bak-agent-menu") -ceq $codexOthers) ""
+$before = Read-Bytes $cjson
+$msg = Invoke-Setup
+Report "codex-json-others-rerun-unchanged" (((Read-Bytes $cjson) -ceq $before) -and ($msg -like '*Codex hooks (SessionStart, SessionEnd) are already in*')) $msg
+
+# A config.toml that declares hooks inline: the tables go there, after the hook tables, and
+# no hooks.json is made. Trust-state tables (quoted keys with brackets) and other tables
+# after the hooks are kept as they are.
+$inlineToml = LF @'
+model = "gpt-fixture"
+approval_policy = "on-request"
+
+[features]
+codex_hooks = true
+
+[hooks.state."config.toml:post_tool_use[0]:hooks[0]"]
+trusted_hash = "sha256:aaaa"
+
+[hooks.state."config.toml:session_end[0]:hooks[0]"]
+trusted_hash = "sha256:bbbb"
+
+[[hooks.PostToolUse]]
+matcher = "Bash"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "echo post"
+timeout = 30
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = 'echo stop'
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "echo end"
+timeout = 2
+
+[mcp_servers.fixture]
+command = "fixture-server"
+args = ["--x", "[not a table]"]
+'@
+$inlineTomlAfter = LF @'
+model = "gpt-fixture"
+approval_policy = "on-request"
+
+[features]
+codex_hooks = true
+
+[hooks.state."config.toml:post_tool_use[0]:hooks[0]"]
+trusted_hash = "sha256:aaaa"
+
+[hooks.state."config.toml:session_end[0]:hooks[0]"]
+trusted_hash = "sha256:bbbb"
+
+[[hooks.PostToolUse]]
+matcher = "Bash"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "echo post"
+timeout = 30
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = 'echo stop'
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "echo end"
+timeout = 2
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = '{cmd}'
+timeout = 3
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = '{cmd}'
+timeout = 10
+
+[mcp_servers.fixture]
+command = "fixture-server"
+args = ["--x", "[not a table]"]
+'@
+Use-Codex 'codex-toml-inline'
+Write-Text $ctoml $inlineToml
+$msg = Invoke-SetupCheck
+Report "codex-toml-check-reports" (($msg -like "*would add the open-chat record's Codex hooks (SessionStart, SessionEnd) to $ctoml*") -and ((Read-Text $ctoml) -ceq $inlineToml)) $msg
+$msg = Invoke-Setup
+Report "codex-toml-inline-exact" ((Read-Text $ctoml) -ceq $inlineTomlAfter.Replace('{cmd}', $codexCmd)) (Read-Text $ctoml)
+Report "codex-toml-no-hooks-json" (-not (Test-Path $cjson)) ""
+Report "codex-toml-backup" ((Read-Text "$ctoml.bak-agent-menu") -ceq $inlineToml) ""
+Report "codex-toml-reports" (($msg -like "*added the open-chat record's Codex hooks (SessionStart, SessionEnd) to $ctoml*") -and ($msg -like "*saved the previous $ctoml as $ctoml.bak-agent-menu*") -and ($msg -like "*$codexAction*")) $msg
+$before = Read-Bytes $ctoml; $t0 = (Get-Item $ctoml).LastWriteTimeUtc
+$msg = Invoke-Setup
+Report "codex-toml-rerun-unchanged" (((Read-Bytes $ctoml) -ceq $before) -and ((Get-Item $ctoml).LastWriteTimeUtc -eq $t0) -and (-not (Test-Path $cjson)) -and ($msg -like "*Codex hooks (SessionStart, SessionEnd) are already in $ctoml*") -and ($msg -notlike '*ACTION*')) $msg
+Report "codex-toml-no-temp-files" (@(Get-ChildItem -LiteralPath $env:CODEX_HOME -Filter '*-agent-menu*' | Where-Object { $_.Name -notlike '*.bak-agent-menu' }).Count -eq 0) ""
+
+# The hooks already there by hand, in other spellings: a basic string with escapes, other
+# case, a command_windows key; one event only; in the other file; a form setup cannot extend.
+$byHandToml = LF @'
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "powershell.exe -File \"C:\\Fixture\\Agent-Menu\\Restore-Record.ps1\" codex"
+
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "bash '/fixture/restore-record.sh' codex"
+command_windows = "powershell.exe -File C:/fixture/restore-record.ps1 codex"
+'@
+Use-Codex 'codex-toml-by-hand'
+Write-Text $ctoml $byHandToml
+$msg = Invoke-Setup
+Report "codex-toml-by-hand-unchanged" (((Read-Text $ctoml) -ceq $byHandToml) -and (-not (Test-Path $cjson)) -and (-not (Test-Path "$ctoml.bak-agent-menu")) -and ($msg -like "*Codex hooks (SessionStart, SessionEnd) are already in $ctoml*")) $msg
+
+Use-Codex 'codex-toml-one'
+$oneToml = LF @'
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = 'powershell.exe -File "C:\fixture\restore-record.ps1" codex'
+'@
+Write-Text $ctoml $oneToml
+$msg = Invoke-Setup
+Report "codex-toml-one-adds-the-other" (((Read-Text $ctoml) -ceq ($oneToml + "`n`n" + (@(Get-RecordHookTomlBlock 'codex' (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') 'SessionStart' 10) -join "`n") + "`n")) -and ($msg -like "*Codex hooks (SessionStart) to $ctoml (SessionEnd was there already)*") -and ($msg -like '*trust the open-chat record''s hooks (SessionStart);*')) ((Read-Text $ctoml) + " | " + $msg)
+
+Use-Codex 'codex-other-file'
+$stopToml = LF @'
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "echo stop"
+'@
+Write-Text $ctoml $stopToml
+Write-Text $cjson $codexJsonFresh.Replace('{cmd}', $codexCmdJson)
+$msg = Invoke-Setup
+Report "codex-present-in-the-other-file" (((Read-Text $ctoml) -ceq $stopToml) -and ($msg -like "*Codex hooks (SessionStart, SessionEnd) are already in $cjson*")) $msg
+
+Use-Codex 'codex-toml-static'
+$staticToml = "[hooks]`nSessionStart = []`n"
+Write-Text $ctoml $staticToml
+$msg = Invoke-Setup
+Report "codex-toml-static-left-alone" (((Read-Text $ctoml) -ceq $staticToml) -and (-not (Test-Path $cjson)) -and ($msg -like "*WARNING: $ctoml declares hooks.SessionStart in a form setup cannot add to; the open-chat record's Codex hooks were not added - fix the file and run setup again*")) $msg
+
+# Line ends and indents: CRLF kept, the hook tables' key indent used, no final line end.
+$crlf = "[[hooks.Stop]]`r`n  [[hooks.Stop.hooks]]`r`n  type = `"command`"`r`n  command = `"echo stop`""
+$r = Add-TomlHookBlock $crlf 'SessionStart' @('[[hooks.SessionStart]]', '', '[[hooks.SessionStart.hooks]]', 'type = "command"', 'timeout = 10') '' 'restore-record\..* codex$'
+Report "codex-toml-crlf-indent" (($r.Status -eq 'added') -and ($r.Text -ceq ($crlf + "`r`n`r`n[[hooks.SessionStart]]`r`n`r`n[[hooks.SessionStart.hooks]]`r`n  type = `"command`"`r`n  timeout = 10`r`n"))) ($r.Text -replace "`r", '<CR>' -replace "`n", '<LF>')
 
 foreach ($k in $saved.Keys) {
     if ($null -ne $saved[$k]) { Set-Item -Path "Env:\$k" -Value $saved[$k] } else { Remove-Item -Path "Env:\$k" -ErrorAction SilentlyContinue }

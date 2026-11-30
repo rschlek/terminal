@@ -54,9 +54,9 @@ it is trusted once through `/hooks` in Codex.
 
 ## What setup changes
 
-Besides the agent-menu folder and Warp's tab configs, setup changes two files
-the user owns. It edits only its own lines and leaves everything else in the
-file as it was, writes only when something would change (so a second run
+Besides the agent-menu folder and Warp's tab configs, setup changes a few
+files the user owns. It edits only its own lines and leaves everything else in
+the file as it was, writes only when something would change (so a second run
 changes nothing), and the first time it changes a file it keeps a copy of the
 file as it was, next to it, as `<file>.bak-agent-menu`. `-Check` (`--check`)
 reports what it would do and changes nothing.
@@ -74,6 +74,28 @@ reports what it would do and changes nothing.
   left alone. Setup skips this when Claude Code's folder does not exist yet,
   and leaves a file that is not valid JSON alone with a warning. The plugin
   itself ships no hooks, so only people who set up the menu get them.
+- **Codex's settings**, in `CODEX_HOME`, by default `~/.codex`
+  (`%USERPROFILE%\.codex` on Windows). When its `config.toml` already
+  declares hooks inline (`[[hooks.<Event>]]` tables), setup appends a
+  `[[hooks.SessionStart]]` and a `[[hooks.SessionEnd]]` table there, after
+  the hook tables already in it, so Codex keeps one source of hooks (it warns
+  at every start when a `hooks.json` sits beside inline hooks). Otherwise it
+  appends one hook group to each event in `hooks.json`, creating that file if
+  it is missing. The timeouts are 10 seconds for SessionStart and 3 for
+  SessionEnd (the most Codex allows there). Codex takes one command string:
+  on Windows `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+  Bypass -File "<agent-menu folder>\restore-record.ps1" codex`, on macOS and
+  Linux `bash '<agent-menu folder>/restore-record.sh' codex`. An event that
+  already has a hook whose `command` (or `commandWindows`) names a
+  `restore-record.` script with the argument `codex` at the end, in either
+  file, is left alone. Setup skips this when Codex's folder does not exist
+  yet, and leaves a file it cannot add to safely alone with a warning.
+  **Codex runs a new or changed hook only after the user trusts it**: when
+  setup adds the hooks it prints an `ACTION:` line; in Codex, run `/hooks` and
+  trust both. The trust belongs to the hook's exact command, so a changed
+  path needs trusting again: if the agent-menu folder moves
+  (`AGENT_MENU_DIR`), setup still counts the old hooks as installed, so delete
+  them (see below) and run setup again, then trust the new ones in `/hooks`.
 - **Warp's settings**: `settings.toml` in `%LOCALAPPDATA%\warp\Warp\config`
   (Windows), `~/.warp` (macOS) or `${XDG_CONFIG_HOME:-~/.config}/warp-terminal`
   (Linux); `WARP_SETTINGS_FILE` points elsewhere. Setup sets
@@ -93,7 +115,12 @@ back):
    `restore-record.sh`, and an event's key if its list is then empty; or put
    back `settings.json.bak-agent-menu` if nothing else has changed since.
    Without the hooks no new chats are recorded, so none come back.
-2. To have Warp restore its own windows again, turn on Settings > Features >
+2. For Codex, delete the `[[hooks.SessionStart]]` / `[[hooks.SessionEnd]]`
+   tables (each with its `[[hooks.<Event>.hooks]]` table) in `config.toml`, or
+   the groups in `hooks.json`, whose command names `restore-record` with
+   `codex`; or put back the `.bak-agent-menu` copy if nothing else has changed
+   since.
+3. To have Warp restore its own windows again, turn on Settings > Features >
    "Restore windows, tabs, and panes on startup", or set
    `restore_session = true` under `[general]`. Setup never turns it back on
    itself: it cannot know whether it was on before, and
