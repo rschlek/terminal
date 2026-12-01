@@ -13,7 +13,8 @@
   changing nothing (same bytes, no duplicate, no new backup), -Check, the hooks already
   installed by hand
   (slash direction and case ignored), a settings file with other settings and hooks
-  (kept byte for byte), one event missing, a BOM with CRLF and tabs, a minified file,
+  (kept byte for byte), one event missing, an earlier setup's SessionStart timeout of 10
+  raised to 30 in place, a BOM with CRLF and tabs, a minified file,
   files that are not usable JSON, no Claude Code folder, each Warp case (true, false,
   missing key, no [general], a dotted key, CRLF, a comment, no file, an empty file), and
   Codex: no folder, no hooks.json, a hooks.json with other hooks, a config.toml with
@@ -109,7 +110,7 @@ $freshJson = LF @'
               "{path}",
               "claude"
             ],
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -151,7 +152,7 @@ $got = if (Test-Path $json) { Read-Text $json } else { '<none>' }
 Report "first-run-hooks-exact" ($got -ceq $freshJson.Replace('{path}', $hookPath)) $got
 $parsed = $got | ConvertFrom-Json
 $start = @($parsed.hooks.SessionStart); $end = @($parsed.hooks.SessionEnd)
-Report "first-run-hooks-parse" (($start.Count -eq 1) -and ($end.Count -eq 1) -and ($start[0].hooks[0].args[5] -ceq $hookPath) -and ($start[0].hooks[0].timeout -eq 10) -and ($end[0].hooks[0].timeout -eq 5) -and ($end[0].hooks[0].args[6] -ceq 'claude')) ""
+Report "first-run-hooks-parse" (($start.Count -eq 1) -and ($end.Count -eq 1) -and ($start[0].hooks[0].args[5] -ceq $hookPath) -and ($start[0].hooks[0].timeout -eq 30) -and ($end[0].hooks[0].timeout -eq 5) -and ($end[0].hooks[0].args[6] -ceq 'claude')) ""
 Report "first-run-hook-script-installed" (Test-Path -LiteralPath ($hookPath -replace '/', '\')) $hookPath
 Report "first-run-no-backup-of-new-file" (-not (Test-Path "$json.bak-agent-menu")) ""
 Report "first-run-warp-off" ((Read-Text $toml) -ceq $warpAfter) (Read-Text $toml)
@@ -198,7 +199,7 @@ function Get-HandJson([string]$Path) {
           }
         ]
       },
-      {"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","{path}","claude"],"timeout":10}]}
+      {"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","{path}","claude"],"timeout":30}]}
     ],
     "SessionEnd": [
       {"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","{path}","claude"],"timeout":5}]}
@@ -302,7 +303,7 @@ $expected = (LF @'
               "{path}",
               "claude"
             ],
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -352,6 +353,62 @@ Write-Text $json $half
 $msg = Invoke-Setup
 $p = (Read-Text $json) | ConvertFrom-Json
 Report "one-missing-adds-the-other" ((@($p.hooks.SessionStart).Count -eq 1) -and (@($p.hooks.SessionEnd).Count -eq 1) -and ($msg -like "*hooks (SessionEnd) to $json (SessionStart was there already)*")) $msg
+Report "one-missing-raises-the-old-timeout" (($p.hooks.SessionStart[0].hooks[0].timeout -eq 30) -and ($msg -like "*raised the open-chat record's Claude Code SessionStart hook timeout from 10 to 30 s in $json*")) $msg
+
+# --- 4b. Hooks from an earlier setup, SessionStart at 10 seconds (BOM, CRLF): setup raises
+# just that number to 30 and keeps every other byte; another hook's timeout and SessionEnd's
+# stay; a second run changes nothing.
+Use-Case 'old-timeout'
+Write-Text $toml "[general]`nrestore_session = false`n"
+$oldText = (LF @'
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "echo start", "timeout": 10 }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "{path}", "claude"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","{path}","claude"],"timeout":5}]}
+    ]
+  },
+  "model": "x"
+}
+'@).Replace('{path}', $hookPath).Replace("`n", "`r`n")
+$oldBytes = [byte[]](@(0xEF, 0xBB, 0xBF) + $utf8.GetBytes($oldText))
+[System.IO.File]::WriteAllBytes($json, $oldBytes)
+$cut = $oldText.LastIndexOf('"timeout": 10')
+$newText = $oldText.Substring(0, $cut) + '"timeout": 30' + $oldText.Substring($cut + '"timeout": 10'.Length)
+$newBytes = [Convert]::ToBase64String([byte[]](@(0xEF, 0xBB, 0xBF) + $utf8.GetBytes($newText)))
+$msg = Invoke-SetupCheck
+Report "old-timeout-check-changes-nothing" (((Read-Bytes $json) -ceq [Convert]::ToBase64String($oldBytes)) -and ($msg -like "*would raise the open-chat record's Claude Code SessionStart hook timeout from 10 to 30 s in $json*")) $msg
+$msg = Invoke-Setup
+Report "old-timeout-raised-in-place" ((Read-Bytes $json) -ceq $newBytes) (Read-Text $json)
+Report "old-timeout-backup-is-original" ((Read-Bytes "$json.bak-agent-menu") -ceq [Convert]::ToBase64String($oldBytes)) ""
+Report "old-timeout-reports" (($msg -like "*the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json*") -and ($msg -like "*raised the open-chat record's Claude Code SessionStart hook timeout from 10 to 30 s in $json*") -and ($msg -notlike '*added the open-chat*')) $msg
+$before = Read-Bytes $json; $t0 = (Get-Item $json).LastWriteTimeUtc
+$msg = Invoke-Setup
+Report "old-timeout-rerun-unchanged" (((Read-Bytes $json) -ceq $before) -and ((Get-Item $json).LastWriteTimeUtc -eq $t0) -and ($msg -notlike '*raise*') -and ($msg -like '*are already in*')) $msg
+# A timeout at or above 30, or none (the harness's default), is kept; a fraction below is raised.
+$hook = '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "powershell.exe", "args": ["-File", "' + $hookPath + '", "claude"]{t}}]}]}}'
+$r1 = Set-JsonHookTimeout $hook.Replace('{t}', ', "timeout": 45') 'SessionStart' $hookPath '' 30
+$r2 = Set-JsonHookTimeout $hook.Replace('{t}', '') 'SessionStart' $hookPath '' 30
+$r3 = Set-JsonHookTimeout $hook.Replace('{t}', ', "timeout": 9.5') 'SessionStart' $hookPath '' 30
+Report "timeout-high-or-missing-kept" (($r1.Status -eq 'kept') -and ($r1.Text -ceq $hook.Replace('{t}', ', "timeout": 45')) -and ($r2.Status -eq 'kept')) "$($r1.Status) $($r2.Status)"
+Report "timeout-fraction-raised" (($r3.Status -eq 'raised') -and ($r3.Text -ceq $hook.Replace('{t}', ', "timeout": 30')) -and ($r3.From -ceq '9.5')) "$($r3.Status) $($r3.Text)"
 
 # --- 5. Files the hooks cannot go into are left alone; the rest of setup still runs.
 foreach ($bad in @(@('invalid', '{"a": 1,,}', 'is not valid JSON'), @('array', '[1, 2]', 'is not a JSON object'), @('hooks-array', '{"hooks": []}', 'is not a JSON object'), @('event-object', '{"hooks": {"SessionEnd": {}}}', 'has a hooks entry that is not a list'))) {
@@ -419,9 +476,10 @@ Report "bom-crlf-tabs-parse-and-present" ((($text | ConvertFrom-Json).hooks.Sess
 $r = Add-JsonHookGroup '{"a":1}' 'SessionStart' $g10 $hookPath
 $expectMin = '{"a":1,"hooks": {"SessionStart": [{"hooks": [{"type": "command","command": "powershell.exe","args": ["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","' + $hookPath + '","claude"],"timeout": 10}]}]}}'
 Report "minified-stays-on-one-line" (($r.Text -ceq $expectMin) -and ((($r.Text | ConvertFrom-Json).hooks.SessionStart[0].hooks[0].args[5]) -ceq $hookPath)) $r.Text
-$r = Add-JsonHookGroup "{}`n" 'SessionStart' $g10 $hookPath
+$g30 = Get-RecordHookGroup 'claude' $hookPath 30
+$r = Add-JsonHookGroup "{}`n" 'SessionStart' $g30 $hookPath
 Report "empty-object" ($r.Text -ceq ($freshJson.Replace('{path}', $hookPath) -split "`n    \],`n    `"SessionEnd`"")[0] + "`n    ]`n  }`n}`n") $r.Text
-$r = Add-JsonHookGroup "{`n  `"hooks`": {`n    `"SessionStart`": []`n  }`n}`n" 'SessionStart' $g10 $hookPath
+$r = Add-JsonHookGroup "{`n  `"hooks`": {`n    `"SessionStart`": []`n  }`n}`n" 'SessionStart' $g30 $hookPath
 Report "empty-event-list" (($r.Status -eq 'added') -and ($r.Text -ceq ($freshJson.Replace('{path}', $hookPath) -split "`n    \],`n    `"SessionEnd`"")[0] + "`n    ]`n  }`n}`n")) $r.Text
 $r = Add-JsonHookGroup "{`n  `"hooks`": {`n    `"SessionStart`": [`n      {`"hooks`": [{`"type`": `"command`", `"command`": `"bash '$hookPath' claude`"}]}`n    ]`n  }`n}`n" 'SessionStart' $g10 $hookPath
 Report "present-in-a-command-string" ($r.Status -eq 'present') $r.Status

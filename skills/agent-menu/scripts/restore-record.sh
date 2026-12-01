@@ -17,8 +17,10 @@
 # (CLAUDE_PID for Claude Code, else the nearest claude or codex ancestor) has a Warp process
 # above it and no other claude or codex process in between (a chat started from inside
 # another chat's tool is skipped), and for Claude Code it is not a print session
-# (CLAUDE_CODE_ENTRYPOINT sdk-*, or CLAUDE_CODE_SESSION_ATTENDED=0). The ancestry comes from
-# one `ps` snapshot walked in awk. The record keeps the folder, the agent-menu entry
+# (CLAUDE_CODE_ENTRYPOINT sdk-*, or CLAUDE_CODE_SESSION_ATTENDED=0). The ancestry is walked
+# from the hook's parent up to the first Warp process, one `ps -p` call per process, so a walk
+# reads the few processes on the chain, not the whole process table. The record keeps the
+# folder, the agent-menu entry
 # (AGENT_MENU_ENTRY, set by the agent menu; the harness name when unset) and mode
 # (AGENT_MENU_MODE), the first and last start, the chat and Warp process ids with their
 # start times, and the end. A record that exists already (a resume or a compaction keeps
@@ -39,6 +41,10 @@
 #   AGENT_MENU_RECORD_ANCESTRY   tests only: a file standing in for the process ancestry, one
 #                                `<pid><TAB><name><TAB><start><TAB><args>` line per process
 #                                from the hook's parent upward
+#   AGENT_MENU_RECORD_PROCESSES  tests only: a file standing in for the process table, one
+#                                `<pid><TAB><parent pid><TAB><name><TAB><start><TAB><args>`
+#                                line per process, the first line being the hook's own
+#                                process; the walk runs on it as on `ps`
 # Git Bash on Windows has no usable `ps -o`, so there the ancestry is empty and nothing is
 # recorded; Windows uses restore-record.ps1.
 #
@@ -54,6 +60,7 @@
 
 harness="${1:-}"
 TAB="$(printf '\t')"
+US="$(printf '\037')"
 KEYS="version session_id harness folder entry mode first_start last_start last_start_source chat_pid chat_start warp_pid warp_start end end_reason"
 outcome=""
 
@@ -108,7 +115,8 @@ write_record() {
   mv -f "$tmp" "$1/$2.json" || { rm -f "$tmp"; return 1; }
 }
 
-# --- The ancestry, one line per process from the hook's parent upward:
+# --- The ancestry, one line per process from the hook's parent up to the first Warp process
+# (at most 64):
 # <pid> TAB <kind: claude | codex | warp | -> TAB <wrapper: w for node or bun, else -> TAB <start>
 #   TAB <server: s for Codex's shared background server, else ->
 # A node or bun process counts as an agent when its arguments name the agent's package. The
@@ -133,26 +141,58 @@ function server(args,   w) {
   return (w[2] == "app-server") ? "s" : "-"
 }
 '
+AWK_LINE='NF >= 2 { s = $3; if (s == "") s = "-"; print $1 "\t" kind($2, $4) "\t" wrap($2) "\t" s "\t" server($4) }'
+
+# proc_info <pid>: P_PARENT, P_NAME, P_START and P_ARGS for one process (the name is the first
+# word of its arguments); exit 1 when it is not running. One `ps` call for that process alone,
+# or its line in the AGENT_MENU_RECORD_PROCESSES table in tests.
+proc_info() {
+  local line w1 w2 w3 w4 w5
+  if [ -n "${AGENT_MENU_RECORD_PROCESSES:-}" ]; then
+    line="$(awk -F "$TAB" -v p="$1" -v us="$US" '$1 == p { print $2 us $3 us $4 us $5; exit }' "$AGENT_MENU_RECORD_PROCESSES" 2>/dev/null)"
+    [ -n "$line" ] || return 1
+    IFS="$US" read -r P_PARENT P_NAME P_START P_ARGS <<EOF
+$line
+EOF
+    [ -n "$P_START" ] || P_START=-
+  else
+    line="$(ps -o ppid= -o lstart= -o args= -p "$1" 2>/dev/null)" || return 1
+    read -r P_PARENT w1 w2 w3 w4 w5 P_ARGS <<EOF
+$line
+EOF
+    P_START="$w1 $w2 $w3 $w4 $w5"
+    P_NAME="${P_ARGS%% *}"
+  fi
+  [[ "$P_PARENT" =~ ^[0-9]+$ ]]
+}
+# is_warp <name> <args>: exit 0 when the process is Warp, by the rule kind() applies.
+is_warp() {
+  local n="${1##*/}"
+  n="${n##*\\}"
+  case "$n" in [Ww][Aa][Rr][Pp]*) return 0 ;; esac
+  case "$2" in *.app/Contents/MacOS/*) case "$2" in *[Ww][Aa][Rr][Pp]*) return 0 ;; esac ;; esac
+  return 1
+}
 ancestry() {
   if [ -n "${AGENT_MENU_RECORD_ANCESTRY:-}" ]; then
-    awk -F "$TAB" "$AWK_KIND"'
-      NF >= 2 { s = $3; if (s == "") s = "-"; print $1 "\t" kind($2, $4) "\t" wrap($2) "\t" s "\t" server($4) }' "$AGENT_MENU_RECORD_ANCESTRY"
+    awk -F "$TAB" "$AWK_KIND$AWK_LINE" "$AGENT_MENU_RECORD_ANCESTRY"
     return
   fi
-  ps -A -o pid= -o ppid= -o lstart= -o args= 2>/dev/null | awk -v start="$PPID" "$AWK_KIND"'
-    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
-      pid = $1; ppid[pid] = $2; ls[pid] = $3 " " $4 " " $5 " " $6 " " $7
-      a = ""; for (i = 8; i <= NF; i++) a = a (i > 8 ? " " : "") $i; args[pid] = a
-    }
-    END {
-      p = start
-      for (n = 0; n < 64 && (p in ppid); n++) {
-        split(args[p], w, " ")
-        print p "\t" kind(w[1], args[p]) "\t" wrap(w[1]) "\t" ls[p] "\t" server(args[p])
-        if (ppid[p] == p || ppid[p] == 0) break
-        p = ppid[p]
-      }
-    }'
+  local p="$PPID" n=0 lines=""
+  if [ -n "${AGENT_MENU_RECORD_PROCESSES:-}" ]; then
+    p="$(awk -F "$TAB" '$1 ~ /^[0-9]+$/ { print $1; exit }' "$AGENT_MENU_RECORD_PROCESSES" 2>/dev/null)"
+    proc_info "$p" || return 0
+    p="$P_PARENT"
+  fi
+  while [ "$n" -lt 64 ] && proc_info "$p"; do
+    lines="$lines$p$TAB$P_NAME$TAB$P_START$TAB$P_ARGS
+"
+    n=$((n + 1))
+    is_warp "$P_NAME" "$P_ARGS" && break
+    if [ "$P_PARENT" = "$p" ] || [ "$P_PARENT" = 0 ]; then break; fi
+    p="$P_PARENT"
+  done
+  printf '%s' "$lines" | awk -F "$TAB" "$AWK_KIND$AWK_LINE"
 }
 # iso_time <start>: REPLY = the start as UTC ISO-8601 (an ISO value is kept as it is).
 iso_time() {

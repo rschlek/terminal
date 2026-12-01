@@ -63,7 +63,7 @@ reports what it would do and changes nothing.
 
 - **Claude Code's settings**: `settings.json` in `CLAUDE_CONFIG_DIR`, by
   default `~/.claude` (`%USERPROFILE%\.claude` on Windows). Setup appends one
-  hook group to `hooks.SessionStart` (timeout 10 seconds) and one to
+  hook group to `hooks.SessionStart` (timeout 30 seconds) and one to
   `hooks.SessionEnd` (timeout 5 seconds). Each runs the record script in the
   agent-menu folder with `claude` as its argument, in exec form (`command`
   plus `args`, so no shell quoting): on Windows `powershell.exe` with
@@ -71,7 +71,11 @@ reports what it would do and changes nothing.
   <agent-menu folder>/restore-record.ps1 claude`, on macOS and Linux `bash`
   with `<agent-menu folder>/restore-record.sh claude`. An event that already
   has a hook naming that script, in any letter case or slash direction, is
-  left alone. Setup skips this when Claude Code's folder does not exist yet,
+  left alone, except that a SessionStart timeout below 30 seconds (earlier
+  setups wrote 10) is raised to 30, that number alone, with its own report
+  line: when several chats start at once, as at a restore after Warp starts,
+  each run can take many times its usual second. Setup skips this when Claude
+  Code's folder does not exist yet,
   and leaves a file that is not valid JSON alone with a warning. The plugin
   itself ships no hooks, so only people who set up the menu get them.
 - **Codex's settings**, in `CODEX_HOME`, by default `~/.codex`
@@ -82,7 +86,10 @@ reports what it would do and changes nothing.
   at every start when a `hooks.json` sits beside inline hooks). Otherwise it
   appends one hook group to each event in `hooks.json`, creating that file if
   it is missing. The timeouts are 10 seconds for SessionStart and 3 for
-  SessionEnd (the most Codex allows there). Codex takes one command string:
+  SessionEnd (the most Codex allows there). SessionStart stays at 10: Codex
+  sends it with a chat's first prompt, so restored chats do not run it
+  together, and a changed timeout would need trusting again (below). Codex
+  takes one command string:
   on Windows `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
   Bypass -File "<agent-menu folder>\restore-record.ps1" codex`, on macOS and
   Linux `bash '<agent-menu folder>/restore-record.sh' codex`. An event that

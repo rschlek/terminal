@@ -6,12 +6,14 @@
   without it), chats with no Warp process above them, chats started inside another
   chat and print sessions are skipped, a Codex chat is recorded from its own codex.exe
   and one in Codex's shared background server is skipped, two SessionEnds at once never
-  share a file, and bad input exits 0 with no file.
+  share a file, bad input exits 0 with no file, and the walk over the process table stops
+  at the first Warp process, at a reused process id, at a missing parent and after 64 steps.
 
 .DESCRIPTION
   Everything runs in a temp folder: AGENT_MENU_DIR points into it, and the process
-  ancestry comes from a fixture file (AGENT_MENU_RECORD_ANCESTRY), so no real chat,
-  Warp process or record is touched. Each case runs the script the way a harness
+  ancestry comes from a fixture file (AGENT_MENU_RECORD_ANCESTRY), or the process table
+  the walk runs on does (AGENT_MENU_RECORD_PROCESSES), so no real chat, Warp process or
+  record is touched. Each case runs the script the way a harness
   does, in a new powershell.exe with the hook JSON on stdin.
   Run under Windows PowerShell 5.1: powershell -NoProfile -File test-restore-record.ps1
 #>
@@ -51,7 +53,7 @@ $warpChain = New-Ancestry 'warp-chain' @(
 
 # Run the script like a harness: a new powershell.exe, the hook JSON on stdin, a clean set
 # of markers. Start-Record returns the process; Wait-Record its exit code and output.
-$clearVars = 'CLAUDE_PID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED', 'AGENT_MENU_ENTRY', 'AGENT_MENU_MODE', 'AGENT_MENU_RECORD_LOG'
+$clearVars = 'CLAUDE_PID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ATTENDED', 'AGENT_MENU_ENTRY', 'AGENT_MENU_MODE', 'AGENT_MENU_RECORD_LOG', 'AGENT_MENU_RECORD_PROCESSES'
 function Start-Record([string]$Payload, [string]$Harness = 'claude', [hashtable]$Vars = @{}, [string]$Ancestry = $warpChain) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe', ("-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$record`" $Harness")
     $psi.UseShellExecute = $false
@@ -60,7 +62,7 @@ function Start-Record([string]$Payload, [string]$Harness = 'claude', [hashtable]
     $psi.RedirectStandardError = $true
     foreach ($v in $clearVars) { $psi.EnvironmentVariables.Remove($v) }
     $psi.EnvironmentVariables['AGENT_MENU_DIR'] = $menuDir
-    $psi.EnvironmentVariables['AGENT_MENU_RECORD_ANCESTRY'] = $Ancestry
+    if ($Ancestry) { $psi.EnvironmentVariables['AGENT_MENU_RECORD_ANCESTRY'] = $Ancestry } else { $psi.EnvironmentVariables.Remove('AGENT_MENU_RECORD_ANCESTRY') }
     foreach ($k in $Vars.Keys) { $psi.EnvironmentVariables[$k] = $Vars[$k] }
     $p = [System.Diagnostics.Process]::Start($psi)
     $bytes = $utf8.GetBytes($Payload)
@@ -254,6 +256,67 @@ Report "unknown-harness-ignored" ((Test-Quiet $r) -and -not (Test-Path (Join-Pat
 $log = Join-Path $WorkDir 'record.log'
 [void](Invoke-Record (Start-Payload 's-logged') 'claude' @{ AGENT_MENU_RECORD_LOG = $log } $nested)
 Report "debug-log-says-why" ((Test-Path $log) -and ([System.IO.File]::ReadAllText($log) -like '*SessionStart s-logged skipped: nested under claude.exe 200*')) $(if (Test-Path $log) { [System.IO.File]::ReadAllText($log) })
+
+# --- 9. The walk over the process table (AGENT_MENU_RECORD_PROCESSES: one
+# `<pid> TAB <parent pid> TAB <name> TAB <start> TAB <args>` line per process, the first being
+# the hook's own), the same walk the live table gets.
+function Invoke-Walk([string]$Payload, [string]$Table, [string]$Harness = 'claude', [hashtable]$Vars = @{}) {
+    $v = @{ AGENT_MENU_RECORD_PROCESSES = $Table }
+    foreach ($k in $Vars.Keys) { $v[$k] = $Vars[$k] }
+    return Invoke-Record $Payload $Harness $v ''
+}
+# Above the first Warp sit another claude and another Warp: CLAUDE_PID names that claude, and
+# the walk never reaches it, so the chat is the nearest claude under the first Warp.
+$table = New-Ancestry 'table-warp' @(
+    "90`t100`tpowershell.exe`t2026-12-01T10:00:03.000Z`t",
+    "100`t200`tbash.exe`t2026-12-01T10:00:02.000Z`t",
+    "200`t300`tclaude.exe`t2026-12-01T10:00:01.500Z`t",
+    "300`t400`tpowershell.exe`t2026-12-01T10:00:01.000Z`t",
+    "400`t450`twarp.exe`t2026-12-01T09:00:00.250Z`t",
+    "450`t500`tclaude.exe`t2026-12-01T08:00:00.000Z`t",
+    "500`t4`twarp.exe`t2026-12-01T07:00:00.000Z`t",
+    "4`t0`tSystem`t`t")
+$r = Invoke-Walk (Start-Payload 'w-chain') $table
+$rec = Get-Record 'w-chain'
+$ok = (Test-Quiet $r) -and $null -ne $rec -and $rec.chat_pid -eq 200 -and $rec.chat_start -ceq '2026-12-01T10:00:01.500Z' -and
+      $rec.warp_pid -eq 400 -and $rec.warp_start -ceq '2026-12-01T09:00:00.250Z'
+Report "walk-records-chain" $ok "exit $($r.Exit) out [$($r.Out)] $($rec.chat_pid) $($rec.warp_pid)"
+$r = Invoke-Walk (Start-Payload 'w-stop') $table 'claude' @{ CLAUDE_PID = '450' }
+$rec = Get-Record 'w-stop'
+Report "walk-stops-at-first-warp" ((Test-Quiet $r) -and $rec.chat_pid -eq 200 -and $rec.warp_pid -eq 400) "$($rec.chat_pid) $($rec.warp_pid)"
+# A parent that started after its child is a reused process id: the walk stops, no Warp is found.
+$r = Invoke-Walk (Start-Payload 'w-reused') (New-Ancestry 'table-reused' @(
+    "90`t100`tpowershell.exe`t2026-12-01T10:00:03.000Z`t",
+    "100`t200`tbash.exe`t2026-12-01T10:00:02.000Z`t",
+    "200`t300`tclaude.exe`t2026-12-01T10:00:01.500Z`t",
+    "300`t400`tpowershell.exe`t2026-12-01T10:30:00.000Z`t",
+    "400`t4`twarp.exe`t2026-12-01T09:00:00.250Z`t"))
+Report "walk-stops-at-reused-pid" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 'w-reused.json'))) ""
+# A parent that is not running (not in the table) ends the walk, as does a process that is its own parent.
+$r = Invoke-Walk (Start-Payload 'w-orphan') (New-Ancestry 'table-orphan' @(
+    "90`t100`tpowershell.exe`t2026-12-01T10:00:03.000Z`t", "100`t200`tbash.exe`t2026-12-01T10:00:02.000Z`t",
+    "200`t999`tclaude.exe`t2026-12-01T10:00:01.500Z`t", "400`t4`twarp.exe`t2026-12-01T09:00:00.250Z`t"))
+$r2 = Invoke-Walk (Start-Payload 'w-self') (New-Ancestry 'table-self' @(
+    "90`t100`tpowershell.exe`t2026-12-01T10:00:03.000Z`t", "100`t200`tbash.exe`t2026-12-01T10:00:02.000Z`t",
+    "200`t200`tclaude.exe`t2026-12-01T10:00:01.500Z`t"))
+Report "walk-stops-at-missing-parent" ((Test-Quiet $r) -and (Test-Quiet $r2) -and -not (Test-Path (Join-Path $chats 'w-orphan.json')) -and -not (Test-Path (Join-Path $chats 'w-self.json'))) ""
+# At most 64 processes above the hook: a Warp 64th is found, a Warp 65th is not.
+function New-LongTable([string]$Name, [int]$Between) {
+    $lines = @("90`t100`tpowershell.exe`t`t", "100`t1000`tclaude.exe`t`t")
+    for ($i = 0; $i -lt $Between; $i++) { $lines += "$(1000 + $i)`t$(1001 + $i)`tcmd.exe`t`t" }
+    $lines += "$(1000 + $Between)`t4`twarp.exe`t`t"
+    return (New-Ancestry $Name $lines)
+}
+$r = Invoke-Walk (Start-Payload 'w-64') (New-LongTable 'table-64' 62)
+$r2 = Invoke-Walk (Start-Payload 'w-65') (New-LongTable 'table-65' 63)
+Report "walk-stops-after-64" ((Test-Quiet $r) -and (Test-Quiet $r2) -and (Get-Record 'w-64').warp_pid -eq 1062 -and -not (Test-Path (Join-Path $chats 'w-65.json'))) "$((Get-Record 'w-64').warp_pid)"
+# The table's arguments reach the Codex server check, as an injected ancestry's do.
+$r = Invoke-Walk (Codex-Start 'w-cx-server') (New-Ancestry 'table-cx-server' @(
+    "590`t600`tpowershell.exe`t2026-11-30T10:10:01.000Z`t", "600`t610`tcmd.exe`t2026-11-30T10:10:00.000Z`t",
+    "610`t510`tcodex.exe`t2026-11-30T10:05:00.000Z`tC:\x\codex.exe app-server --managed-daemon",
+    "510`t530`tcodex.exe`t2026-11-30T10:00:01.000Z`t", "530`t540`tpowershell.exe`t2026-11-30T09:59:00.000Z`t",
+    "540`t4`twarp.exe`t2026-11-30T09:00:00.125Z`t")) 'codex'
+Report "walk-codex-server-skipped" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 'w-cx-server.json'))) ""
 
 Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
 if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }
