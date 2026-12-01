@@ -60,17 +60,22 @@ overwritten.
 - **The open-chat record's hooks** in each harness's own settings. Today that
   is Claude Code: `settings.json` in `CLAUDE_CONFIG_DIR` (default `~/.claude`,
   `%USERPROFILE%\.claude` on Windows), skipped with a note while that folder
-  does not exist. One group is appended to `hooks.SessionStart` (timeout 10)
+  does not exist. One group is appended to `hooks.SessionStart` (timeout 30)
   and one to `hooks.SessionEnd` (timeout 5), creating `hooks` or the event key
   when missing:
   `{"hooks": [{"type": "command", "command": "powershell.exe", "args":
   ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-  "<menu folder>/restore-record.ps1", "claude"], "timeout": 10}]}` on Windows
+  "<menu folder>/restore-record.ps1", "claude"], "timeout": 30}]}` on Windows
   (the path with forward slashes), and `"command": "bash", "args": ["<menu
   folder>/restore-record.sh", "claude"]` on macOS and Linux. An event counts as
   done when any string in its list holds the script path, compared without
   regard to letter case or slash direction, so a hook added by hand is not
-  duplicated. A file that is not UTF-8, not valid JSON, or whose `hooks` (or
+  duplicated. When the SessionStart hook is there with a numeric `timeout`
+  below 30 (setup wrote 10 before), that number alone is raised to 30, so
+  several chats starting at once (a restore after Warp starts) do not run out
+  of time; a hook with no `timeout` has Claude Code's default and is left
+  alone (`Set-JsonHookTimeout`, `json_raise_hook_timeout`). SessionEnd keeps
+  5. A file that is not UTF-8, not valid JSON, or whose `hooks` (or
   event) has the wrong type is left alone with a `WARNING` line. The harnesses
   and their files are listed in one place (`Get-RecordHookTargets`,
   `record_hook_targets`); another harness is one more entry there.
@@ -91,7 +96,10 @@ overwritten.
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
   "<menu folder>\restore-record.ps1" codex` (a TOML literal string, `'...'`) on
   Windows, `bash '<menu folder>/restore-record.sh' codex` on macOS and Linux;
-  timeouts 10 (SessionStart) and 3 (SessionEnd, Codex's maximum there). An
+  timeouts 10 (SessionStart) and 3 (SessionEnd, Codex's maximum there), and an
+  installed Codex hook's timeout is never changed: Codex sends SessionStart with
+  a chat's first prompt, so restored chats do not run it together, and the
+  timeout is part of the hash its trust is tied to. An
   event counts as done when a `command`, `command_windows` or `commandWindows`
   string under it, in either file, names a `restore-record.` script and ends
   in ` codex`. Codex runs a new or changed hook only once the user trusts it in
@@ -113,7 +121,8 @@ record's Claude Code hooks (SessionStart, SessionEnd) to <file>` or `... are
 already in <file>` (the same for `Codex`, which adds `ACTION: in Codex, run
 /hooks and trust the open-chat record's hooks (SessionStart, SessionEnd);
 Codex skips a new or changed hook until it is trusted`), `saved the previous
-<file> as <file>.bak-agent-menu`, and
+<file> as <file>.bak-agent-menu`, `raised the open-chat record's Claude Code
+SessionStart hook timeout from 10 to 30 s in <file>`, and
 `turned off Warp's own session restore (restore_session under [general]) in
 <file>; restart Warp if it does not pick the change up` or `... is already off
 in <file>`.
@@ -600,7 +609,9 @@ setup changes, with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `WARP_SETTINGS_FILE`,
 text), a second
 run (same bytes, same file, no duplicate, no new backup), `-Check`, hooks
 installed by hand (other letter case and slashes), a file with other settings
-and hooks kept byte for byte, one event missing, a BOM with CRLF and tabs, a
+and hooks kept byte for byte, one event missing, an earlier setup's
+SessionStart timeout of 10 raised to 30 in place (and a higher one, or none,
+kept), a BOM with CRLF and tabs, a
 minified file, files that are not usable JSON, no Claude Code folder, the
 Codex cases (no folder; no `hooks.json`, with a `config.toml` holding only
 trust state; a `hooks.json` with other hooks; a `config.toml` with inline hooks,
@@ -616,7 +627,13 @@ open-chat record scripts: they feed fake hook input on stdin, with
 and check the record file for a start, a resume and a compaction, an end, a
 new session id in the same chat, the entry marker, the skipped cases (no Warp,
 nested, print session), a Codex chat from its own codex process and one in Codex's
-shared background server, SessionEnds at once, and bad input.
+shared background server, SessionEnds at once, and bad input. With
+`AGENT_MENU_RECORD_PROCESSES` (test-only) standing in for the process table
+instead, they check the walk the live hook runs: from the hook up to the first
+Warp process only, stopping at a parent that started after its child (a reused
+process id, Windows), at a parent that is not running, and after 64 steps; the
+bash suite also puts a stub `ps` first in `PATH` to check that the walk asks for
+one process at a time.
 
 `tests/test-restore-due.ps1` and `tests/test-restore-due.sh` cover the selector on
 fixture records in a temp folder: each kind of close (a single X, a quit, a window
