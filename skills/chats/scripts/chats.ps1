@@ -21,6 +21,13 @@
   with the record's chat_pid whose start time is within 2 s of chat_start (a missing start
   matches on the id alone). That is the agent menu's Resume "(open)" mark, except that the
   chat this script runs under counts too; it is marked "(this chat)".
+  A chat is open too when a live process's command line resumes its session id (Claude Code:
+  the whole id after --resume or -r, or --resume=<id>; Codex: the whole id as an argument
+  after `resume`), whatever its record says, unless that process is the chat process of
+  another chat's newest record (the tab moved on after a /clear or an in-chat /resume). This
+  catches a reopened chat whose record was not updated: a Claude Code SessionStart hook that
+  did not run, or a Codex chat, which is recorded only at its first prompt. Its title starts
+  with "(record not updated)".
 
   DUE. restore-due's verdict against the current Warp, the nearest Warp process above this
   script, with -LatestOnly while no restore has run yet (no restore-state.txt), as the menu's
@@ -58,7 +65,8 @@
   help   This usage. Exit 0.
 
   Environment (tests only), besides the agent menu's own (AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR,
-  CLAUDE_CONFIG_DIR, AGENT_MENU_ANCESTRY, AGENT_MENU_PROCESS_SNAPSHOT, AGENT_MENU_OPEN_LINK):
+  CLAUDE_CONFIG_DIR, AGENT_MENU_ANCESTRY, AGENT_MENU_PROCESS_SNAPSHOT, AGENT_MENU_OPEN_LINK; a
+  snapshot line may carry the process's command line as a fourth field):
     CHATS_WARP_LOCK        the mutex name the link check probes instead of Warp's
     CHATS_WARP_PROCESSES   a file standing in for the Warp processes, one
                            `<pid><TAB><name><TAB><parent pid>` line per process
@@ -112,10 +120,90 @@ foreach ($f in 'agent-config.ps1', 'restore-due.ps1', 'restore-open.ps1') {
 . ([IO.Path]::Combine($script:ChatsMenuScripts, 'restore-due.ps1'))
 . ([IO.Path]::Combine($script:ChatsMenuScripts, 'restore-open.ps1'))
 
+# --- The process table: one CIM Win32_Process query, as agent-config's Get-ProcessSnapshot
+# takes it (@{ <pid> = @{ Parent; StartMs } }), each process with its CommandLine too ($null
+# when Windows withholds it). AGENT_MENU_PROCESS_SNAPSHOT stands in for it as for the menu; an
+# optional fourth field there is the command line.
+function Get-ChatsProcesses {
+    if ($env:AGENT_MENU_PROCESS_SNAPSHOT) {
+        $snap = Get-ProcessSnapshot
+        foreach ($line in [IO.File]::ReadAllLines($env:AGENT_MENU_PROCESS_SNAPSHOT)) {
+            $f = $line.Split([char]9, 4)
+            if ($f.Count -eq 4 -and $f[0] -match '^\d+$' -and $snap.ContainsKey([int64]$f[0])) { $snap[[int64]$f[0]].CommandLine = $f[3] }
+        }
+        return $snap
+    }
+    $snap = @{}
+    foreach ($p in Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate, CommandLine) {
+        $start = $null
+        if ($p.CreationDate) { $start = ConvertTo-UnixMs $p.CreationDate.ToUniversalTime() }
+        $snap[[int64]$p.ProcessId] = @{ Parent = [int64]$p.ParentProcessId; StartMs = $start; CommandLine = $p.CommandLine }
+    }
+    return $snap
+}
+
+# The arguments of a command line: split at whitespace outside double quotes, the quotes
+# dropped. Close enough to how Windows programs split theirs for finding a session id.
+function Split-ChatsCommandLine([string]$Line) {
+    $out = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($m in [regex]::Matches($Line, '(?:"[^"]*"|[^\s"]+)+')) { $out.Add($m.Value.Replace('"', '')) }
+    return , $out.ToArray()
+}
+
+# Whether a command line's arguments resume a chat: for Claude Code the whole id after
+# --resume or -r (or in --resume=<id>), for Codex the whole id as any argument after `resume`.
+function Test-ResumesChat([string[]]$Argv, [string]$Harness, [string]$Id) {
+    if ($Harness -ceq 'claude') {
+        for ($i = 0; $i -lt $Argv.Count; $i++) {
+            if ($Argv[$i] -ceq "--resume=$Id") { return $true }
+            if (($Argv[$i] -ceq '--resume' -or $Argv[$i] -ceq '-r') -and $i + 1 -lt $Argv.Count -and $Argv[$i + 1] -ceq $Id) { return $true }
+        }
+    } elseif ($Harness -ceq 'codex') {
+        $after = $false
+        foreach ($a in $Argv) {
+            if ($after -and $a -ceq $Id) { return $true }
+            if ($a -ceq 'resume') { $after = $true }
+        }
+    }
+    return $false
+}
+
+# Open by command line. A live process whose command line resumes a chat's session id runs
+# that chat even when the record does not show it: Claude Code's SessionStart hook may not
+# have updated the record, and Codex records a chat only at its first prompt. Such a chat is
+# open (chats_open, chats_resumed; chats_self when the process is in -Chain). A process that
+# is the chat process of another chat's newest record does not count: that tab moved on to the
+# other chat (a /clear or an in-chat /resume keeps the command line it started with).
+function Set-ResumedChats($Records, $Snap, $Chain) {
+    $claims = @($Records | Where-Object { $null -eq $_.superseded_by -and $null -ne $_.chat_pid })
+    foreach ($r in $Records) {
+        if ($r.chats_open -or ($r.harness -cne 'claude' -and $r.harness -cne 'codex')) { continue }
+        $id = [string]$r.session_id
+        if (-not $id) { continue }
+        foreach ($procPid in @($Snap.Keys)) {
+            $p = $Snap[$procPid]
+            $line = [string]$p.CommandLine
+            if (-not $line.Contains($id)) { continue }
+            if (-not (Test-ResumesChat (Split-ChatsCommandLine $line) $r.harness $id)) { continue }
+            $other = $false
+            foreach ($c in $claims) {
+                if ($c.session_id -cne $id -and (Test-SameProcess $c.chat_pid $c.chat_start_ms $procPid $p.StartMs)) { $other = $true; break }
+            }
+            if ($other) { continue }
+            $r.chats_open = $true
+            $r.chats_resumed = $true
+            foreach ($a in $Chain) {
+                if (Test-SameProcess $procPid $p.StartMs $a.Pid $a.StartMs) { $r.chats_self = $true; break }
+            }
+        }
+    }
+}
+
 # --- The chats: every record with its verdict, plus open and this-chat marks, and the Warp
 # this script runs in.
 #   @{ Warp = @{ Pid; StartMs; Start } or $null; Records = <records, first-start order> }
-# Each record gets chats_open, chats_self and chats_state ('open', 'due' or '').
+# Each record gets chats_open, chats_self, chats_resumed (open by command line only) and
+# chats_state ('open', 'due' or '').
 function Get-ChatsContext {
     $chain = @(Get-MenuAncestry)
     # The nearest Warp above, by restore-open's rule (Get-MenuWarp), from the same walk.
@@ -137,13 +225,14 @@ function Get-ChatsContext {
     foreach ($r in $ordered) {
         $r | Add-Member -NotePropertyName chats_open -NotePropertyValue $false -Force
         $r | Add-Member -NotePropertyName chats_self -NotePropertyValue $false -Force
+        $r | Add-Member -NotePropertyName chats_resumed -NotePropertyValue $false -Force
         $r | Add-Member -NotePropertyName chats_state -NotePropertyValue '' -Force
     }
-    # Open: as agent-config's Get-OpenChatIds decides it, from one process snapshot, except that
-    # a chat in this script's own ancestry is open too (and is this chat).
-    $live = @($ordered | Where-Object { $null -eq $_.superseded_by -and $null -eq $_.end_ms -and $null -ne $_.chat_pid })
-    if ($live.Count -gt 0) {
-        $snap = Get-ProcessSnapshot
+    if ($ordered.Count -gt 0) {
+        $snap = Get-ChatsProcesses
+        # Open: as agent-config's Get-OpenChatIds decides it, from one process snapshot, except
+        # that a chat in this script's own ancestry is open too (and is this chat).
+        $live = @($ordered | Where-Object { $null -eq $_.superseded_by -and $null -eq $_.end_ms -and $null -ne $_.chat_pid })
         foreach ($r in $live) {
             $chatPid = [int64]$r.chat_pid
             foreach ($a in $chain) {
@@ -152,6 +241,8 @@ function Get-ChatsContext {
             $alive = $snap.ContainsKey($chatPid) -and (Test-SameProcess $chatPid $r.chat_start_ms $chatPid $snap[$chatPid].StartMs)
             if ($alive -or $r.chats_self) { $r.chats_open = $true }
         }
+        # And open when a live process's command line resumes the chat.
+        Set-ResumedChats $ordered $snap $chain
     }
     foreach ($r in $ordered) {
         if ($r.chats_open) { $r.chats_state = 'open' }
@@ -199,6 +290,7 @@ function Invoke-ChatsList([string[]]$Rest) {
         foreach ($r in $ctx.Records) {
             if ($r.chats_state -cne $state) { continue }
             $title = Get-ChatTitle $config $r
+            if ($r.chats_resumed) { $title = "(record not updated) $title" }
             if ($r.chats_self) { $title = "(this chat) $title" }
             Write-ChatsLine ("{0}`t{1}`t{2}`t{3}`t{4}" -f $state, $r.harness, $r.session_id, $r.folder, $title)
             $n++

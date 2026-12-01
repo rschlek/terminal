@@ -39,8 +39,26 @@ menu's Resume list:
 One difference: the menu never marks the chat in its own tab, while `list`
 counts the chat the script runs under as open (it is, after all) and marks it
 `(this chat)`. That chat is found by walking the script's own parent processes.
-On Windows the snapshot is CIM `Win32_Process`; elsewhere one `ps -A` call. Git
-Bash's `ps` has no `-o`, so under Git Bash nothing is open and no Warp is found.
+
+A chat is also open, whatever its record says, when a live process's command
+line resumes its session id:
+
+- Claude Code: the whole id right after `--resume` or `-r`, or in
+  `--resume=<id>`;
+- Codex: the whole id as any argument after `resume`.
+
+This catches a reopened chat whose record still shows the process from before:
+a Claude Code SessionStart hook that did not update the record, or a Codex chat,
+which is recorded only at its first prompt. Without it, `list` would call such a
+chat due and `restore` would open a second copy. A process that is the chat
+process of another chat's newest record does not count, since a /clear or an
+in-chat /resume moves a tab to another chat but keeps the command line it started
+with. Such a chat's title starts with `(record not updated)`.
+
+The process table is one snapshot with each process's command line: CIM
+`Win32_Process` on Windows, one `ps -A -o pid,ppid,lstart,args` call elsewhere.
+Git Bash's `ps` has no `-o`, so under Git Bash nothing is open and no Warp is
+found.
 
 ## Due
 

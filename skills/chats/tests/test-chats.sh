@@ -60,9 +60,18 @@ set_ancestry() { # set_ancestry [<warp pid> <warp start>]: this script's parents
     printf '1\tinit\t%s\n' "$(rt 05:00:00.000)"; } > "$anc"
 }
 # The live processes besides the ancestry: c-open's chat (its record has whole seconds),
-# d-alive's chat (in another Warp), s-new's chat, and a later process that got d-gone's pid back.
-printf '7101\t8002\t%s\n7102\t8003\t%s\n7106\t8004\t%s\n7107\t8005\t%s\n' \
-  "$(rt 10:05:00.400)" "$(rt 08:30:00.000)" "$(rt 10:12:00.000)" "$(rt 11:00:00.000)" > "$snap"
+# d-alive's chat (in another Warp), s-new's chat (started as a resume of s-old, then /clear),
+# and a later process that got d-gone's pid back. Then chats reopened after the restart whose
+# records were not updated, found by their command lines (r-claude, r-codex, r-short), and two
+# command lines that resume nothing listed: a longer id that starts with d-a, and k-codex's id
+# before `resume`.
+{ printf '7101\t8002\t%s\n7102\t8003\t%s\n7106\t8004\t%s\tclaude --resume s-old\n7107\t8005\t%s\n' \
+    "$(rt 10:05:00.400)" "$(rt 08:30:00.000)" "$(rt 10:12:00.000)" "$(rt 11:00:00.000)"
+  printf '7110\t8006\t%s\tnode /opt/claude/cli.js --resume r-claude\n' "$(rt 10:40:00.000)"
+  printf '7111\t8007\t%s\tcodex resume --yolo r-codex\n' "$(rt 10:40:01.500)"
+  printf '7112\t8008\t%s\tclaude -r r-short\n' "$(rt 10:40:03.000)"
+  printf '7113\t8009\t%s\tclaude --resume d-a-copy\n' "$(rt 10:41:00.000)"
+  printf '7114\t8010\t%s\tcodex k-codex resume --last\n' "$(rt 10:42:00.000)"; } > "$snap"
 rchat=6000
 # rec <dir> <id> <folder> <first> <warp pid> <warp start> [key=value...]: one record; keys
 # harness, entry, mode, end, chat_pid, chat_start, last_start override the defaults.
@@ -116,6 +125,11 @@ rec "$oc" k-exited "$fc" "$(rt 08:15:00.000)" 1000 "$w1s" harness=codex entry=co
 rec "$oc" x-closed "$fc" "$(rt 08:05:00.000)" 1000 "$w1s" end="$(rt 08:40:00.000)"
 rec "$oc" d-alive "$fa" "$(rt 08:30:00.000)" 1000 "$w1s" chat_pid=7102
 rec "$oc" d-gone "$fg" "$(rt 08:35:00.000)" 1000 "$w1s" chat_pid=7107
+# Chats the quit cut that are running again: reopened, but their records still show the old
+# process (r-claude and r-short ended with the quit; r-codex has no end).
+rec "$oc" r-claude "$fa" "$(rt 08:40:00.000)" 1000 "$w1s" end="$(rt 09:00:00.080)"
+rec "$oc" r-short "$fb" "$(rt 08:42:00.000)" 1000 "$w1s" end="$(rt 09:00:00.090)"
+rec "$oc" r-codex "$fc" "$(rt 08:45:00.000)" 1000 "$w1s" harness=codex entry=codex
 # The running Warp (W2): c-open in another tab, c-self is the chat this script runs under (in
 # the ancestry, not in the snapshot), c-ended closed in this Warp, and one tab that ran s-old
 # then s-new after a /clear.
@@ -130,11 +144,16 @@ transcript "$store" "$fa" s-new 'first message of s-new' '{"type":"ai-title","ai
 transcript "$store" "$fa" d-a 'Draft the release notes'
 transcript "$alt_store" "$fb" d-b 'On the other account'
 transcript "$store" "$fc" x-closed 'A chat closed with its X'
+transcript "$store" "$fa" r-claude 'Resumed after the restart'
+transcript "$store" "$fb" r-short 'Resumed with the short flag'
 
 # --- 1. list
 set_ancestry 2000 "$w2s"
 run_chats list
 open_lines="open	claude	d-alive	$fa	(no transcript)
+open	claude	r-claude	$fa	(record not updated) Resumed after the restart
+open	claude	r-short	$fb	(record not updated) Resumed with the short flag
+open	codex	r-codex	$fc	(record not updated) (no title)
 open	claude	c-open	$fo	Fix the login redirect
 open	claude	s-new	$fa	Second session in one tab
 open	claude	c-self	$fo	(this chat) Build the chats skill"
@@ -150,6 +169,12 @@ check list-changes-nothing "yes|" "$([ "$before" = "$(records "$oc")" ] && echo 
 set_ancestry
 run_chats list
 check list-outside-warp "$open_lines|0|yes" "$OUT|$CODE|$(case "$ERR" in *'not running in a Warp tab'*) echo yes ;; *) echo no ;; esac)"
+set_ancestry 2000 "$w2s"
+# Run from inside a reopened chat whose record was not updated: it is this chat.
+printf '8100\tbash\t%s\n7110\tnode\t%s\n8006\tzsh\t%s\n2000\twarp\t%s\n1\tinit\t%s\n' \
+  "$(rt 10:45:00.000)" "$(rt 10:40:00.000)" "$(rt 10:39:00.000)" "$w2s" "$(rt 05:00:00.000)" > "$anc"
+run_chats list
+check list-resumed-this-chat "open	claude	r-claude	$fa	(this chat) (record not updated) Resumed after the restart" "$(printf '%s\n' "$OUT" | grep 'r-claude')"
 set_ancestry 2000 "$w2s"
 # The first restore's limit: with no restore-state.txt only the Warp that closed last has due
 # chats; once a restore has run, older ones count too.
@@ -176,6 +201,9 @@ clear_run
 before="$(records "$oc")"
 run_chats restore --dry-run
 check restore-dry-run-plan "chats: not reopening chat d-alive: it is open now
+chats: not reopening chat r-claude: it is open now
+chats: not reopening chat r-short: it is open now
+chats: not reopening chat r-codex: it is open now
 chats: not reopening chat d-gone: its folder $fg no longer exists
 chats: would reopen chat d-a in a new tab, in $fa: $line_a
 chats: would reopen chat d-b in a new tab, in $fb: $line_b
@@ -190,6 +218,9 @@ run_chats restore
 elapsed=$((SECONDS - started))
 unset CLAUDE_CODE_CHILD_SESSION ANTHROPIC_FIXTURE_VALUE
 check restore-report "chats: not reopening chat d-alive: it is open now
+chats: not reopening chat r-claude: it is open now
+chats: not reopening chat r-short: it is open now
+chats: not reopening chat r-codex: it is open now
 chats: not reopening chat d-gone: its folder $fg no longer exists
 chats: reopened chat d-a in a new tab, in $fa
 chats: reopened chat d-b in a new tab, in $fb
@@ -227,6 +258,8 @@ run_chats restore c-self
 check restore-id-refuses-this-chat "1|chats: not reopening chat c-self: it is this chat, and a second copy would write to the same transcript|0" "$CODE|$ERR|$(nlines "$links")"
 run_chats restore d-alive
 check restore-id-refuses-open-elsewhere "1|0" "$CODE|$(nlines "$links")"
+run_chats restore r-codex
+check restore-id-refuses-resumed "1|chats: not reopening chat r-codex: it is open now in another tab, and a second copy would write to the same transcript|0" "$CODE|$ERR|$(nlines "$links")"
 run_chats restore no-such-chat
 check restore-id-unknown "1|chats: the open-chat record has no chat no-such-chat ($oc)" "$CODE|$ERR"
 run_chats restore d-gone

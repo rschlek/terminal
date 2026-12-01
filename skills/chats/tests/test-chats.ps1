@@ -109,12 +109,21 @@ function Set-Ancestry($Warp) {
     Write-Text $anc (($lines -join "`n") + "`n")
 }
 # The live processes besides the ancestry: c-open's chat (its record has whole seconds),
-# d-alive's chat (in another Warp), s-new's chat, and a later process that got d-gone's pid back.
+# d-alive's chat (in another Warp), s-new's chat (started as a resume of s-old, then /clear),
+# and a later process that got d-gone's pid back. Then chats reopened after the restart whose
+# records were not updated, found by their command lines (r-claude, r-codex, r-short), and two
+# command lines that resume nothing listed: a longer id that starts with d-a, and k-codex's id
+# before `resume`.
 Write-Text $snapFile ((@(
     ("7101`t8002`t" + (t '10:05:00.400')),
     ("7102`t8003`t" + (t '08:30:00.000')),
-    ("7106`t8004`t" + (t '10:12:00.000')),
-    ("7107`t8005`t" + (t '11:00:00.000'))
+    ("7106`t8004`t" + (t '10:12:00.000') + "`tclaude.exe --resume s-old"),
+    ("7107`t8005`t" + (t '11:00:00.000')),
+    ("7110`t8006`t" + (t '10:40:00.000') + "`t`"C:\Program Files\Claude\claude.exe`" --resume r-claude"),
+    ("7111`t8007`t" + (t '10:40:01.500') + "`tcodex.exe resume --yolo `"r-codex`""),
+    ("7112`t8008`t" + (t '10:40:03.000') + "`tclaude.exe -r r-short"),
+    ("7113`t8009`t" + (t '10:41:00.000') + "`tclaude.exe --resume d-a-copy"),
+    ("7114`t8010`t" + (t '10:42:00.000') + "`tcodex.exe k-codex resume --last")
 ) -join "`n") + "`n")
 
 $recKeys = 'version', 'session_id', 'harness', 'folder', 'entry', 'mode', 'first_start', 'last_start', 'last_start_source',
@@ -176,6 +185,11 @@ Write-Rec $openChats 'k-exited' $fc (t '08:15:00.000') $W1 @{ harness = 'codex';
 Write-Rec $openChats 'x-closed' $fc (t '08:05:00.000') $W1 @{ end = (t '08:40:00.000') }
 Write-Rec $openChats 'd-alive' $fa (t '08:30:00.000') $W1 @{ chat_pid = 7102 }
 Write-Rec $openChats 'd-gone' $fg (t '08:35:00.000') $W1 @{ chat_pid = 7107 }
+# Chats the quit cut that are running again: reopened, but their records still show the old
+# process (r-claude and r-short ended with the quit; r-codex has no end).
+Write-Rec $openChats 'r-claude' $fa (t '08:40:00.000') $W1 @{ end = (t '09:00:00.080') }
+Write-Rec $openChats 'r-short' $fb (t '08:42:00.000') $W1 @{ end = (t '09:00:00.090') }
+Write-Rec $openChats 'r-codex' $fc (t '08:45:00.000') $W1 @{ harness = 'codex'; entry = 'codex' }
 # The running Warp (W2): c-open in another tab (whole-second start), c-self is the chat this
 # script runs under (in the ancestry, not in the snapshot), c-ended closed in this Warp, and one
 # tab that ran s-old then s-new after a /clear.
@@ -190,12 +204,17 @@ Write-Transcript $store $fa 's-new' 'first message of s-new' '{"type":"ai-title"
 Write-Transcript $store $fa 'd-a' "Draft the release notes"
 Write-Transcript $altStore $fb 'd-b' 'On the other account'
 Write-Transcript $store $fc 'x-closed' 'A chat closed with its X'
+Write-Transcript $store $fa 'r-claude' 'Resumed after the restart'
+Write-Transcript $store $fb 'r-short' 'Resumed with the short flag'
 
 # --- 1. list
 Set-Ancestry $W2
 $r = Invoke-Chats @('list')
 $want = @(
     "open`tclaude`td-alive`t$fa`t(no transcript)",
+    "open`tclaude`tr-claude`t$fa`t(record not updated) Resumed after the restart",
+    "open`tclaude`tr-short`t$fb`t(record not updated) Resumed with the short flag",
+    "open`tcodex`tr-codex`t$fc`t(record not updated) (no title)",
     "open`tclaude`tc-open`t$fo`tFix the login redirect",
     "open`tclaude`ts-new`t$fa`tSecond session in one tab",
     "open`tclaude`tc-self`t$fo`t(this chat) Build the chats skill",
@@ -207,13 +226,23 @@ $want = @(
 # d-b's title comes from its entry's mode's own session store.
 Report "list-open-and-due" ((($r.Out -join "`n") -ceq ($want -join "`n")) -and $r.Code -eq 0 -and $r.Err.Count -eq 0) (($r.Out + $r.Err) -join ' | ')
 Report "list-skips-closed-superseded-ended" (-not (($r.Out -join "`n") -match 'x-closed|k-exited|s-old|c-ended')) ""
+# The chats found by their command lines are open, not due; s-old (its tab moved on to s-new)
+# and the longer id stay out.
+Report "list-resumed-by-command-line" ((@($r.Out | Where-Object { $_ -match '^open\t\S+\tr-' }).Count -eq 3) -and (@($r.Out | Where-Object { $_ -match '^due\t\S+\tr-|\ts-old\t|d-a-copy' }).Count -eq 0)) ""
 $before = Get-RecordTexts $openChats
 Report "list-changes-nothing" (($before -ceq (Get-RecordTexts $openChats)) -and (@(Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR).Count -eq 0)) ""
 
 # Outside a Warp tab nothing is due; open chats are still listed.
 Set-Ancestry $null
 $r = Invoke-Chats @('list')
-Report "list-outside-warp" ((($r.Out -join "`n") -ceq ($want[0..3] -join "`n")) -and $r.Code -eq 0 -and (($r.Err -join ' ') -match 'not running in a Warp tab')) (($r.Out + $r.Err) -join ' | ')
+Report "list-outside-warp" ((($r.Out -join "`n") -ceq ($want[0..6] -join "`n")) -and $r.Code -eq 0 -and (($r.Err -join ' ') -match 'not running in a Warp tab')) (($r.Out + $r.Err) -join ' | ')
+Set-Ancestry $W2
+
+# Run from inside a reopened chat whose record was not updated: it is this chat.
+Write-Text $anc ((@(("8100`tbash.exe`t" + (t '10:45:00.000')), ("7110`tclaude.exe`t" + (t '10:40:00.000')),
+    ("8006`tpowershell.exe`t" + (t '10:39:00.000')), "$($W2.Pid)`twarp.exe`t$($W2.Start)", ("8001`texplorer.exe`t" + (t '05:00:00.000'))) -join "`n") + "`n")
+$r = Invoke-Chats @('list')
+Report "list-resumed-this-chat" (@($r.Out | Where-Object { $_ -ceq "open`tclaude`tr-claude`t$fa`t(this chat) (record not updated) Resumed after the restart" }).Count -eq 1) ($r.Out -join ' | ')
 Set-Ancestry $W2
 
 # The first restore's limit: with no restore-state.txt only the Warp that closed last has due
@@ -242,6 +271,9 @@ Clear-Run
 $before = Get-RecordTexts $openChats
 $r = Invoke-Chats @('restore', '--dry-run')
 $want = @("chats: not reopening chat d-alive: it is open now",
+    "chats: not reopening chat r-claude: it is open now",
+    "chats: not reopening chat r-short: it is open now",
+    "chats: not reopening chat r-codex: it is open now",
     "chats: not reopening chat d-gone: its folder $fg no longer exists",
     "chats: would reopen chat d-a in a new tab, in ${fa}: $lineA",
     "chats: would reopen chat d-b in a new tab, in ${fb}: $lineB",
@@ -255,6 +287,9 @@ $env:CLAUDE_CODE_CHILD_SESSION = '1'; $env:ANTHROPIC_FIXTURE_VALUE = 'x'
 $r = Invoke-Chats @('restore')
 Remove-Item Env:\CLAUDE_CODE_CHILD_SESSION, Env:\ANTHROPIC_FIXTURE_VALUE
 $want = @("chats: not reopening chat d-alive: it is open now",
+    "chats: not reopening chat r-claude: it is open now",
+    "chats: not reopening chat r-short: it is open now",
+    "chats: not reopening chat r-codex: it is open now",
     "chats: not reopening chat d-gone: its folder $fg no longer exists",
     "chats: reopened chat d-a in a new tab, in $fa",
     "chats: reopened chat d-b in a new tab, in $fb",
@@ -301,6 +336,8 @@ $r = Invoke-Chats @('restore', 'c-self')
 Report "restore-id-refuses-this-chat" (($r.Code -eq 1) -and (($r.Err -join ' ') -match 'it is this chat') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
 $r = Invoke-Chats @('restore', 'd-alive')
 Report "restore-id-refuses-open-elsewhere" (($r.Code -eq 1) -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
+$r = Invoke-Chats @('restore', 'r-codex')
+Report "restore-id-refuses-resumed" (($r.Code -eq 1) -and (($r.Err -join ' ') -match 'not reopening chat r-codex: it is open now in another tab') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
 $r = Invoke-Chats @('restore', 'no-such-chat')
 Report "restore-id-unknown" (($r.Code -eq 1) -and (($r.Err -join ' ') -match 'has no chat no-such-chat')) (($r.Out + $r.Err) -join ' | ')
 $r = Invoke-Chats @('restore', 'd-gone')
@@ -367,7 +404,7 @@ $r = Invoke-Chats @('restore', '-DryRun')
 Report "cli-restore-powershell-switch" (($r.Code -eq 0) -and (($r.Out -join ' ') -match 'would reopen chat d-a') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
 # Called in process from PowerShell, the lines come back as strings.
 $inproc = @(& $chats list)
-Report "cli-in-process" (($inproc.Count -eq 8) -and ($inproc[1] -ceq "open`tclaude`tc-open`t$fo`tFix the login redirect")) ($inproc -join ' | ')
+Report "cli-in-process" (($inproc.Count -eq 11) -and ($inproc[4] -ceq "open`tclaude`tc-open`t$fo`tFix the login redirect")) ($inproc -join ' | ')
 
 foreach ($k in $envKeys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
 Remove-Item -Recurse -Force -LiteralPath $WorkDir -ErrorAction SilentlyContinue

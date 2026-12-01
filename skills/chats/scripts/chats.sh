@@ -19,8 +19,14 @@
 # a /clear or an in-chat /resume), has no end, and its chat process is alive: a process with the
 # record's chat_pid whose start time is within 2 s of chat_start (a missing start matches on the
 # id alone). That is the agent menu's Resume "(open)" mark, except that the chat this script runs
-# under counts too; it is marked "(this chat)". Git Bash's ps has no -o, so there nothing is open
-# and no Warp is found (the tests stand in for the process table).
+# under counts too; it is marked "(this chat)". A chat is open too when a live process's command
+# line resumes its session id (Claude Code: the whole id after --resume or -r, or
+# --resume=<id>; Codex: the whole id as an argument after `resume`), whatever its record says,
+# unless that process is the chat process of another chat's newest record (the tab moved on
+# after a /clear or an in-chat /resume). This catches a reopened chat whose record was not
+# updated: a Claude Code SessionStart hook that did not run, or a Codex chat, which is recorded
+# only at its first prompt. Its title starts with "(record not updated)". Git Bash's ps has no
+# -o, so there nothing is open and no Warp is found (the tests stand in for the process table).
 #
 # DUE. restore-due's verdict against the current Warp, the nearest Warp process above this
 # script, with `latest` while no restore has run yet (no restore-state.txt), as the menu's
@@ -49,7 +55,8 @@
 # help     This usage. Exit 0.
 #
 # Environment (tests only): the agent menu's own - AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR,
-# CLAUDE_CONFIG_DIR, AGENT_MENU_ANCESTRY, AGENT_MENU_PROCESS_SNAPSHOT, AGENT_MENU_OPEN_LINK.
+# CLAUDE_CONFIG_DIR, AGENT_MENU_ANCESTRY, AGENT_MENU_PROCESS_SNAPSHOT (a line may carry the
+# process's command line as a fourth field), AGENT_MENU_OPEN_LINK.
 
 chats_here="."
 case "${BASH_SOURCE[0]}" in */*) chats_here="${BASH_SOURCE[0]%/*}" ;; esac
@@ -108,11 +115,74 @@ EOF
   return 1
 }
 
+# chats_processes: one `<pid> TAB <parent pid> TAB <start> TAB <command line>` line per process
+# from a single `ps` call: agent-menu.sh's process_snapshot lines with each process's command
+# line added. AGENT_MENU_PROCESS_SNAPSHOT stands in for it as for the menu; the command line is
+# an optional fourth field there.
+chats_processes() {
+  if [ -n "${AGENT_MENU_PROCESS_SNAPSHOT:-}" ]; then cat "$AGENT_MENU_PROCESS_SNAPSHOT" 2>/dev/null; return 0; fi
+  LC_ALL=C ps -A -ww -o pid= -o ppid= -o lstart= -o args= 2>/dev/null |
+    awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      a = $0; for (k = 1; k <= 7; k++) sub(/^[ \t]*[^ \t]+/, "", a); sub(/^[ \t]+/, "", a)
+      print $1 "\t" $2 "\t" $3 " " $4 " " $5 " " $6 " " $7 "\t" a }'
+}
+
+# chats_resumed <process lines> <ancestry lines>: open by command line. A live process whose
+# command line resumes a chat's session id (Claude Code: the whole id after --resume or -r, or
+# --resume=<id>; Codex: the whole id as any argument after `resume`) runs that chat even when
+# the record does not show it: Claude Code's SessionStart hook may not have updated the record,
+# and Codex records a chat only at its first prompt. Such a chat gets CH_OPEN and CH_RESUMED
+# (and CH_SELF when the process is in the ancestry). A process that is the chat process of
+# another chat's newest record does not count: that tab moved on to the other chat (a /clear
+# or an in-chat /resume keeps the command line it started with).
+chats_resumed() {
+  local i j list="" idx pid st ms other
+  for ((i = 0; i < CR_N; i++)); do
+    [ "${CH_OPEN[i]}" = 1 ] || [ -z "${CR_ID[i]}" ] && continue
+    case "${CR_HARNESS[i]}" in claude|codex) list="$list$i ${CR_HARNESS[i]} ${CR_ID[i]}"$'\n' ;; esac
+  done
+  [ -n "$list" ] || return 0
+  while IFS='	' read -r idx pid st; do
+    [ -n "$idx" ] || continue
+    ms=""; start_ms "$st" && ms="$REPLY"
+    other=0
+    for ((j = 0; j < CR_N; j++)); do
+      [ -z "${CR_SUP[j]}" ] && [ -n "${CR_CPID[j]}" ] && [ "${CR_ID[j]}" != "${CR_ID[idx]}" ] || continue
+      if rd_same_process "${CR_CPID[j]}" "${CR_CSTART_MS[j]}" "$pid" "$ms"; then other=1; break; fi
+    done
+    [ "$other" = 1 ] && continue
+    CH_OPEN[idx]=1; CH_RESUMED[idx]=1
+    chats_match "$pid" "$ms" "$2" && CH_SELF[idx]=1
+  done <<EOF
+$(printf '%s\n' "$1" | CH_WANT="$list" awk -F '\t' '
+  BEGIN { n = split(ENVIRON["CH_WANT"], w, "\n"); for (k = 1; k <= n; k++) if (split(w[k], f, " ") == 3) { ri[k] = f[1]; rh[k] = f[2]; rid[k] = f[3] } }
+  NF >= 4 {
+    cmd = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", cmd)
+    m = split(cmd, t, /[ \t]+/)
+    for (j = 1; j <= m; j++) gsub(/"/, "", t[j])
+    for (k = 1; k <= n; k++) {
+      if (!(k in rid) || index(cmd, rid[k]) == 0) continue
+      hit = 0; after = 0
+      for (j = 1; j <= m && !hit; j++) {
+        if (rh[k] == "claude") {
+          if (t[j] == "--resume=" rid[k] || ((t[j] == "--resume" || t[j] == "-r") && j < m && t[j + 1] == rid[k])) hit = 1
+        } else {
+          if (after && t[j] == rid[k]) hit = 1
+          if (t[j] == "resume") after = 1
+        }
+      }
+      if (hit) print ri[k] "\t" $1 "\t" $3
+    }
+  }')
+EOF
+}
+
 # chats_context: the records (CR_* from restore-due.sh, RD_ORDER the first-start order) with
-# their verdicts, CH_OPEN[i] and CH_SELF[i] (1 or 0), CH_STATE[i] (open, due or empty), and the
-# Warp this script runs in (CH_WARP_PID, CH_WARP_START, CH_WARP_MS; empty outside Warp).
+# their verdicts, CH_OPEN[i], CH_SELF[i] and CH_RESUMED[i] (1 or 0; CH_RESUMED: open by command
+# line only), CH_STATE[i] (open, due or empty), and the Warp this script runs in (CH_WARP_PID,
+# CH_WARP_START, CH_WARP_MS; empty outside Warp).
 chats_context() {
-  local i want="" anc="" alive="" latest=""
+  local i want="" anc="" alive="" latest="" procs=""
   CH_WARP_PID=""; CH_WARP_START=""; CH_WARP_MS=""
   if ro_menu_warp; then CH_WARP_PID="$RO_WARP_PID"; CH_WARP_START="$RO_WARP_START"; CH_WARP_MS="$RO_WARP_MS"; fi
   chats_c rd_read_open_chats "$(menu_dir)/open-chats"
@@ -125,16 +195,19 @@ chats_context() {
     chats_c rd_verdicts 0 0
   fi
   chats_c rd_order
-  CH_OPEN=(); CH_SELF=(); CH_STATE=()
+  CH_OPEN=(); CH_SELF=(); CH_RESUMED=(); CH_STATE=()
   for ((i = 0; i < CR_N; i++)); do
-    CH_OPEN[i]=0; CH_SELF[i]=0; CH_STATE[i]=""
+    CH_OPEN[i]=0; CH_SELF[i]=0; CH_RESUMED[i]=0; CH_STATE[i]=""
     [ -z "${CR_SUP[i]}" ] && [ -z "${CR_END_MS[i]}" ] && [ -n "${CR_CPID[i]}" ] && want="$want ${CR_CPID[i]}"
   done
+  if [ "$CR_N" -gt 0 ]; then
+    procs="$(chats_processes)"
+    anc="$(chats_ancestry)"
+  fi
   # Open: as agent-menu.sh's open_chat_ids decides it, from one process snapshot, except that a
   # chat in this script's own ancestry is open too (and is this chat).
   if [ -n "$want" ]; then
-    anc="$(chats_ancestry)"
-    alive="$(process_snapshot | awk -F '\t' -v want="$want" '
+    alive="$(printf '%s\n' "$procs" | awk -F '\t' -v want="$want" '
       BEGIN { k = split(want, w, " "); for (j = 1; j <= k; j++) wanted[w[j]] = 1 }
       ($1 in wanted) && !($1 in done) { done[$1] = 1; print $1 "\t" $3 }')"
     for ((i = 0; i < CR_N; i++)); do
@@ -143,6 +216,8 @@ chats_context() {
       if [ "${CH_SELF[i]}" = 1 ] || chats_match "${CR_CPID[i]}" "${CR_CSTART_MS[i]}" "$alive"; then CH_OPEN[i]=1; fi
     done
   fi
+  # And open when a live process's command line resumes the chat.
+  [ "$CR_N" -gt 0 ] && chats_resumed "$procs" "$anc"
   for ((i = 0; i < CR_N; i++)); do
     if [ "${CH_OPEN[i]}" = 1 ]; then CH_STATE[i]=open
     elif [ -n "$CH_WARP_PID" ] && [ "${CR_VERDICT[i]}" = due ]; then CH_STATE[i]=due; fi
@@ -173,6 +248,7 @@ chats_list() {
     for i in ${RD_ORDER[@]+"${RD_ORDER[@]}"}; do
       [ "${CH_STATE[i]}" = "$state" ] || continue
       chats_title "$i"; title="$REPLY"
+      [ "${CH_RESUMED[i]}" = 1 ] && title="(record not updated) $title"
       [ "${CH_SELF[i]}" = 1 ] && title="(this chat) $title"
       printf '%s\t%s\t%s\t%s\t%s\n' "$state" "${CR_HARNESS[i]}" "${CR_ID[i]}" "${CR_FOLDER[i]}" "$title"
       n=$((n + 1))

@@ -47,7 +47,10 @@ open chats first, then due ones, each in the order first opened. Notes (no recor
 yet, not in a Warp tab, nothing found) go to stderr.
 
 - **open**: the chat's process is running now, in any Warp tab. The chat you run
-  in is open too; its title starts with `(this chat)`.
+  in is open too; its title starts with `(this chat)`. A chat whose record does
+  not show it running, but which a live process resumes by its session id (a
+  reopened chat whose record was not updated, or a Codex chat before its first
+  prompt), is open too; its title starts with `(record not updated)`.
 - **due**: the chat was open when an earlier Warp went away and has not come back
   since, by the same rule the agent menu's automatic restore uses. Due is decided
   against the Warp this runs in, so outside a Warp tab nothing is due.
