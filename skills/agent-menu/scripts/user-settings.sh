@@ -11,7 +11,8 @@
 #   else in its hooks.json (json_add_hook_group, toml_hooks). A hook counts as present when
 #   a string in that event's hooks holds the script path (Claude Code) or names a
 #   restore-record script with the argument codex (Codex), compared without regard to slash
-#   direction or case.
+#   direction or case. An installed Claude Code SessionStart hook whose timeout is below the
+#   one setup writes has just that number raised (json_raise_hook_timeout).
 #
 # All edits are splices done in awk (no python or jq): the rest of the file is kept byte
 # for byte (key order, formatting, line ends, a BOM). A file is only written when something
@@ -112,7 +113,7 @@ update_warp_restore() {
 
 # --- A harness's settings JSON: the open-chat record's hook groups, as text splices.
 
-US_JSON_AWK="$(cat <<'AWK'
+US_JSON_LIB="$(cat <<'AWK'
 function ws(i,   c) {
   while (i <= n) { c = substr(s, i, 1); if (c != " " && c != "\t" && c != "\n" && c != "\r") break; i++ }
   return i
@@ -161,6 +162,10 @@ function items(i,   cl, j) {
     if (substr(s, i, 1) == ",") i = ws(i + 1); else { cpos = i; return }
   }
 }
+AWK
+)"
+US_JSON_AWK="$US_JSON_LIB
+$(cat <<'AWK'
 # Depth-marked lines (one digit, then the text), joined by "\n".
 function wrap(key, open, body, cl,   m, a, k, out) {
   m = split(body, a, "\n"); out = "0\"" key "\": " open
@@ -255,6 +260,76 @@ json_add_hook_group() {
   [ -f "$in" ] || in=/dev/null
   us_ends_with_newline "$in" && trail=1
   US_GROUP="$4" US_NEEDLE="$5" US_PATTERN="${6:-}" US_OUT="$2" LC_ALL=C awk -v BINMODE=3 -v ev="$3" -v trail="$trail" "$US_JSON_AWK" < "$in"
+}
+
+US_JSON_TIMEOUT_AWK="$US_JSON_LIB
+$(cat <<'AWK'
+function hit(v) {
+  v = tolower(v); gsub(/\\/, "/", v); gsub(/\/\/+/, "/", v)
+  return (needle != "" && index(v, needle)) || (pattern != "" && v ~ pattern)
+}
+# ours(a, b): 1 when a string in s from a up to b holds the needle or matches the pattern.
+function ours(a, b,   j, k) {
+  for (j = a; j < b; j++) {
+    if (substr(s, j, 1) != "\"") continue
+    k = str_end(j); if (hit(substr(s, j + 1, k - j - 2))) return 1
+    j = k - 1
+  }
+  return 0
+}
+# member(o, key): the first character of the value of key in the object opening at o, or 0.
+function member(o, key,   k) {
+  items(o)
+  for (k = 1; k <= ni; k++) if (ik[k] == "\"" key "\"") return ivs[k]
+  return 0
+}
+{ s = (NR == 1) ? $0 : s "\n" $0 }
+END {
+  out = ENVIRON["US_OUT"]; pattern = ENVIRON["US_PATTERN"]
+  needle = tolower(ENVIRON["US_NEEDLE"]); gsub(/\\/, "/", needle); gsub(/\/\/+/, "/", needle)
+  bom = ""; if (substr(s, 1, 3) == "\357\273\277") { bom = substr(s, 1, 3); s = substr(s, 4) }
+  n = length(s)
+  i = ws(1); e = val_end(i)
+  if (!e || ws(e) <= n || substr(s, i, 1) != "{") { print "kept"; exit }
+  hs = member(i, "hooks"); if (!hs || substr(s, hs, 1) != "{") { print "kept"; exit }
+  es = member(hs, ev); if (!es || substr(s, es, 1) != "[") { print "kept"; exit }
+  items(es); ng = ni; for (k = 1; k <= ng; k++) gs[k] = ivs[k]
+  nl = 0
+  for (g = 1; g <= ng; g++) {
+    if (substr(s, gs[g], 1) != "{") continue
+    ls = member(gs[g], "hooks"); if (!ls || substr(s, ls, 1) != "[") continue
+    items(ls); nh = ni; for (k = 1; k <= nh; k++) { hst[k] = ivs[k]; hen[k] = ive[k] }
+    for (h = 1; h <= nh; h++) {
+      if (substr(s, hst[h], 1) != "{" || !ours(hst[h], hen[h])) continue
+      items(hst[h])
+      for (k = 1; k <= ni; k++) {
+        if (ik[k] != "\"timeout\"") continue
+        v = substr(s, ivs[k], ive[k] - ivs[k])
+        if (v ~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/ && v + 0 < want + 0) { nl++; at[nl] = ivs[k]; len[nl] = ive[k] - ivs[k]; was[nl] = v }
+      }
+    }
+  }
+  if (!nl) { print "kept"; exit }
+  for (k = nl; k >= 1; k--) s = substr(s, 1, at[k] - 1) want substr(s, at[k] + len[k])
+  printf "%s%s%s", bom, s, (trail ? "\n" : "") > out
+  r = "raised"; for (k = 1; k <= nl; k++) if (!(was[k] in seen)) { seen[was[k]] = 1; r = r " " was[k] }
+  print r
+}
+AWK
+)"
+
+# json_raise_hook_timeout <in> <out> <event> <timeout> <needle> [<pattern>]: raises, in the
+# hooks.<event> list of the settings JSON in <in>, the "timeout" of each hook that holds
+# <needle> or a string matching <pattern> (as in json_add_hook_group), where it is a number
+# below <timeout>. Prints raised and the old values (the file, with only those numbers
+# changed, written to <out>), or kept (nothing written: no such hook, none with a timeout
+# below <timeout> - a hook with no timeout has the harness's default - or not a settings
+# object).
+json_raise_hook_timeout() {
+  local trail=0
+  [ -f "$1" ] || { echo kept; return 0; }
+  us_ends_with_newline "$1" && trail=1
+  US_NEEDLE="$5" US_PATTERN="${6:-}" US_OUT="$2" LC_ALL=C awk -v BINMODE=3 -v ev="$3" -v want="$4" -v trail="$trail" "$US_JSON_TIMEOUT_AWK" < "$1"
 }
 
 # --- A harness's config.toml: hook tables declared inline, as line edits (Codex).
@@ -378,13 +453,19 @@ toml_hooks() {
 # declared inline there (they are added there when it already declares some, so the
 # harness keeps one source of hooks), its events as event:timeout-in-seconds, how an
 # installed hook is recognised (a string holding this text; a string matching this extended
-# regular expression), and 1 when the harness asks the user to trust new hooks. Another
+# regular expression), 1 when the harness asks the user to trust new hooks, and the events
+# whose installed hook has a lower timeout raised to the event's (in the JSON file). Another
 # harness is one more line here, plus its hook shape in record_hook_command.
+# Claude Code's SessionStart gets 30 seconds: several chats starting at once (a restore after
+# Warp starts) can each take many times the hook's usual second. Codex's stay at 10 and 3
+# (3 is its SessionEnd maximum): Codex sends SessionStart with a chat's first prompt, so
+# restored chats do not start their hooks together, and a changed timeout changes the hook's
+# trust hash, so Codex would skip an installed hook until the user trusted it again.
 record_hook_targets() {
   local claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" codex_dir="${CODEX_HOME:-$HOME/.codex}"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    claude 'Claude Code' "$claude_dir" "$claude_dir/settings.json" - 'SessionStart:10 SessionEnd:5' "$1/restore-record.sh" - 0 \
-    codex Codex "$codex_dir" "$codex_dir/hooks.json" "$codex_dir/config.toml" 'SessionStart:10 SessionEnd:3' - 'restore-record\..* codex$' 1
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    claude 'Claude Code' "$claude_dir" "$claude_dir/settings.json" - 'SessionStart:30 SessionEnd:5' "$1/restore-record.sh" - 0 SessionStart \
+    codex Codex "$codex_dir" "$codex_dir/hooks.json" "$codex_dir/config.toml" 'SessionStart:10 SessionEnd:3' - 'restore-record\..* codex$' 1 -
 }
 
 # us_json_string <s>: REPLY = s as a JSON string token.
@@ -442,13 +523,14 @@ us_join() { local out="${1:-}"; [ $# -eq 0 ] || shift; while [ $# -gt 0 ]; do ou
 
 # update_record_hooks <menu dir> <check>: adds the record's hooks for every harness in
 # record_hook_targets, pointing at restore-record.sh in the menu dir. An event counts as
-# done when either of the harness's files has its hook. A harness whose folder does not
-# exist is skipped with a note; a file setup cannot add to safely is left alone with a
-# warning.
+# done when either of the harness's files has its hook; an event listed to raise then has a
+# lower timeout of its hook in the JSON file raised, reported on its own line. A harness
+# whose folder does not exist is skipped with a note; a file setup cannot add to safely is
+# left alone with a warning.
 update_record_hooks() {
-  local script="$1/restore-record.sh" check="$2" harness label dir json toml events needle pattern trust
-  local file other in_toml spec ev cur next st bad bad_ev bak what also where i added present pin_file pin_other
-  while IFS="$US_TAB" read -r harness label dir json toml events needle pattern trust; do
+  local script="$1/restore-record.sh" check="$2" harness label dir json toml events needle pattern trust raise
+  local file other in_toml spec ev cur next st bad bad_ev bak what also where i added present pin_file pin_other raised line
+  while IFS="$US_TAB" read -r harness label dir json toml events needle pattern trust raise; do
     [ "$toml" != - ] || toml=""; [ "$needle" != - ] || needle=""; [ "$pattern" != - ] || pattern=""
     what="the open-chat record's $label hooks"
     if [ ! -d "$dir" ]; then
@@ -495,28 +577,50 @@ update_record_hooks() {
       printf '%s\n' "WARNING: $file $bad; $what were not added - fix the file and run setup again"
       continue
     fi
+    raised=""
+    if [ "$in_toml" = 0 ] && [ "$raise" != - ]; then
+      for spec in $events; do
+        ev="${spec%%:*}"
+        case " $raise " in *" $ev "*) ;; *) continue ;; esac
+        next="$file.new-agent-menu.$$.$i"; i=$((i + 1))
+        st="$(json_raise_hook_timeout "$cur" "$next" "$ev" "${spec#*:}" "$needle" "$pattern")"
+        case "$st" in
+          raised*)
+            [ "$cur" = "$file" ] || rm -f "$cur"; cur="$next"
+            # shellcheck disable=SC2086
+            raised="$raised${raised:+
+}the open-chat record's $label $ev hook timeout from $(us_join ${st#raised }) to ${spec#*:} s in $file" ;;
+        esac
+      done
+    fi
     if [ -z "$added" ]; then
       where=""; [ "$pin_file" = 0 ] || where="$file"
       [ "$pin_other" = 0 ] || where="${where:+$where and }$other"
       # shellcheck disable=SC2086
       printf '%s\n' "$what ($(us_join $present)) are already in $where"
-      continue
+      [ -n "$raised" ] || continue
     fi
     # shellcheck disable=SC2086
     also=""; [ -z "$present" ] || also=" ($(us_join $present) was there already)"
     if [ "$check" = 1 ]; then
-      rm -f "$cur"
-      # shellcheck disable=SC2086
-      printf '%s\n' "would add $what ($(us_join $added)) to $file$also"
-      [ "$trust" != 1 ] || printf '%s\n' "  $label runs them only after the user trusts them in /hooks"
+      [ "$cur" = "$file" ] || rm -f "$cur"
+      if [ -n "$added" ]; then
+        # shellcheck disable=SC2086
+        printf '%s\n' "would add $what ($(us_join $added)) to $file$also"
+        [ "$trust" != 1 ] || printf '%s\n' "  $label runs them only after the user trusts them in /hooks"
+      fi
+      [ -z "$raised" ] || printf '%s\n' "$raised" | while IFS= read -r line; do printf '%s\n' "would raise $line"; done
       continue
     fi
     bak="$(us_replace "$file" "$cur")"
     [ -z "$bak" ] || printf '%s\n' "saved the previous $file as $bak"
-    # shellcheck disable=SC2086
-    printf '%s\n' "added $what ($(us_join $added)) to $file$also"
-    # shellcheck disable=SC2086
-    [ "$trust" != 1 ] || printf '%s\n' "ACTION: in $label, run /hooks and trust the open-chat record's hooks ($(us_join $added)); $label skips a new or changed hook until it is trusted"
+    if [ -n "$added" ]; then
+      # shellcheck disable=SC2086
+      printf '%s\n' "added $what ($(us_join $added)) to $file$also"
+      # shellcheck disable=SC2086
+      [ "$trust" != 1 ] || printf '%s\n' "ACTION: in $label, run /hooks and trust the open-chat record's hooks ($(us_join $added)); $label skips a new or changed hook until it is trusted"
+    fi
+    [ -z "$raised" ] || printf '%s\n' "$raised" | while IFS= read -r line; do printf '%s\n' "raised $line"; done
   done <<EOF
 $(record_hook_targets "$1")
 EOF

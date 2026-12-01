@@ -11,7 +11,8 @@
 # changing nothing (same bytes, same file, no duplicate, no new backup), --check, the hooks
 # already installed by hand
 # (slash direction and case ignored), a settings file with other settings and hooks (kept
-# byte for byte), one event missing, a BOM with CRLF and tabs, a minified file, files that
+# byte for byte), one event missing, an earlier setup's SessionStart timeout of 10 raised to
+# 30 in place, a BOM with CRLF and tabs, a minified file, files that
 # are not usable JSON, no Claude Code folder, each Warp case (true, false, missing key, no
 # [general], a dotted key, CRLF, a comment, no file, an empty file), and Codex: no folder,
 # no hooks.json, a hooks.json with other hooks, a config.toml with inline hooks (then the
@@ -96,7 +97,7 @@ fresh_json='{
               "{path}",
               "claude"
             ],
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -170,7 +171,7 @@ hand_json='{
           }
         ]
       },
-      {"hooks":[{"type":"command","command":"bash","args":["{path}","claude"],"timeout":10}]}
+      {"hooks":[{"type":"command","command":"bash","args":["{path}","claude"],"timeout":30}]}
     ],
     "SessionEnd": [
       {"hooks":[{"type":"command","command":"bash","args":["{path}","claude"],"timeout":5}]}
@@ -266,7 +267,7 @@ expected='{
               "{path}",
               "claude"
             ],
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -306,6 +307,58 @@ json_add_hook_group "" "$json" SessionStart "$(record_hook_group claude "$hook" 
 msg="$(run_setup)"
 check one-missing-adds-the-other "1 1 yes" "$(grep -c '"SessionStart"' "$json") $(grep -c '"SessionEnd"' "$json") $(ok has "$msg" "hooks (SessionEnd) to $json (SessionStart was there already)")"
 check one-missing-then-present present "$(json_add_hook_group "$json" "$work/x.json" SessionEnd "$(record_hook_group claude "$hook" 5)" "$hook")"
+check one-missing-raises-the-old-timeout "1 yes" "$(grep -c '"timeout": 30' "$json") $(ok has "$msg" "raised the open-chat record's Claude Code SessionStart hook timeout from 10 to 30 s in $json")"
+
+# --- 4b. Hooks from an earlier setup, SessionStart at 10 seconds (BOM, CRLF): setup raises
+# just that number to 30 and keeps every other byte; another hook's timeout and SessionEnd's
+# stay; a second run changes nothing.
+use_case old-timeout
+printf '[general]\nrestore_session = false\n' > "$toml"
+old_json='{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "echo start", "timeout": 10 }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": ["{path}", "claude"],
+            "timeout": {t}
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {"hooks":[{"type":"command","command":"bash","args":["{path}","claude"],"timeout":5}]}
+    ]
+  },
+  "model": "x"
+}
+'
+crlf_bom() { printf '\357\273\277'; printf '%s' "$1" | sed 's/$/\r/'; }
+fill "$old_json"; crlf_bom "${REPLY//\{t\}/10}" > "$json"; old_bytes="$(bytes "$json")"
+fill "$old_json"; crlf_bom "${REPLY//\{t\}/30}" > "$work/old-timeout-want.json"; want_bytes="$(bytes "$work/old-timeout-want.json")"
+msg="$(run_setup --check)"
+check old-timeout-check-changes-nothing "$old_bytes yes" "$(bytes "$json") $(ok has "$msg" "would raise the open-chat record's Claude Code SessionStart hook timeout from 10 to 30 s in $json")"
+msg="$(run_setup)"
+check old-timeout-raised-in-place "$want_bytes" "$(bytes "$json")"
+check old-timeout-backup-is-original "$old_bytes" "$(bytes "$json.bak-agent-menu")"
+check old-timeout-reports "yes yes no" "$(ok has "$msg" "the open-chat record's Claude Code hooks (SessionStart, SessionEnd) are already in $json") $(ok has "$msg" "raised the open-chat record's Claude Code SessionStart hook timeout from 10 to 30 s in $json") $(ok has "$msg" 'added the open-chat')"
+before="$(bytes "$json")"; bi="$(inode "$json")"
+msg="$(run_setup)"
+check old-timeout-rerun-unchanged "$before $bi no yes 0" "$(bytes "$json") $(inode "$json") $(ok has "$msg" raise) $(ok has "$msg" 'are already in') $(leftovers)"
+# A timeout at or above 30, or none (the harness's default), is kept; a fraction below is raised.
+one='{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "bash", "args": ["{path}", "claude"]{t}}]}]}}'
+fill "$one"; printf '%s' "${REPLY//\{t\}/, \"timeout\": 45}" > "$work/t45.json"; printf '%s' "${REPLY//\{t\}/}" > "$work/tnone.json"
+printf '%s' "${REPLY//\{t\}/, \"timeout\": 9.5}" > "$work/t95.json"; printf '%s' "${REPLY//\{t\}/, \"timeout\": 30}" > "$work/t30.json"
+check timeout-high-or-missing-kept "kept kept no" "$(json_raise_hook_timeout "$work/t45.json" "$work/t45b.json" SessionStart 30 "$hook") $(json_raise_hook_timeout "$work/tnone.json" "$work/tnoneb.json" SessionStart 30 "$hook") $(ok test -e "$work/t45b.json")"
+check timeout-fraction-raised "raised 9.5 $(bytes "$work/t30.json")" "$(json_raise_hook_timeout "$work/t95.json" "$work/t95b.json" SessionStart 30 "$hook") $(bytes "$work/t95b.json")"
 
 # --- 5. Files the hooks cannot go into are left alone; the rest of setup still runs.
 bad_case() { # bad_case <name> <json> <message>
@@ -385,10 +438,11 @@ fill "${fresh_json%%"$cut"*}"; start_only="$REPLY    ]
 }
 "
 printf '{}\n' > "$work/empty.json"
-json_add_hook_group "$work/empty.json" "$work/empty2.json" SessionStart "$g10" "$hook" > /dev/null
+g30="$(record_hook_group claude "$hook" 30)"
+json_add_hook_group "$work/empty.json" "$work/empty2.json" SessionStart "$g30" "$hook" > /dev/null
 check empty-object "${start_only}x" "$(cat "$work/empty2.json"; printf x)"
 printf '{\n  "hooks": {\n    "SessionStart": []\n  }\n}\n' > "$work/list.json"
-json_add_hook_group "$work/list.json" "$work/list2.json" SessionStart "$g10" "$hook" > /dev/null
+json_add_hook_group "$work/list.json" "$work/list2.json" SessionStart "$g30" "$hook" > /dev/null
 check empty-event-list "${start_only}x" "$(cat "$work/list2.json"; printf x)"
 printf '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "bash %s claude"}]}]}}' "'$hook'" > "$work/cmd.json"
 check present-in-a-command-string present "$(json_add_hook_group "$work/cmd.json" "$work/cmd2.json" SessionStart "$g10" "$hook")"
