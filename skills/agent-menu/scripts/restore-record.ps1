@@ -18,7 +18,8 @@
   a Warp process above it and no other claude or codex process in between (a chat
   started from inside another chat's tool is skipped), and for Claude Code it is not
   a print session (CLAUDE_CODE_ENTRYPOINT sdk-*, or CLAUDE_CODE_SESSION_ATTENDED=0).
-  The ancestry comes from one process snapshot (CIM Win32_Process) walked in memory.
+  The ancestry is walked from the hook's own process up to the first Warp process, in one
+  process table (a single WMI Win32_Process query).
 
   Codex runs a chat's hooks in the process that holds the chat's session. That is the
   chat's own codex.exe only when Codex runs without its shared background server (the
@@ -51,6 +52,10 @@
     AGENT_MENU_RECORD_ANCESTRY   tests only: a file standing in for the process
                                  ancestry, one `<pid><TAB><name><TAB><start><TAB><args>`
                                  line per process from the hook's parent upward
+    AGENT_MENU_RECORD_PROCESSES  tests only: a file standing in for the process table, one
+                                 `<pid><TAB><parent pid><TAB><name><TAB><start><TAB><args>`
+                                 line per process, the first line being the hook's own
+                                 process; the walk runs on it as on the live table
 #>
 param([Parameter(Position = 0)][string]$Harness = '')
 
@@ -120,14 +125,32 @@ function Read-ChatRecord([string]$File) {
     } catch { return $null }
 }
 
-# --- The ancestry: one entry per process from this script's parent upward, each
-# @{ Pid; Name; Start (UTC DateTime or $null); Args }.
-function Get-CimSnapshot {
-    $procs = @{}
-    foreach ($p in Get-CimInstance Win32_Process -Property Name, ProcessId, ParentProcessId, CreationDate) {
-        $procs[[int64]$p.ProcessId] = @{ Name = $p.Name; Parent = [int64]$p.ParentProcessId; Created = $p.CreationDate.ToFileTimeUtc() }
-    }
-    return $procs
+# --- The ancestry: one entry per process from this script's parent up to the first Warp
+# process (at most 64), each @{ Pid; Name; Start (UTC DateTime or $null); Args }.
+# The process table is one WMI query (Win32_Process through System.Management, which needs
+# no module load, unlike the CIM cmdlets). A WMI query costs about the same whether it returns
+# one process or all of them, so one query beats one per step of the walk; only the processes
+# on the chain have their parent, name and start read. A parent that started after its child
+# is a reused process id (the real parent is gone): the walk stops there.
+function ConvertFrom-WmiDate($Text) {
+    # yyyymmddHHMMSS.mmmmmm and the offset from UTC in minutes: the local start time as WMI
+    # rendered it, so the offset gives the exact UTC time, even in a daylight-saving change.
+    if ([string]$Text -notmatch '^(\d{14}\.\d{6})([+-]\d{3})$') { return $null }
+    $local = [datetime]::ParseExact($Matches[1], 'yyyyMMddHHmmss.ffffff', [Globalization.CultureInfo]::InvariantCulture)
+    return [datetime]::SpecifyKind($local.AddMinutes(-[int]$Matches[2]), [DateTimeKind]::Utc)
+}
+function ConvertFrom-IsoStart([string]$Text) {
+    if ($Text -notmatch '^\d{4}-') { return $null }
+    return [datetime]::Parse($Text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal')
+}
+# Get-ProcessEntry: @{ Parent; Name; Start; Args } for a process in the table, or $null. A
+# live table holds the WMI objects; an entry is read from its object the first time.
+function Get-ProcessEntry($Table, [int64]$Id) {
+    $p = $Table[$Id]
+    if ($null -eq $p -or $p -is [hashtable]) { return $p }
+    $e = @{ Parent = [int64]$p['ParentProcessId']; Name = [string]$p['Name']; Start = (ConvertFrom-WmiDate $p['CreationDate']); Args = '' }
+    $Table[$Id] = $e
+    return $e
 }
 function Get-Ancestry {
     $chain = [Collections.Generic.List[object]]::new()
@@ -136,21 +159,37 @@ function Get-Ancestry {
             if ($line.Trim() -eq '') { continue }
             $f = $line.Split("`t")
             $start = $null
-            if ($f.Count -gt 2 -and $f[2] -match '^\d{4}-') { $start = [datetime]::Parse($f[2], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal') }
+            if ($f.Count -gt 2) { $start = ConvertFrom-IsoStart $f[2] }
             $chain.Add(@{ Pid = [int64]$f[0]; Name = $f[1]; Start = $start; Args = $(if ($f.Count -gt 3) { $f[3] } else { '' }) })
         }
         return , $chain
     }
-    $procs = Get-CimSnapshot
+    $table = @{}
     $cur = [int64]$PID
-    for ($n = 0; $n -lt 64; $n++) {
-        if (-not $procs.ContainsKey($cur)) { break }
-        $parentId = $procs[$cur].Parent
-        if ($parentId -eq $cur -or -not $procs.ContainsKey($parentId)) { break }
-        $parent = $procs[$parentId]
-        if ($parent.Created -gt $procs[$cur].Created) { break }     # a reused pid: the real parent is gone
-        $chain.Add(@{ Pid = $parentId; Name = $parent.Name; Start = [datetime]::FromFileTimeUtc($parent.Created); Args = '' })
+    if ($env:AGENT_MENU_RECORD_PROCESSES) {
+        $cur = -1
+        foreach ($line in [IO.File]::ReadAllLines($env:AGENT_MENU_RECORD_PROCESSES)) {
+            $f = $line.Split("`t")
+            if ($f.Count -lt 2 -or $f[0] -notmatch '^\d+$' -or $f[1] -notmatch '^\d+$') { continue }
+            if ($cur -lt 0) { $cur = [int64]$f[0] }
+            $table[[int64]$f[0]] = @{ Parent = [int64]$f[1]; Name = $(if ($f.Count -gt 2) { $f[2] } else { '' })
+                Start = $(if ($f.Count -gt 3) { ConvertFrom-IsoStart $f[3] } else { $null }); Args = $(if ($f.Count -gt 4) { $f[4] } else { '' }) }
+        }
+    } else {
+        foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, Name, CreationDate FROM Win32_Process').Get()) { $table[[int64]$p['ProcessId']] = $p }
+    }
+    $child = Get-ProcessEntry $table $cur
+    for ($n = 0; $n -lt 64 -and $null -ne $child; $n++) {
+        $parentId = $child.Parent
+        if ($parentId -eq $cur) { break }
+        $parent = Get-ProcessEntry $table $parentId
+        if ($null -eq $parent) { break }
+        if ($null -ne $parent.Start -and $null -ne $child.Start -and $parent.Start -gt $child.Start) { break }     # a reused pid
+        $entry = @{ Pid = $parentId; Name = $parent.Name; Start = $parent.Start; Args = $parent.Args }
+        $chain.Add($entry)
+        if ((Get-ProcessKind $entry) -eq 'warp') { break }
         $cur = $parentId
+        $child = $parent
     }
     return , $chain
 }

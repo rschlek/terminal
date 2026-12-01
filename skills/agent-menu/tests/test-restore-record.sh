@@ -5,11 +5,12 @@
 # AGENT_MENU_ENTRY (the harness name without it), chats with no Warp process above them,
 # chats started inside another chat and print sessions are skipped, a Codex chat is recorded
 # from its own codex process and one in Codex's shared background server is skipped,
-# SessionEnds at once never share a file, and bad input exits 0 with no file.
+# SessionEnds at once never share a file, bad input exits 0 with no file, and the walk over
+# the process table stops at the first Warp process, at a missing parent and after 64 steps.
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR points into it and the process ancestry
-# comes from a fixture file (AGENT_MENU_RECORD_ANCESTRY), so no real chat, Warp process or
-# record is touched.
+# comes from a fixture file (AGENT_MENU_RECORD_ANCESTRY), or the process table the walk runs
+# on does (AGENT_MENU_RECORD_PROCESSES), so no real chat, Warp process or record is touched.
 #   bash test-restore-record.sh
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,7 +18,7 @@ record="$here/../scripts/restore-record.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export AGENT_MENU_DIR="$work/menu"
-unset CLAUDE_PID CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ATTENDED AGENT_MENU_ENTRY AGENT_MENU_MODE AGENT_MENU_RECORD_LOG
+unset CLAUDE_PID CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ATTENDED AGENT_MENU_ENTRY AGENT_MENU_MODE AGENT_MENU_RECORD_LOG AGENT_MENU_RECORD_ANCESTRY AGENT_MENU_RECORD_PROCESSES
 chats="$AGENT_MENU_DIR/open-chats"
 TAB="$(printf '\t')"
 
@@ -182,6 +183,67 @@ check unknown-harness-ignored "exit=0|no" "$(run "$(start_payload s-harness)" ge
 log="$work/record.log"
 AGENT_MENU_RECORD_LOG="$log" run "$(start_payload s-logged)" claude "$nested" > /dev/null
 check debug-log-says-why "yes" "$(grep -q 'SessionStart s-logged skipped: nested under claude 200' "$log" 2>/dev/null && echo yes || echo no)"
+
+# --- 9. The walk over the process table (AGENT_MENU_RECORD_PROCESSES: one
+# `<pid> TAB <parent pid> TAB <name> TAB <start> TAB <args>` line per process, the first being
+# the hook's own), the same walk `ps` gets.
+run_walk() { # run_walk <payload> <table> [harness]
+  printf '%s' "$1" | AGENT_MENU_RECORD_PROCESSES="$2" bash "$record" "${3:-claude}"
+  echo "exit=$?"
+}
+# Above the first Warp sit another claude and another Warp: CLAUDE_PID names that claude, and
+# the walk never reaches it, so the chat is the nearest claude under the first Warp.
+table="$(ancestry table-warp "90${TAB}100${TAB}bash${TAB}2026-12-01T10:00:03.000Z${TAB}" \
+  "100${TAB}200${TAB}bash${TAB}2026-12-01T10:00:02.000Z${TAB}" "200${TAB}300${TAB}claude${TAB}2026-12-01T10:00:01.500Z${TAB}" \
+  "300${TAB}400${TAB}zsh${TAB}2026-12-01T10:00:01.000Z${TAB}-zsh" "400${TAB}450${TAB}warp-terminal${TAB}2026-12-01T09:00:00.250Z${TAB}" \
+  "450${TAB}500${TAB}claude${TAB}2026-12-01T08:00:00.000Z${TAB}" "500${TAB}1${TAB}warp-terminal${TAB}2026-12-01T07:00:00.000Z${TAB}" \
+  "1${TAB}0${TAB}launchd${TAB}${TAB}")"
+check walk-records-chain 'exit=0|200|"2026-12-01T10:00:01.500Z"|400|"2026-12-01T09:00:00.250Z"' \
+  "$(run_walk "$(start_payload w-chain)" "$table")|$(field w-chain chat_pid)|$(field w-chain chat_start)|$(field w-chain warp_pid)|$(field w-chain warp_start)"
+check walk-stops-at-first-warp 'exit=0|200|400' \
+  "$(CLAUDE_PID=450 run_walk "$(start_payload w-stop)" "$table")|$(field w-stop chat_pid)|$(field w-stop warp_pid)"
+# A parent that is not running (not in the table) ends the walk, as does a process that is its own parent.
+orphan="$(ancestry table-orphan "90${TAB}100${TAB}bash${TAB}-${TAB}" "100${TAB}200${TAB}bash${TAB}-${TAB}" \
+  "200${TAB}999${TAB}claude${TAB}-${TAB}" "400${TAB}1${TAB}warp-terminal${TAB}-${TAB}")"
+self="$(ancestry table-self "90${TAB}100${TAB}bash${TAB}-${TAB}" "100${TAB}200${TAB}bash${TAB}-${TAB}" "200${TAB}200${TAB}claude${TAB}-${TAB}")"
+check walk-stops-at-missing-parent "exit=0|no|exit=0|no" \
+  "$(run_walk "$(start_payload w-orphan)" "$orphan")|$(exists w-orphan)|$(run_walk "$(start_payload w-self)" "$self")|$(exists w-self)"
+# At most 64 processes above the hook: a Warp 64th is found, a Warp 65th is not.
+long_table() { # long_table <name> <processes between the chat and Warp>
+  local f="$work/$1.txt" i
+  printf '%s\n' "90${TAB}100${TAB}bash${TAB}${TAB}" "100${TAB}1000${TAB}claude${TAB}${TAB}" > "$f"
+  for ((i = 0; i < $2; i++)); do printf '%s\n' "$((1000 + i))${TAB}$((1001 + i))${TAB}sh${TAB}${TAB}" >> "$f"; done
+  printf '%s\n' "$((1000 + $2))${TAB}1${TAB}warp-terminal${TAB}${TAB}" >> "$f"
+  printf '%s' "$f"
+}
+check walk-stops-after-64 "exit=0|1062|exit=0|no" \
+  "$(run_walk "$(start_payload w-64)" "$(long_table table-64 62)")|$(field w-64 warp_pid)|$(run_walk "$(start_payload w-65)" "$(long_table table-65 63)")|$(exists w-65)"
+# The table's arguments reach the Codex server check, as an injected ancestry's do.
+cx_table="$(ancestry table-cx-server "590${TAB}600${TAB}bash${TAB}-${TAB}" "600${TAB}610${TAB}zsh${TAB}-${TAB}" \
+  "610${TAB}510${TAB}codex${TAB}-${TAB}/opt/codex/bin/codex app-server --managed-daemon" "510${TAB}530${TAB}codex${TAB}-${TAB}" \
+  "530${TAB}540${TAB}zsh${TAB}-${TAB}" "540${TAB}1${TAB}warp-terminal${TAB}-${TAB}")"
+check walk-codex-server-skipped "exit=0|no" "$(run_walk "$(codex_start w-cx-server)" "$cx_table" codex)|$(exists w-cx-server)"
+# With no stand-in, the walk asks `ps` for one process at a time: a stub `ps` first in PATH
+# answers as macOS does (the hook's parent is whatever process id it is asked first), and
+# logs each process asked for. The walk stops at Warp (here the app bundle's `stable`) and
+# never asks for the process above it.
+mkdir -p "$work/bin"
+cat > "$work/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+pid=""; while [ $# -gt 0 ]; do [ "$1" = -p ] && pid="$2"; shift; done
+printf '%s\n' "$pid" >> "$PS_STUB_LOG"
+case "$pid" in
+  200) echo "  300 Tue Dec  1 10:00:01 2026 /usr/local/bin/claude --resume" ;;
+  300) echo "  400 Tue Dec  1 10:00:00 2026 -zsh" ;;
+  400) echo "    1 Tue Dec  1 09:00:00 2026 /Applications/Warp.app/Contents/MacOS/stable" ;;
+  1) echo "    0 Tue Dec  1 08:00:00 2026 /sbin/launchd" ;;
+  *) echo "  200 Tue Dec  1 10:00:02 2026 bash -c hook" ;;
+esac
+STUB
+chmod +x "$work/bin/ps"
+export PS_STUB_LOG="$work/ps.log"
+check walk-asks-ps-per-process 'exit=0|200|"2026-12-01T10:00:01.000Z"|400|"2026-12-01T09:00:00.000Z"|4|no' \
+  "$(printf '%s' "$(start_payload w-ps)" | PATH="$work/bin:$PATH" TZ=UTC bash "$record" claude; echo "exit=$?")|$(field w-ps chat_pid)|$(field w-ps chat_start)|$(field w-ps warp_pid)|$(field w-ps warp_start)|$(wc -l < "$PS_STUB_LOG" | tr -d ' ')|$(grep -qx 1 "$PS_STUB_LOG" && echo yes || echo no)"
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."
