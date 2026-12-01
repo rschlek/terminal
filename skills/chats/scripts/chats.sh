@@ -134,7 +134,8 @@ chats_processes() {
 # and Codex records a chat only at its first prompt. Such a chat gets CH_OPEN and CH_RESUMED
 # (and CH_SELF when the process is in the ancestry). A process that is the chat process of
 # another chat's newest record does not count: that tab moved on to the other chat (a /clear
-# or an in-chat /resume keeps the command line it started with).
+# or an in-chat /resume keeps the command line it started with). The match itself is
+# restore-due.sh's rd_resume_hits, which the agent menu's gone sweep uses too.
 chats_resumed() {
   local i j list="" idx pid st ms other
   for ((i = 0; i < CR_N; i++)); do
@@ -154,26 +155,7 @@ chats_resumed() {
     CH_OPEN[idx]=1; CH_RESUMED[idx]=1
     chats_match "$pid" "$ms" "$2" && CH_SELF[idx]=1
   done <<EOF
-$(printf '%s\n' "$1" | CH_WANT="$list" awk -F '\t' '
-  BEGIN { n = split(ENVIRON["CH_WANT"], w, "\n"); for (k = 1; k <= n; k++) if (split(w[k], f, " ") == 3) { ri[k] = f[1]; rh[k] = f[2]; rid[k] = f[3] } }
-  NF >= 4 {
-    cmd = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", cmd)
-    m = split(cmd, t, /[ \t]+/)
-    for (j = 1; j <= m; j++) gsub(/"/, "", t[j])
-    for (k = 1; k <= n; k++) {
-      if (!(k in rid) || index(cmd, rid[k]) == 0) continue
-      hit = 0; after = 0
-      for (j = 1; j <= m && !hit; j++) {
-        if (rh[k] == "claude") {
-          if (t[j] == "--resume=" rid[k] || ((t[j] == "--resume" || t[j] == "-r") && j < m && t[j + 1] == rid[k])) hit = 1
-        } else {
-          if (after && t[j] == rid[k]) hit = 1
-          if (t[j] == "resume") after = 1
-        }
-      }
-      if (hit) print ri[k] "\t" $1 "\t" $3
-    }
-  }')
+$(printf '%s\n' "$1" | rd_resume_hits "$list" 3 4)
 EOF
 }
 

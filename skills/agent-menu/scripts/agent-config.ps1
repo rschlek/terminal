@@ -610,6 +610,31 @@ function Receive-OpenChatIds($Started) {
     return , (Get-OpenChatIds)
 }
 
+# The gone sweep at the menu's start (restore-due.ps1's Invoke-MenuSweep: chats recorded under
+# this Warp whose process is gone get end_reason `gone`). Its process query takes a few hundred
+# milliseconds on Windows, so the menu starts it on a background runspace before its home
+# screen (about 8 ms here) and Receive-GoneSweep collects it before the menu launches or
+# returns, waiting at most 5 s. A sweep that cannot start, fails or runs late changes nothing.
+function Start-GoneSweep {
+    try {
+        $due = Join-Path $PSScriptRoot 'restore-due.ps1'
+        if (-not [System.IO.File]::Exists($due)) { return $null }
+        $shell = [powershell]::Create()
+        [void]$shell.AddScript('param($Due) . $Due; [void](Invoke-MenuSweep)').AddArgument($due)
+        return @{ Shell = $shell; Pending = $shell.BeginInvoke() }
+    } catch { return $null }
+}
+function Receive-GoneSweep($Started) {
+    if ($null -eq $Started -or $null -eq $Started.Shell) { return }
+    try {
+        if ($Started.Pending.AsyncWaitHandle.WaitOne(5000)) { [void]$Started.Shell.EndInvoke($Started.Pending) }
+        else { [void]$Started.Shell.BeginStop($null, $null) }
+    } catch { } finally {
+        if ($Started.Pending.IsCompleted) { $Started.Shell.Dispose() }
+        $Started.Shell = $null
+    }
+}
+
 # Sets Open on each session row (open in another tab) and returns the row the list starts on:
 # the newest one that is not open. After a tab is closed by accident that is the chat just
 # closed, so Enter alone brings it back. 0 when every row is open.

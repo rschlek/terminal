@@ -142,31 +142,10 @@ function Get-ChatsProcesses {
     return $snap
 }
 
-# The arguments of a command line: split at whitespace outside double quotes, the quotes
-# dropped. Close enough to how Windows programs split theirs for finding a session id.
-function Split-ChatsCommandLine([string]$Line) {
-    $out = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($m in [regex]::Matches($Line, '(?:"[^"]*"|[^\s"]+)+')) { $out.Add($m.Value.Replace('"', '')) }
-    return , $out.ToArray()
-}
-
-# Whether a command line's arguments resume a chat: for Claude Code the whole id after
-# --resume or -r (or in --resume=<id>), for Codex the whole id as any argument after `resume`.
-function Test-ResumesChat([string[]]$Argv, [string]$Harness, [string]$Id) {
-    if ($Harness -ceq 'claude') {
-        for ($i = 0; $i -lt $Argv.Count; $i++) {
-            if ($Argv[$i] -ceq "--resume=$Id") { return $true }
-            if (($Argv[$i] -ceq '--resume' -or $Argv[$i] -ceq '-r') -and $i + 1 -lt $Argv.Count -and $Argv[$i + 1] -ceq $Id) { return $true }
-        }
-    } elseif ($Harness -ceq 'codex') {
-        $after = $false
-        foreach ($a in $Argv) {
-            if ($after -and $a -ceq $Id) { return $true }
-            if ($a -ceq 'resume') { $after = $true }
-        }
-    }
-    return $false
-}
+# Whether a command line resumes a chat comes from restore-due.ps1 (Split-CommandLine and
+# Test-ResumesChat), which the agent menu's gone sweep uses too: for Claude Code the whole id
+# after --resume or -r (or in --resume=<id>), for Codex the whole id as any argument after
+# `resume`.
 
 # Open by command line. A live process whose command line resumes a chat's session id runs
 # that chat even when the record does not show it: Claude Code's SessionStart hook may not
@@ -184,7 +163,7 @@ function Set-ResumedChats($Records, $Snap, $Chain) {
             $p = $Snap[$procPid]
             $line = [string]$p.CommandLine
             if (-not $line.Contains($id)) { continue }
-            if (-not (Test-ResumesChat (Split-ChatsCommandLine $line) $r.harness $id)) { continue }
+            if (-not (Test-ResumesChat (Split-CommandLine $line) $r.harness $id)) { continue }
             $other = $false
             foreach ($c in $claims) {
                 if ($c.session_id -cne $id -and (Test-SameProcess $c.chat_pid $c.chat_start_ms $procPid $p.StartMs)) { $other = $true; break }

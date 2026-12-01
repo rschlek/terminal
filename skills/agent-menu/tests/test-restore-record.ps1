@@ -318,6 +318,54 @@ $r = Invoke-Walk (Codex-Start 'w-cx-server') (New-Ancestry 'table-cx-server' @(
     "540`t4`twarp.exe`t2026-11-30T09:00:00.125Z`t")) 'codex'
 Report "walk-codex-server-skipped" ((Test-Quiet $r) -and -not (Test-Path (Join-Path $chats 'w-cx-server.json'))) ""
 
+# --- 10. The gone sweep after a SessionStart: on the process table the walk just read, the
+# records of the same Warp whose chat is gone are marked (end now, end_reason gone). A chat
+# alive by its command line, one inside the 60 s grace and one from an earlier Warp are left
+# alone; with no table (an injected ancestry) nothing is swept; and the sweep is skipped
+# outright while every record was written in the last 60 s. Its own folder, so the records
+# above stay out of it.
+$sweepDir = Join-Path $WorkDir 'sweep-menu'
+$sweepChats = Join-Path $sweepDir 'open-chats'
+New-Item -ItemType Directory -Force -Path $sweepChats | Out-Null
+function Write-Fixture([string]$Id, [string]$Harness, [int]$ChatPid, [string]$Start, [string]$Last, [int]$WarpPid, [string]$WarpStart) {
+    $text = "{`n  `"version`": 1,`n  `"session_id`": `"$Id`",`n  `"harness`": `"$Harness`",`n  `"folder`": `"C:\\work\\$Id`",`n  `"entry`": `"$Harness`",`n" +
+        "  `"mode`": null,`n  `"first_start`": `"$Start`",`n  `"last_start`": `"$Last`",`n  `"last_start_source`": `"startup`",`n  `"chat_pid`": $ChatPid,`n" +
+        "  `"chat_start`": `"$Start`",`n  `"warp_pid`": $WarpPid,`n  `"warp_start`": `"$WarpStart`",`n  `"end`": null,`n  `"end_reason`": null`n}`n"
+    Write-Text (Join-Path $sweepChats "$Id.json") $text
+}
+function Get-FixtureText([string]$Id) { return [System.IO.File]::ReadAllText((Join-Path $sweepChats "$Id.json"), $utf8) }
+function Set-FixturesOld { foreach ($f in Get-ChildItem -LiteralPath $sweepChats -Filter '*.json') { $f.LastWriteTimeUtc = [datetime]::UtcNow.AddHours(-2) } }
+$sweepWarp = '2026-11-30T09:00:00.250Z'
+$fresh = [datetime]::UtcNow.AddSeconds(-10).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+Write-Fixture 'h-dead' 'claude' 700 '2026-11-30T09:10:00.000Z' '2026-11-30T09:10:00.000Z' 410 $sweepWarp
+Write-Fixture 'h-cx' 'codex' 701 '2026-11-30T09:11:00.000Z' '2026-11-30T09:11:00.000Z' 410 $sweepWarp
+Write-Fixture 'h-grace' 'claude' 702 '2026-11-30T09:12:00.000Z' $fresh 410 $sweepWarp
+Write-Fixture 'h-old' 'claude' 703 '2026-11-29T09:10:00.000Z' '2026-11-29T09:10:00.000Z' 1000 '2026-11-29T09:00:00.000Z'
+$hookIds = 'h-dead', 'h-cx', 'h-grace', 'h-old'
+$hookBefore = @{}
+foreach ($id in $hookIds) { $hookBefore[$id] = Get-FixtureText $id }
+function Get-HookChanged { return ((@(foreach ($id in $hookIds) { if ((Get-FixtureText $id) -cne $hookBefore[$id]) { $id } })) -join ',') }
+$hookTable = New-Ancestry 'table-sweep' @(
+    "90`t100`tpowershell.exe`t2026-11-30T10:00:03.000Z`t", "100`t200`tbash.exe`t2026-11-30T10:00:02.000Z`t",
+    "200`t300`tclaude.exe`t2026-11-30T10:00:01.500Z`t", "300`t410`tpowershell.exe`t2026-11-30T10:00:01.000Z`t",
+    "410`t4`twarp.exe`t$sweepWarp`t", "7100`t410`tcodex.exe`t2026-11-30T09:30:00.000Z`tcodex resume --no-daemon h-cx", "4`t0`tSystem`t`t")
+$hookAncestry = New-Ancestry 'ancestry-sweep' @("100`tbash.exe`t2026-11-30T10:00:02.000Z`t", "200`tclaude.exe`t2026-11-30T10:00:01.500Z`t",
+    "300`tpowershell.exe`t2026-11-30T10:00:01.000Z`t", "410`twarp.exe`t$sweepWarp`t")
+$r = Invoke-Walk (Start-Payload 'h-new1') $hookTable 'claude' @{ AGENT_MENU_DIR = $sweepDir }
+Report "hook-sweep-skipped-while-all-records-new" ((Test-Quiet $r) -and (Test-Path (Join-Path $sweepChats 'h-new1.json')) -and (Get-HookChanged) -eq '') "$(Get-HookChanged) [$($r.Out)]"
+Set-FixturesOld
+$r = Invoke-Record (Start-Payload 'h-new2') 'claude' @{ AGENT_MENU_DIR = $sweepDir } $hookAncestry
+Report "hook-sweep-needs-the-table" ((Test-Quiet $r) -and (Test-Path (Join-Path $sweepChats 'h-new2.json')) -and (Get-HookChanged) -eq '') "$(Get-HookChanged) [$($r.Out)]"
+Set-FixturesOld
+$hookLog = Join-Path $WorkDir 'sweep-record.log'
+$r = Invoke-Walk (Start-Payload 'h-new3') $hookTable 'claude' @{ AGENT_MENU_DIR = $sweepDir; AGENT_MENU_RECORD_LOG = $hookLog }
+$dead = Get-FixtureText 'h-dead'
+$deadOk = $dead -match '"end": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z",' -and $dead.Contains('"end_reason": "gone"') -and
+    ($dead -replace '"end": "[^"]*"', '"end": null' -replace '"end_reason": "gone"', '"end_reason": null') -ceq $hookBefore['h-dead']
+Report "hook-sweep-marks-dead" ((Test-Quiet $r) -and $deadOk -and (Get-HookChanged) -eq 'h-dead' -and (Get-Content -Raw $hookLog) -like '*SessionStart h-new3 recorded*; marked gone: h-dead*') "$(Get-HookChanged) [$($r.Out)] $(if (Test-Path $hookLog) { Get-Content -Raw $hookLog })"
+$new3 = Get-Content -Raw (Join-Path $sweepChats 'h-new3.json') | ConvertFrom-Json
+Report "hook-sweep-own-record-written" ($new3.chat_pid -eq 200 -and $new3.warp_pid -eq 410 -and $null -eq $new3.end) ""
+
 Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
 if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }
 Write-Output "All $total cases passed."

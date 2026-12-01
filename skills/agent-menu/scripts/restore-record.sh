@@ -28,6 +28,11 @@
 # chat process that already has a record (after /clear, an in-chat /resume or a fork)
 # takes that record's first start, so the tab keeps its place.
 #
+# After recording a chat, SessionStart runs the gone sweep (restore-due.sh, beside this script,
+# has the rule): the other chats recorded under the same Warp whose process is gone get end =
+# now and end_reason `gone`. It reads the records, and makes one `ps` call with command lines
+# only when one of them is due a check.
+#
 # SessionEnd only updates an existing record (end time and reason), with no ancestry, so it
 # fits the harness's short SessionEnd budget. A session without a record is left alone.
 # Each file is written to a temp file and renamed into place.
@@ -44,7 +49,9 @@
 #   AGENT_MENU_RECORD_PROCESSES  tests only: a file standing in for the process table, one
 #                                `<pid><TAB><parent pid><TAB><name><TAB><start><TAB><args>`
 #                                line per process, the first line being the hook's own
-#                                process; the walk runs on it as on `ps`
+#                                process; the walk and the gone sweep run on it as on `ps`
+#                                (with an injected ancestry there is no table, and the sweep
+#                                marks nothing)
 # Git Bash on Windows has no usable `ps -o`, so there the ancestry is empty and nothing is
 # recorded; Windows uses restore-record.ps1.
 #
@@ -280,6 +287,24 @@ EOF
   write_record "$dir" "$sid" || { outcome="write failed"; return; }
   unquote "$source_token"
   if [ "$had" = 1 ]; then outcome="updated (source $REPLY)"; else outcome="recorded (source $REPLY)"; fi
+  start_sweep "${P[warp]}" "$warp_start"
+}
+
+# start_sweep <warp pid> <warp start>: the gone sweep for the Warp this chat runs in
+# (restore-due.sh, beside this script, has the rule and the functions). It reads the records,
+# and only when one of them is due a check, makes one `ps` call for the process table.
+start_sweep() {
+  local here="." nowms wms
+  [ -n "$2" ] || return 0
+  case "${BASH_SOURCE[0]}" in */*) here="${BASH_SOURCE[0]%/*}" ;; esac
+  [ -f "$here/restore-due.sh" ] || return 0
+  # shellcheck source=restore-due.sh
+  . "$here/restore-due.sh" || return 0
+  rd_iso_ms "$now" || return 0; nowms="$REPLY"
+  rd_iso_ms "$2" || return 0; wms="$REPLY"
+  rd_read_open_chats "$dir"
+  rd_gone_sweep "$1" "$wms" "$nowms"
+  [ -z "$RD_SWEPT" ] || outcome="$outcome; marked gone: $RD_SWEPT"
 }
 
 session_end() {

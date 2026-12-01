@@ -1125,6 +1125,13 @@ EOF
       "$(shell_quote "$RO_DIR")" "$(shell_quote "$RO_ENTRY")" "$(shell_quote "$RO_MODE")" "$RO_LINE"
     return 0
   fi
+  # The gone sweep (restore-due.sh): the chats recorded under this Warp whose process is gone
+  # (closed with their tab's X, which Codex reports to no hook and Claude Code's end hook may
+  # miss) get end_reason `gone`, so the next restore leaves them closed. One `ps` call, and only
+  # when a record is due a check.
+  if [ -f "$self_dir/restore-due.sh" ] && . "$self_dir/restore-due.sh" 2>/dev/null; then
+    rd_menu_sweep > /dev/null 2>&1 || true
+  fi
   printf '\033[?25l' >&3
   trap 'printf "\033[?25h" >&3' EXIT
   trap 'clear_region; exit 130' INT
