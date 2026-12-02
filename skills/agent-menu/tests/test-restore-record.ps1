@@ -348,7 +348,7 @@ foreach ($id in $hookIds) { $hookBefore[$id] = Get-FixtureText $id }
 function Get-HookChanged { return ((@(foreach ($id in $hookIds) { if ((Get-FixtureText $id) -cne $hookBefore[$id]) { $id } })) -join ',') }
 $hookTable = New-Ancestry 'table-sweep' @(
     "90`t100`tpowershell.exe`t2026-11-30T10:00:03.000Z`t", "100`t200`tbash.exe`t2026-11-30T10:00:02.000Z`t",
-    "200`t300`tclaude.exe`t2026-11-30T10:00:01.500Z`t", "300`t410`tpowershell.exe`t2026-11-30T10:00:01.000Z`t",
+    "200`t300`tclaude.exe`t2026-11-30T10:00:01.500Z`tclaude", "300`t410`tpowershell.exe`t2026-11-30T10:00:01.000Z`t",
     "410`t4`twarp.exe`t$sweepWarp`t", "7100`t410`tcodex.exe`t2026-11-30T09:30:00.000Z`tcodex resume --no-daemon h-cx", "4`t0`tSystem`t`t")
 $hookAncestry = New-Ancestry 'ancestry-sweep' @("100`tbash.exe`t2026-11-30T10:00:02.000Z`t", "200`tclaude.exe`t2026-11-30T10:00:01.500Z`t",
     "300`tpowershell.exe`t2026-11-30T10:00:01.000Z`t", "410`twarp.exe`t$sweepWarp`t")

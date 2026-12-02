@@ -456,6 +456,17 @@ $env:AGENT_MENU_ANCESTRY = '9000,8000,2000'
 try { $fails += "[$(Invoke-SweepCase 'sweep-fail' $null)]" } finally { Remove-Item Env:\AGENT_MENU_ANCESTRY -ErrorAction SilentlyContinue }
 Check "sweep-query-fails-marks-nothing" '[]|[]|[]|[]|[]|[]|same' (($fails -join '|') + '|' + $(if ((Get-RecText 'sweep-fail' 'f-dead') -ceq $failBefore) { 'same' } else { 'changed' }))
 Check "sweep-fail-control" 'f-dead' (Invoke-SweepCase 'sweep-fail' $sweepTable)
+# A command line that cannot be read could be the one resuming a chat: while a live process of
+# a chat's harness (claude; codex, or the node hosting it, for Codex) has an empty command
+# line, a chat of that harness whose own process is gone is not marked. The other harness's
+# chats still are.
+foreach ($c in 'sweep-unread-node', 'sweep-unread-claude') {
+    Write-Rec $c 'u-cx' (t '10:10:00.000') $W2 ($cx + @{ chat_pid = 6101 })
+    Write-Rec $c 'u-cl' (t '10:11:00.000') $W2 @{ chat_pid = 6102 }
+}
+$unreadNode = Write-Table 'table-unread-node.txt' ($caller + $warpRow + "7400`t2000`tnode.exe`t$(t '10:20:00.000')`t")
+$unreadClaude = Write-Table 'table-unread-claude.txt' ($caller + $warpRow + "7500`t2000`tclaude.exe`t$(t '10:20:00.000')`t ")
+Check "sweep-unreadable-command-line" 'u-cl|u-cx' ((Invoke-SweepCase 'sweep-unread-node' $unreadNode) + '|' + (Invoke-SweepCase 'sweep-unread-claude' $unreadClaude))
 
 # --- 14. A gone record is closed outright, outside the burst rule: a sweep 3 s before a quit
 # would otherwise read as part of the quit's burst and come back.

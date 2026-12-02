@@ -80,7 +80,8 @@
 # The mark is `end` = now and `end_reason` = `gone`. Records of earlier Warps are left to the
 # verdicts above. When in doubt nothing is marked: no Warp found, no process table, a table
 # that does not hold that Warp, a record with a start time that cannot be read or an end that
-# is not null. With no candidate record there is no process query at all, and one `ps` call
+# is not null, or, for a chat whose own process is gone, a live process of its harness (claude;
+# codex or node for Codex) whose command line is empty or cannot be read (ps shows `[name]`). With no candidate record there is no process query at all, and one `ps` call
 # with command lines otherwise. Git Bash's ps has no -o, so there nothing is marked.
 #
 # Environment:
@@ -605,6 +606,8 @@ rd_sweep_table() {
   printf '%s\n' "$out" | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
     a = $0; for (k = 1; k <= 7; k++) sub(/^[ \t]*[^ \t]+/, "", a); sub(/^[ \t]+/, "", a)
     n = a; sub(/[ \t].*/, "", n)
+    # ps shows [name] for a process whose command line it cannot read.
+    if (a ~ /^\[.*\]$/) { n = substr(a, 2, length(a) - 2); a = "" }
     print $1 "\t" $2 "\t" n "\t" $3 " " $4 " " $5 " " $6 " " $7 "\t" a }'
 }
 # rd_table_warp <table> <pid>: `<pid> TAB <start>` of the nearest Warp process above that
@@ -645,7 +648,7 @@ EOF
   return 1
 }
 rd_gone_sweep() {
-  local i cand="" pids="" table found want="" hits end h id
+  local i cand="" pids="" table found want="" hits unread end h id
   RD_SWEPT=""
   for ((i = 0; i < CR_N; i++)); do
     rd_gone_candidate "$i" "$3" || continue
@@ -670,10 +673,19 @@ rd_gone_sweep() {
   done
   [ -n "$want" ] || return 0
   hits=$'\n'"$(printf '%s\n' "$table" | rd_resume_hits "$want" 4 5 | awk -F '\t' '{ print $1 }')"$'\n'
+  # The harnesses with a live process whose command line is empty or unreadable (claude; codex,
+  # or the node that hosts it, for Codex): a chat of theirs whose own process is gone counts as
+  # alive, since that command line could be the one that resumes it.
+  unread=" $(printf '%s\n' "$table" | awk -F '\t' '
+    { c = $5; gsub(/[ \t\r]/, "", c); if (c != "") next
+      n = $3; k = split(n, parts, /[\\\/]/); n = tolower(parts[k]); sub(/\.exe$/, "", n)
+      if (n == "claude") u["claude"] = 1; else if (n == "codex" || n == "node") u["codex"] = 1 }
+    END { for (h in u) printf "%s ", h }') "
   rd_ms_iso "$3"; end="\"$REPLY\""
   while read -r i h id; do
     [ -n "$i" ] || continue
     case "$hits" in *$'\n'"$i"$'\n'*) continue ;; esac
+    case "$unread" in *" $h "*) continue ;; esac
     rd_unchanged "$i" || continue
     rd_tokens "${CR_TEXT[i]}" end "$end" end_reason "\"$RD_GONE_REASON\"" || continue
     rd_write_text "${CR_FILE[i]}" "${CR_ID[i]}" "$REPLY" && RD_SWEPT="$RD_SWEPT ${CR_ID[i]}"

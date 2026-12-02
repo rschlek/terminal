@@ -539,7 +539,11 @@ the record does), and whose chat is gone. A chat is alive when a process has its
 a match), or when any process's command line resumes its session id (the whole id after
 `--resume`, `-r` or in `--resume=<id>` for Claude Code; the whole id as any argument after
 `resume` for Codex), which is how a reopened Codex chat that has not sent its SessionStart
-yet stays alive. It leaves alone a record last started (or reopened) less than 60 s ago,
+yet stays alive. A command line that cannot be read could be that one, so a chat whose own
+process is gone also counts as alive while any live process of its harness (`claude` for
+Claude Code; `codex`, or the `node` that hosts it, for Codex) has an empty or unreadable
+command line (Windows gives none for an elevated process; `ps` shows `[name]`). It leaves
+alone a record last started (or reopened) less than 60 s ago,
 records of earlier Warps (the rule above judges those), and a file a hook rewrote after it
 was read. When in doubt it marks nothing: no process table (the query failed or returned
 nothing), a table that does not hold the running Warp with its start time, no Warp above
@@ -737,7 +741,9 @@ near-miss command line marked; a live chat, a Claude Code and a reopened Codex c
 only by command line, two chats inside the 60 s grace, an ended chat and one of an earlier
 Warp left alone; a second run marking nothing; and nothing marked when the table is
 missing, empty, holds no Warp above the caller, holds another Warp or a reused Warp
-process id, or is replaced by an injected ancestry. Then a `gone` record closed inside a
+process id, or is replaced by an injected ancestry; a `node` or `claude` process with an
+empty command line keeping that harness's dead chats unmarked while the other harness's are
+marked (in bash also from a stub `ps` that shows `[codex]`). Then a `gone` record closed inside a
 quit's burst and beside a cut-off chat, the reopen stamp, and the restore log (only with
 `-Log`, its lines, written before the prune, trimmed to 10 restores, and a log that cannot
 be written changing nothing).

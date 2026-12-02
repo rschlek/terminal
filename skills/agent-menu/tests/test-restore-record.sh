@@ -270,7 +270,7 @@ sweep_fixtures() { # sweep_fixtures <warp pid> <warp start> <day>
 }
 sweep_fixtures 410 2026-11-30T09:00:00.250Z 2026-11-30
 hook_table="$(ancestry table-sweep "90${TAB}100${TAB}bash${TAB}2026-11-30T10:00:03.000Z${TAB}" "100${TAB}200${TAB}bash${TAB}2026-11-30T10:00:02.000Z${TAB}" \
-  "200${TAB}300${TAB}claude${TAB}2026-11-30T10:00:01.500Z${TAB}" "300${TAB}410${TAB}zsh${TAB}2026-11-30T10:00:01.000Z${TAB}-zsh" \
+  "200${TAB}300${TAB}claude${TAB}2026-11-30T10:00:01.500Z${TAB}claude" "300${TAB}410${TAB}zsh${TAB}2026-11-30T10:00:01.000Z${TAB}-zsh" \
   "410${TAB}1${TAB}warp-terminal${TAB}2026-11-30T09:00:00.250Z${TAB}" "7100${TAB}410${TAB}codex${TAB}2026-11-30T09:30:00.000Z${TAB}codex resume --no-daemon h-cx" \
   "1${TAB}0${TAB}launchd${TAB}${TAB}")"
 hook_ancestry="$(ancestry ancestry-sweep "100${TAB}bash${TAB}2026-11-30T10:00:02.000Z${TAB}" "200${TAB}claude${TAB}2026-11-30T10:00:01.500Z${TAB}" \

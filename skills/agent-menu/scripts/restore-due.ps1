@@ -83,7 +83,9 @@
   (Test-ResumesChat). The mark is `end` = now and `end_reason` = `gone`. Records of earlier
   Warps are left to the verdicts above. When in doubt nothing is marked: no Warp found, no
   process table, a table that does not hold that Warp, a record with a start time that
-  cannot be read or an end that is not null. With no candidate record there is no process
+  cannot be read or an end that is not null, or, for a chat whose own process is gone, a live
+  process of its harness (claude; codex or node for Codex) whose command line is empty or
+  cannot be read. With no candidate record there is no process
   query at all, and at most one with command lines otherwise.
 
   Environment:
@@ -610,29 +612,44 @@ function Get-GoneCandidates($Records, [int64]$NowMs) {
 }
 # Alive: a process with the record's chat_pid and a start within 2 s of chat_start (a start
 # that cannot be read counts as a match), or any process whose command line resumes the chat.
-# Reading a property of a WMI object is slow next to a string search, so the command lines are
-# read once per sweep (Get-TableCommandLines) and passed in.
+# A command line that cannot be read could be the one that resumes the chat, so when the chat's
+# own process is gone and any live process of its harness (claude for Claude Code; codex, or the
+# node that hosts it, for Codex) has an empty or unreadable command line, the chat counts as
+# alive. Reading a property of a WMI object is slow next to a string search, so the command
+# lines are read once per sweep (Get-TableCommandInfo) and passed in.
 function Test-ChatProcessRuns($R, $Table) {
     $p = $Table[[int64]$R.chat_pid]
     return ($null -ne $p -and (Test-SameProcess $R.chat_pid $R.chat_start_ms $R.chat_pid (Get-EntryStartMs $p)))
 }
-function Get-TableCommandLines($Table) {
+$script:harnessProcesses = @{ claude = @('claude'); codex = @('codex', 'node') }
+# @{ Lines = the readable command lines; Unreadable = @{ <harness> = $true } for each harness
+# with a live process whose command line is empty or cannot be read }.
+function Get-TableCommandInfo($Table) {
     $lines = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($q in $Table.Values) { $l = [string]$q['CommandLine']; if ($l) { $lines.Add($l) } }
-    return , $lines
+    $unreadable = @{}
+    foreach ($q in $Table.Values) {
+        $l = $null
+        try { $l = [string]$q['CommandLine'] } catch { $l = '' }
+        if ($l.Trim()) { $lines.Add($l); continue }
+        $n = ''
+        try { $n = [IO.Path]::GetFileNameWithoutExtension([string]$q['Name']).ToLowerInvariant() } catch { }
+        foreach ($h in $script:harnessProcesses.Keys) { if ($script:harnessProcesses[$h] -contains $n) { $unreadable[$h] = $true } }
+    }
+    return @{ Lines = $lines; Unreadable = $unreadable }
 }
-function Test-ChatResumed($R, $Lines) {
+function Test-ChatResumed($R, $Info) {
+    if ($Info.Unreadable.ContainsKey([string]$R.harness)) { return $true }
     $id = [string]$R.session_id
-    foreach ($line in $Lines) {
+    foreach ($line in $Info.Lines) {
         if (-not $line.Contains($id)) { continue }
         if (Test-ResumesChat (Split-CommandLine $line) $R.harness $id) { return $true }
     }
     return $false
 }
-function Test-ChatAlive($R, $Table, $Lines = $null) {
+function Test-ChatAlive($R, $Table, $Info = $null) {
     if (Test-ChatProcessRuns $R $Table) { return $true }
-    if ($null -eq $Lines) { $Lines = Get-TableCommandLines $Table }
-    return (Test-ChatResumed $R $Lines)
+    if ($null -eq $Info) { $Info = Get-TableCommandInfo $Table }
+    return (Test-ChatResumed $R $Info)
 }
 function Invoke-GoneSweep($Records, $Warp, $Table, [int64]$NowMs = (Get-NowMs)) {
     if ($null -eq $Warp -or $null -eq $Warp.StartMs -or $null -eq $Table) { return }
@@ -645,10 +662,10 @@ function Invoke-GoneSweep($Records, $Warp, $Table, [int64]$NowMs = (Get-NowMs)) 
     if ($null -eq $ws -or -not (Test-SameProcess $Warp.Pid $Warp.StartMs $Warp.Pid $ws)) { return }
     $maybe = @($mine | Where-Object { -not (Test-ChatProcessRuns $_ $Table) })
     if ($maybe.Count -eq 0) { return }
-    $lines = Get-TableCommandLines $Table
+    $info = Get-TableCommandInfo $Table
     $tokens = [ordered]@{ end = '"' + (ConvertFrom-EpochMs $NowMs) + '"'; end_reason = '"' + $script:GoneReason + '"' }
     foreach ($r in $maybe) {
-        if (Test-ChatResumed $r $lines) { continue }
+        if (Test-ChatResumed $r $info) { continue }
         if (-not (Test-RecordUnchanged $r)) { continue }
         if (Set-RecordTokens $r.file $r.text $tokens) { $r }
     }

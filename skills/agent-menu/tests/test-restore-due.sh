@@ -413,6 +413,39 @@ for tbl in "$work/no-such-table.txt" "$empty_table" "$no_warp" "$other_warp" "$r
 fails="$fails[$(AGENT_MENU_ANCESTRY=9000,8000,2000 sweep_case sweep-fail)]|"
 check sweep-query-fails-marks-nothing "[]|[]|[]|[]|[]|[]|same" "$fails$([ -z "$(changed sweep-fail f-dead)" ] && echo same || echo changed)"
 check sweep-fail-control "f-dead" "$(sweep_case sweep-fail "$sweep_table")"
+# A command line that cannot be read could be the one resuming a chat: while a live process of
+# a chat's harness (claude; codex, or the node hosting it, for Codex) has an empty command
+# line, a chat of that harness whose own process is gone is not marked. The other harness's
+# chats still are.
+for c in sweep-unread-node sweep-unread-claude sweep-unread-ps; do
+  rec "$c" u-cx "$(t 10:10:00.000)" $W2 harness=codex entry=codex cpid=6101
+  rec "$c" u-cl "$(t 10:11:00.000)" $W2 cpid=6102
+done
+table table-unread-node.txt "$caller1" "$caller2" "$warp_row" "7400${TAB}2000${TAB}node.exe${TAB}$(t 10:20:00.000)${TAB}"; unread_node="$REPLY"
+table table-unread-claude.txt "$caller1" "$caller2" "$warp_row" "7500${TAB}2000${TAB}/usr/local/bin/claude${TAB}$(t 10:20:00.000)${TAB} "; unread_claude="$REPLY"
+check sweep-unreadable-command-line "u-cl|u-cx" "$(sweep_case sweep-unread-node "$unread_node")|$(sweep_case sweep-unread-claude "$unread_claude")"
+# The live table: ps shows a process whose command line it cannot read as [name]; one `ps -A`
+# call, through a stub first in PATH (lstart dates, as ps prints them).
+mkdir -p "$work/bin"
+cat > "$work/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+echo "  9000  8000 Fri Nov 20 10:30:00 2026 bash agent-menu.sh"
+echo "  8000  2000 Fri Nov 20 10:29:00 2026 -zsh"
+echo "  2000     1 Fri Nov 20 10:00:00 2026 /Applications/Warp.app/Contents/MacOS/stable"
+echo "  7600  2000 Fri Nov 20 10:20:00 2026 [codex]"
+STUB
+chmod +x "$work/bin/ps"
+out="$(
+  export AGENT_MENU_DIR="$work/sweep-unread-ps" PATH="$work/bin:$PATH" TZ=UTC
+  unset AGENT_MENU_RECORD_PROCESSES
+  . "$script"
+  rd_sweep_table | awk -F '\t' '$1 == 7600 { printf "%s:%s:%s|", $3, $4, $5 }'
+  rd_read_open_chats "$AGENT_MENU_DIR/open-chats"
+  rd_iso_ms "$(t 10:00:00.000)"; w=$REPLY
+  rd_gone_sweep 2000 "$w" "$sweep_now" > /dev/null 2>&1
+  printf '%s' "$RD_SWEPT"
+)"
+check sweep-unreadable-ps-table "codex:Fri Nov 20 10:20:00 2026:|u-cl" "$out"
 
 # --- 14. A gone record is closed outright, outside the burst rule: a sweep 3 s before a quit
 # would otherwise read as part of the quit's burst and come back.
