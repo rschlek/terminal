@@ -373,8 +373,9 @@ Report "menu-launches-through-marker" ([bool](Select-String -LiteralPath (Join-P
 # --- 4e. The restore at a fresh Warp start (restore-open.ps1), in its own temp folders: the
 # fresh-start check against an injected ancestry and stored state, the first-restore limit, the
 # generated tab configs (then run against a probe), the order, nothing due, chats that cannot
-# come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, and a stub launcher that
-# records each link instead of opening Warp.
+# come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, the reopen stamp, the
+# restore log, the gone sweep at menu start, and a stub launcher that records each link
+# instead of opening Warp.
 . (Join-Path $scripts 'restore-open.ps1')
 $menuDirBefore = $env:AGENT_MENU_DIR; $tabsBefore = $env:WARP_TAB_CONFIGS_DIR
 $rw = Join-Path $WorkDir 'restore'

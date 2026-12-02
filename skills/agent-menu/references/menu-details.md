@@ -544,7 +544,8 @@ records of earlier Warps (the rule above judges those), and a file a hook rewrot
 was read. When in doubt it marks nothing: no process table (the query failed or returned
 nothing), a table that does not hold the running Warp with its start time, no Warp above
 the caller, or a test that injects the ancestry without a table. The menu takes no process
-table at all unless some record could be marked and its Warp still runs.
+table at all unless some record could be marked and its Warp still runs; in bash, one
+`grep` call first picks the records with `"end": null`, so only those are read.
 
 A gone record under the current Warp still shows as running in `-Explain` (`current`); at
 the next fresh start it is closed, and the prune deletes it. A chat resumed later writes

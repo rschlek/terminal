@@ -37,7 +37,9 @@
 # Sourced (. restore-due.sh) it defines these functions and runs nothing:
 #   rd_read_open_chats <open-chats folder>   fills the CR_* arrays below; files that are not
 #                                            records go to SK_FILE / SK_PROBLEM (SK_N of them)
-#   rd_chat_tabs                             one record per tab: sets CR_SUP[i] to the session id
+#   rd_read_open_ended <open-chats folder>   the same for the records with `"end": null` only
+#                                            (one grep call); exit 1 when there are none
+#   rd_chat_tabs                            one record per tab: sets CR_SUP[i] to the session id
 #                                            of the tab's newest record, empty for that one
 #   rd_same_process <pid> <ms> <pid> <ms>    exit 0 when the two (pid, start) pairs name one
 #                                            process (an empty start matches any)
@@ -244,13 +246,29 @@ rd_files() {
 }
 rd_lt() { [[ "$1" < "$2" ]]; }
 rd_read_open_chats() {
+  rd_files "$1"
+  rd_read_record_files ${RD_FILES[@]+"${RD_FILES[@]}"}
+}
+# rd_read_open_ended <dir>: the records with `"end": null` only, found with one grep call, as
+# the gone sweep needs (a record with an end is never marked); exit 1 when there are none.
+rd_read_open_ended() {
+  local list f
+  local -a files=()
+  list="$(grep -l -E '"end"[[:space:]]*:[[:space:]]*null' "$1"/*.json 2>/dev/null)" || return 1
+  while IFS= read -r f; do [ -n "$f" ] && files[${#files[@]}]="$f"; done <<EOF
+$list
+EOF
+  [ "${#files[@]}" -gt 0 ] || return 1
+  rd_read_record_files "${files[@]}"
+}
+# rd_read_record_files <file>...: fills the CR_* arrays from those files (SK_* for the rest).
+rd_read_record_files() {
   local f n=0
   CR_N=0; SK_N=0
   CR_ID=(); CR_HARNESS=(); CR_FOLDER=(); CR_ENTRY=(); CR_MODE=(); CR_FIRST=(); CR_LAST=(); CR_END=(); CR_END_REASON=()
   CR_CPID=(); CR_WPID=(); CR_FIRST_MS=(); CR_LAST_MS=(); CR_CSTART_MS=(); CR_WSTART_MS=(); CR_END_MS=(); CR_FILE=(); CR_TEXT=()
   CR_SUP=(); CR_VERDICT=(); CR_REASON=(); SK_FILE=(); SK_PROBLEM=()
-  rd_files "$1"
-  for f in ${RD_FILES[@]+"${RD_FILES[@]}"}; do
+  for f in "$@"; do
     if ! rd_read_file "$f"; then SK_FILE[SK_N]="$f"; SK_PROBLEM[SK_N]="$RD_PROBLEM"; SK_N=$((SK_N + 1)); continue; fi
     CR_ID[n]="$rr_id"; CR_HARNESS[n]="$rr_harness"; CR_FOLDER[n]="$rr_folder"; CR_ENTRY[n]="$rr_entry"; CR_MODE[n]="$rr_mode"
     CR_FIRST[n]="$rr_first_start"; CR_LAST[n]="$rr_last_start"; CR_END[n]="$rr_end"; CR_END_REASON[n]="$rr_end_reason"
@@ -674,8 +692,8 @@ rd_menu_sweep() {
   if [ -n "${AGENT_MENU_ANCESTRY:-}${AGENT_MENU_RECORD_ANCESTRY:-}" ] && [ -z "${AGENT_MENU_RECORD_PROCESSES:-}" ]; then return 0; fi
   dir="${AGENT_MENU_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu}/open-chats"
   [ -d "$dir" ] || return 0
+  rd_read_open_ended "$dir" || return 0
   if [ -n "${1:-}" ]; then now="$1"; else rd_now_ms || return 0; now="$REPLY"; fi
-  rd_read_open_chats "$dir"
   for ((i = 0; i < CR_N; i++)); do rd_gone_candidate "$i" "$now" && { any=1; break; }; done
   [ "$any" = 1 ] || return 0
   table="$(rd_sweep_table)" || return 0

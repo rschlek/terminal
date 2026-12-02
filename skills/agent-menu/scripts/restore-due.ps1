@@ -610,16 +610,29 @@ function Get-GoneCandidates($Records, [int64]$NowMs) {
 }
 # Alive: a process with the record's chat_pid and a start within 2 s of chat_start (a start
 # that cannot be read counts as a match), or any process whose command line resumes the chat.
-function Test-ChatAlive($R, $Table) {
+# Reading a property of a WMI object is slow next to a string search, so the command lines are
+# read once per sweep (Get-TableCommandLines) and passed in.
+function Test-ChatProcessRuns($R, $Table) {
     $p = $Table[[int64]$R.chat_pid]
-    if ($null -ne $p -and (Test-SameProcess $R.chat_pid $R.chat_start_ms $R.chat_pid (Get-EntryStartMs $p))) { return $true }
+    return ($null -ne $p -and (Test-SameProcess $R.chat_pid $R.chat_start_ms $R.chat_pid (Get-EntryStartMs $p)))
+}
+function Get-TableCommandLines($Table) {
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($q in $Table.Values) { $l = [string]$q['CommandLine']; if ($l) { $lines.Add($l) } }
+    return , $lines
+}
+function Test-ChatResumed($R, $Lines) {
     $id = [string]$R.session_id
-    foreach ($q in $Table.Values) {
-        $line = [string]$q['CommandLine']
+    foreach ($line in $Lines) {
         if (-not $line.Contains($id)) { continue }
         if (Test-ResumesChat (Split-CommandLine $line) $R.harness $id) { return $true }
     }
     return $false
+}
+function Test-ChatAlive($R, $Table, $Lines = $null) {
+    if (Test-ChatProcessRuns $R $Table) { return $true }
+    if ($null -eq $Lines) { $Lines = Get-TableCommandLines $Table }
+    return (Test-ChatResumed $R $Lines)
 }
 function Invoke-GoneSweep($Records, $Warp, $Table, [int64]$NowMs = (Get-NowMs)) {
     if ($null -eq $Warp -or $null -eq $Warp.StartMs -or $null -eq $Table) { return }
@@ -630,9 +643,12 @@ function Invoke-GoneSweep($Records, $Warp, $Table, [int64]$NowMs = (Get-NowMs)) 
     if ($null -eq $w) { return }
     $ws = Get-EntryStartMs $w
     if ($null -eq $ws -or -not (Test-SameProcess $Warp.Pid $Warp.StartMs $Warp.Pid $ws)) { return }
+    $maybe = @($mine | Where-Object { -not (Test-ChatProcessRuns $_ $Table) })
+    if ($maybe.Count -eq 0) { return }
+    $lines = Get-TableCommandLines $Table
     $tokens = [ordered]@{ end = '"' + (ConvertFrom-EpochMs $NowMs) + '"'; end_reason = '"' + $script:GoneReason + '"' }
-    foreach ($r in $mine) {
-        if (Test-ChatAlive $r $Table) { continue }
+    foreach ($r in $maybe) {
+        if (Test-ChatResumed $r $lines) { continue }
         if (-not (Test-RecordUnchanged $r)) { continue }
         if (Set-RecordTokens $r.file $r.text $tokens) { $r }
     }

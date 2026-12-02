@@ -302,7 +302,7 @@ start_sweep() {
   . "$here/restore-due.sh" || return 0
   rd_iso_ms "$now" || return 0; nowms="$REPLY"
   rd_iso_ms "$2" || return 0; wms="$REPLY"
-  rd_read_open_chats "$dir"
+  rd_read_open_ended "$dir" || return 0
   rd_gone_sweep "$1" "$wms" "$nowms"
   [ -z "$RD_SWEPT" ] || outcome="$outcome; marked gone: $RD_SWEPT"
 }
