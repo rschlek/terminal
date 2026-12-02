@@ -37,3 +37,5 @@ Open for the build: in the prototype's real Warp start, the first tab began its 
 Out of scope: chats started outside Warp, and anything in Warp besides chats.
 
 Decision map questions 1018 and 1055.
+
+Added 2026-12-02 (ticket 1084, live test): Warp's undo close (on by default, 60 s grace) keeps a closed window's chats running for about a minute, so their end, or the gone mark from the next menu start or SessionStart, comes after that minute. A chat closed less than about a minute before a quit ends with the quit and comes back once. Accepted by the user.

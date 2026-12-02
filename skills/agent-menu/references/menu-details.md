@@ -551,6 +551,14 @@ the caller, or a test that injects the ancestry without a table. The menu takes 
 table at all unless some record could be marked and its Warp still runs; in bash, one
 `grep` call first picks the records with `"end": null`, so only those are read.
 
+Warp's undo close (`general.undo_close`, on by default, a 60 s `grace_period`) keeps a
+closed window's sessions running until the grace period ends, so the user can undo the
+close. Seen live on 2026-12-02 on Windows: after a window was closed, its Claude Code and
+Codex processes ran on for about 60 s. The Claude Code chat then wrote its own end, and
+the next menu start after that marked the Codex chat gone. A sweep inside that minute
+correctly marks nothing, since the chats still run. One consequence: a chat closed less
+than about a minute before a quit still runs at the quit, ends with it, and comes back.
+
 A gone record under the current Warp still shows as running in `-Explain` (`current`); at
 the next fresh start it is closed, and the prune deletes it. A chat resumed later writes
 its record again through SessionStart, which clears the mark.
