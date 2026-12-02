@@ -212,6 +212,7 @@ check restore-dry-run-changes-nothing "yes|0|" "$([ "$before" = "$(records "$oc"
 
 # --- 3. restore: every due chat that is not open, in new tabs, in the order first opened.
 clear_run
+rm -rf "$work/oc-saved"; cp -R "$oc" "$work/oc-saved"
 export CLAUDE_CODE_CHILD_SESSION=1 ANTHROPIC_FIXTURE_VALUE=x
 started=$SECONDS
 run_chats restore
@@ -229,7 +230,15 @@ check restore-links-in-order-stripped "warp://tab_config/agent-menu-reopen-d-a|y
 warp://tab_config/agent-menu-reopen-d-b|yes||kept
 warp://tab_config/agent-menu-reopen-k-codex|yes||kept" "$(cat "$links")"
 check restore-links-apart "yes" "$([ "$elapsed" -ge 2 ] && echo yes || echo no)"
-check restore-no-prune "yes" "$([ "$before" = "$(records "$oc")" ] && echo yes || echo no)"
+# Each chat reopened is stamped with this Warp (W2), last started now by `reopen`, its end
+# cleared, as the menu's restore does; nothing is pruned and no other record changes.
+rfield() { sed -n "s/^  \"$2\": \(.*\)\$/\1/p" "$oc/$1.json" | sed 's/,$//'; }
+check restore-stamps-reopened "d-a:2000:\"$w2s\":\"reopen\":null:null|d-b:2000:\"$w2s\":\"reopen\":null:null|k-codex:2000:\"$w2s\":\"reopen\":null:null|yes" \
+  "$(for n in d-a d-b k-codex; do printf '%s:%s:%s:%s:%s:%s|' "$n" "$(rfield $n warp_pid)" "$(rfield $n warp_start)" "$(rfield $n last_start_source)" "$(rfield $n end)" "$(rfield $n end_reason)"; done)$([[ "$(rfield k-codex last_start)" > "$(rfield k-codex first_start)" ]] && echo yes || echo no)"
+check restore-no-prune-others-unchanged "" \
+  "$(for f in "$work/oc-saved"/*.json; do n="${f##*/}"; case "$n" in d-a.json|d-b.json|k-codex.json) continue ;; esac; cmp -s "$f" "$oc/$n" || printf '%s,' "$n"; done; [ "$(ls "$oc" | wc -l)" = "$(ls "$work/oc-saved" | wc -l)" ] || printf 'count')"
+# The fixtures as they were, for the cases below.
+rm -rf "$oc"; cp -R "$work/oc-saved" "$oc"
 check restore-no-state-or-lock "1000	$w1s|" "$(cat "$menu/restore-state.txt")|$(cd "$menu" && ls restore-*.lock 2>/dev/null)"
 check restore-tab-configs-written "agent-menu-reopen-d-a.toml,agent-menu-reopen-d-b.toml,agent-menu-reopen-k-codex.toml" "$(joined "$WARP_TAB_CONFIGS_DIR")"
 cfg_b="$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-d-b.toml"

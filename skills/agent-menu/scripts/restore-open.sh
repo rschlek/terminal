@@ -21,8 +21,13 @@
 # file renamed into place) and deletes the lock files of earlier Warps.
 #
 # THE RESTORE. restore-due.sh, run once with --prune, picks the due chats and tidies the record
-# on the same verdicts; with no restore-state.txt yet (the first restore after setup) it also
-# gets --latest-only, so only the Warp that closed last comes back. For each due chat after the
+# on the same verdicts, and with --log first appends them to restore-log.txt (the last 10
+# restores kept); with no restore-state.txt yet (the first restore after setup) it also
+# gets --latest-only, so only the Warp that closed last comes back. Each chat it reopens is
+# stamped into the current Warp (rd_stamp_reopen: warp_pid, warp_start, last_start now,
+# last_start_source `reopen`): a tab after its link opened, the first chat before it is handed
+# back. So a reopened Codex chat, which records nothing until its first prompt, is judged under
+# this Warp by the gone sweep and the next restore. For each due chat after the
 # first, in the order first opened, a self-deleting tab config goes into Warp's tab_configs
 # folder and is opened as warp://tab_config/<name> (with `open` on macOS, `xdg-open` on
 # Linux), 1.5 s apart, from a subshell with the CLAUDE* and ANTHROPIC* variables unset. The
@@ -267,10 +272,12 @@ ro_start_restore() {
   ro_write_state "$RO_WARP_PID" "$RO_WARP_START"
   ro_clear_old_locks "$RO_WARP_PID" "$RO_WARP_MS"
   if [ "$RO_HAD_STATE" = 1 ]; then
-    due="$(bash "$scripts/restore-due.sh" --warp-pid "$RO_WARP_PID" --warp-start "$RO_WARP_START" --prune 2>/dev/null)"
+    due="$(bash "$scripts/restore-due.sh" --warp-pid "$RO_WARP_PID" --warp-start "$RO_WARP_START" --log --prune 2>/dev/null)"
   else
-    due="$(bash "$scripts/restore-due.sh" --warp-pid "$RO_WARP_PID" --warp-start "$RO_WARP_START" --prune --latest-only 2>/dev/null)"
+    due="$(bash "$scripts/restore-due.sh" --warp-pid "$RO_WARP_PID" --warp-start "$RO_WARP_START" --log --prune --latest-only 2>/dev/null)"
   fi
+  # shellcheck source=restore-due.sh
+  . "$scripts/restore-due.sh" 2>/dev/null || true
   tabdir="$(ro_tab_configs_dir)"
   rm -f -- "$tabdir/$RO_PREFIX"*.toml 2>/dev/null
   RO_DIR=""; RO_LINE=""; RO_ENTRY=""; RO_MODE=""; RO_ID=""
@@ -304,11 +311,18 @@ EOF
       i=0
       while [ "$i" -lt "${#names[@]}" ]; do
         [ "$i" -gt 0 ] && sleep "$RO_DELAY"
-        if printf '%s' "${texts[i]}" > "${paths[i]}" && ro_open_link "warp://tab_config/${names[i]}"; then :
+        if printf '%s' "${texts[i]}" > "${paths[i]}" && ro_open_link "warp://tab_config/${names[i]}"; then
+          ro_stamp "${ids[i]}"
         else printf 'agent-menu: could not reopen chat %s\n' "${ids[i]}" >&3; fi
         i=$((i + 1))
       done
     )
   fi
+  ro_stamp "$RO_ID"
   return 0
+}
+# ro_stamp <session id>: the reopen stamp (restore-due.sh's rd_stamp_reopen) for the current Warp.
+ro_stamp() {
+  command -v rd_stamp_reopen > /dev/null 2>&1 || return 0
+  rd_stamp_reopen "$1" "$RO_WARP_PID" "$RO_WARP_MS" > /dev/null 2>&1 || true
 }

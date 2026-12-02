@@ -47,6 +47,10 @@ line resumes its session id:
   `--resume=<id>`;
 - Codex: the whole id as any argument after `resume`.
 
+The match comes from `restore-due` (`Split-CommandLine` and `Test-ResumesChat`, or
+`rd_resume_hits` in bash), which the agent menu's gone sweep uses for the same
+question, so the two never disagree.
+
 This catches a reopened chat whose record still shows the process from before:
 a Claude Code SessionStart hook that did not update the record, or a Codex chat,
 which is recorded only at its first prompt. Without it, `list` would call such a
@@ -89,8 +93,15 @@ automatic restore.
 
 Unlike the menu's restore, `restore` opens every chat in a new tab (the caller's
 tab keeps its chat), does not prune the record, and does not store the Warp in
-`restore-state.txt`. A reopened chat's start hook moves its record to the
-current Warp, so the menu's next restore does not bring it back a second time.
+`restore-state.txt`. Like it, it stamps each chat whose link opened
+(restore-due's `Set-ReopenStamp`, `rd_stamp_reopen` in bash): the record gets the
+current Warp's process id and start, `last_start` now and `last_start_source`
+`reopen`, and any end cleared. A Codex chat sends its first SessionStart only with
+its first prompt, so without the stamp its record would keep the old Warp: the
+agent menu's gone sweep would never look at it, and a chat closed with its tab's X
+would come back at the next fresh Warp start. With it, the menu's next restore does
+not bring a running chat back a second time, and the sweep marks one closed with
+its X.
 
 ## A tab in a new Warp window
 
@@ -170,7 +181,8 @@ title from its mode's own store), `AGENT_MENU_ANCESTRY` and
 recording each link. They cover `list` (open and due, superseded, ended and
 closed chats left out, a reused process id, this chat, outside Warp, the
 first-restore limit, no record) and `restore` (the order, the 1.5 s spacing, the
-configs written and then run against a probe, the env strip, no prune, one chat
+configs written and then run against a probe, the env strip, the reopen stamp on
+each reopened record with no other record changed or pruned, one chat
 by id, the refusals, `--dry-run`, nothing due, bad arguments). The PowerShell
 test also covers the link check through two test-only variables:
 `CHATS_WARP_LOCK` names the mutex to probe instead of Warp's (the test holds one

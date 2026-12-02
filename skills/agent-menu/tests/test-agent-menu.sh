@@ -347,8 +347,9 @@ unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR
 # --- 4d. The restore at a fresh Warp start (restore-open.sh), in its own temp folders: the
 # fresh-start check against an injected ancestry and stored state, the first-restore limit,
 # the generated tab configs (then run against a probe), the order, nothing due, chats that
-# cannot come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, and a stub opener
-# that records each link instead of opening Warp.
+# cannot come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, the reopen stamp,
+# the restore log, the gone sweep at menu start, and a stub opener that records each link
+# instead of opening Warp.
 . "$scripts/restore-open.sh"
 menu_saved="$AGENT_MENU_DIR"; tabs_saved="$WARP_TAB_CONFIGS_DIR"
 rw="$work/restore"
@@ -451,6 +452,14 @@ check restore-state-stored "2000	$w2s" "$(cat "$(ro_state_path)")"
 ro_iso_ms "$w2s"
 check restore-lock-kept-old-cleared "restore-2000-$REPLY.lock" "$(cd "$AGENT_MENU_DIR" && ls restore-*.lock | paste -sd, -)"
 check restore-pruned-once "aa-c.json,mm-b.json,r-running.json,zz-a.json|yes|yes" "$(joined "$oc")|$(grep -q '"end": null,' "$oc/zz-a.json" && echo yes || echo no)|$([ "$(cat "$oc/r-running.json")" = "$running_text" ] && echo yes || echo no)"
+# Each chat reopened moves to the new Warp at once (the reopen stamp), before its own
+# SessionStart, and the restore is logged: one block, a line per record, no folder.
+rfield() { sed -n "s/^  \"$2\": \(.*\)\$/\1/p" "$oc/$1.json" | sed 's/,$//'; }
+check restore-stamps-reopened "zz-a:2000:\"$w2s\":\"reopen\":null:null|mm-b:2000:\"$w2s\":\"reopen\":null:null|aa-c:2000:\"$w2s\":\"reopen\":null:null|yes" \
+  "$(for n in zz-a mm-b aa-c; do printf '%s:%s:%s:%s:%s:%s|' "$n" "$(rfield $n warp_pid)" "$(rfield $n warp_start)" "$(rfield $n last_start_source)" "$(rfield $n end)" "$(rfield $n end_reason)"; done)$([[ "$(rfield zz-a last_start)" > "$(rfield zz-a first_start)" ]] && echo yes || echo no)"
+rlog="$AGENT_MENU_DIR/restore-log.txt"
+check restore-log-written "6|yes|x-closed:closed,zz-a:due,mm-b:due,aa-c:due,r-running:current|no" \
+  "$(nlines "$rlog")|$(head -1 "$rlog" | grep -Eq '^restore [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z warp 2000$' && echo yes || echo no)|$(tail -n +2 "$rlog" | awk -F '\t' '{ printf "%s%s:%s", (NR > 1 ? "," : ""), $2, $4 }')|$(grep -qF "$rw" "$rlog" && echo yes || echo no)"
 check restore-tab-configs-written "agent-menu-reopen-aa-c.toml,agent-menu-reopen-mm-b.toml,claude.toml" "$(joined "$WARP_TAB_CONFIGS_DIR")"
 cfg_b="$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-mm-b.toml"
 toml_value() { sed -n "s/^$2 = \[\{0,1\}\"\(.*\)\"\]\{0,1\}\$/\1/p" "$1" | sed 's/\\\(.\)/\1/g'; }
@@ -539,6 +548,21 @@ for _ in $(seq 1 600); do [ -e "$rw/ready1" ] && [ -e "$rw/ready2" ] && break; s
 : > "$rw/go"
 wait
 check restore-two-tabs-one-restores "menu,zz-a|2" "$(printf '%s\n' "$(cat "$rw/out1" 2>/dev/null)" "$(cat "$rw/out2" 2>/dev/null)" | sort | paste -sd, -)|$(nlines "$links")"
+
+# The gone sweep at menu start, against a stand-in process table: the menu under Warp 2000,
+# whose chat s-dead is gone and s-live runs. With the ancestry injected and no table, it
+# marks nothing and asks for no live process table.
+clear_restore
+ro_write_state 2000 "$w2s"
+rrec s-dead "$fa" "$(rt 10:10:00.000)" 2000 "$w2s"
+rrec s-live "$fb" "$(rt 10:11:00.000)" 2000 "$w2s"
+live_pid="$(rfield s-live chat_pid)"
+printf '%s\n' "9000${TAB}8000${TAB}bash${TAB}$(rt 10:30:00.000)${TAB}bash agent-menu.sh" "8000${TAB}2000${TAB}bash${TAB}$(rt 10:29:00.000)${TAB}bash" \
+  "2000${TAB}1${TAB}warp${TAB}$w2s${TAB}warp" "$live_pid${TAB}2000${TAB}claude${TAB}$(rt 10:11:00.000)${TAB}claude" > "$rw/sweep-table.txt"
+cp "$oc/s-dead.json" "$rw/s-dead.before"
+check menu-sweep-needs-the-table "|same" "$(session claude "$ESC")|$(cmp -s "$oc/s-dead.json" "$rw/s-dead.before" && echo same || echo changed)"
+check menu-sweep-marks-gone "|\"gone\"|yes|null" \
+  "$(export AGENT_MENU_RECORD_PROCESSES="$rw/sweep-table.txt"; session claude "$ESC")|$(rfield s-dead end_reason)|$([ "$(rfield s-dead end)" != null ] && echo yes || echo no)|$(rfield s-live end)"
 
 # The strip on its own: removed in the subshell, and only the agent's variables.
 check restore-strip-env "unset|unset|kept" "$(export CLAUDE_FIXTURE_X=1 ANTHROPIC_FIXTURE_Y=2; ro_strip_agent_env; printf '%s|%s|%s' "${CLAUDE_FIXTURE_X:-unset}" "${ANTHROPIC_FIXTURE_Y:-unset}" "${RESTORE_TEST_KEEP:-unset}")"

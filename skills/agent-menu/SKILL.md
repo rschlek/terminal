@@ -55,7 +55,11 @@ the chats that were open when Warp last closed: each one after the first in a
 new tab, in the order they were first opened, and the menu's own tab becomes
 the first. Any later tab shows the menu as usual. Warp's startup window is a
 plain shell that never runs the menu, so the restore waits for the first tab
-opened with + or Ctrl+T.
+opened with + or Ctrl+T. A chat closed with its tab's X stays closed even when
+its agent wrote no end: at menu start and after each chat start, the menu marks
+the running Warp's chats whose process is gone. Each restore's verdicts go to
+`restore-log.txt` in the agent-menu folder, for checking why a chat did or did
+not come back.
 
 For the `claude` block, Resume lists past chats from every folder (read from
 Claude Code's session store) and reopens the picked one in the folder it was

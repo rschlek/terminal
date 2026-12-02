@@ -25,9 +25,14 @@
   fast path, and deletes the lock files of earlier Warps.
 
   THE RESTORE. restore-due.ps1 picks the due chats for the current Warp and prunes the record
-  once, on the same verdicts. With no restore-state.txt yet (the first restore after setup)
-  it brings back only the chats of the Warp that closed last (-LatestOnly). Chats already
-  running are recorded under the current Warp, so they are never due. For each due chat after
+  once, on the same verdicts; just before the prune it appends the verdicts to restore-log.txt
+  (Write-RestoreLog), the last 10 restores kept. With no restore-state.txt yet (the first
+  restore after setup) it brings back only the chats of the Warp that closed last
+  (-LatestOnly). Chats already running are recorded under the current Warp, so they are never
+  due. Each chat it reopens is stamped into the current Warp (Set-ReopenStamp: warp_pid,
+  warp_start, last_start now, last_start_source `reopen`): a tab after its link opened, the
+  first chat before it is handed back. So a reopened Codex chat, which records nothing until
+  its first prompt, is judged under this Warp by the gone sweep and the next restore. For each due chat after
   the first, in the order first opened, a self-deleting tab config goes into Warp's
   tab_configs folder and is opened with Start-Process "warp://tab_config/<name>", 1.5 s
   apart, with the CLAUDE* and ANTHROPIC* variables removed from the process for the call (a
@@ -279,7 +284,10 @@ function Invoke-StartRestore($Config, [switch]$DryRun) {
     $firstRestore = ($null -eq $state)
     . $dueScript
     $verdicts = @(Get-ChatVerdicts @(Read-OpenChats) $warp.Pid $warp.StartMs -LatestOnly:$firstRestore)
-    if (-not $DryRun) { [void](Invoke-ChatPrune $verdicts) }
+    if (-not $DryRun) {
+        Write-RestoreLog $verdicts $warp.Pid
+        [void](Invoke-ChatPrune $verdicts)
+    }
     $tabDir = Get-WarpTabConfigsDir
     if (-not $DryRun) { Remove-StaleReopenConfigs $tabDir }
     $plans = New-Object System.Collections.Generic.List[object]
@@ -313,11 +321,14 @@ function Invoke-StartRestore($Config, [switch]$DryRun) {
                         Open-WarpLink "warp://tab_config/$($p.Name)"
                     } catch {
                         Write-Host "agent-menu: could not reopen chat $($rest[$i].Chat.session_id): $($_.Exception.Message)" -ForegroundColor Yellow
+                        continue
                     }
+                    [void](Set-ReopenStamp $rest[$i].Chat.session_id $warp)
                 }
             }
         }
     }
     $first = $plans[0]
+    if (-not $DryRun) { [void](Set-ReopenStamp $first.Chat.session_id $warp) }
     return @{ Dir = $first.Chat.folder; Line = $first.Plan.Line; Entry = $first.Chat.entry; Mode = "$($first.Chat.mode)"; Id = $first.Chat.session_id }
 }

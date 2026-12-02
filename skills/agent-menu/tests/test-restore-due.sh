@@ -6,8 +6,9 @@
 # a tab, a chat already resumed into the current Warp, Codex chats (judged apart from the
 # burst rule: no end is due, an end is closed), carry-over across starts, first-start
 # order, the burst window's edge, files that are not records, pruning, the first restore's
-# limit to the Warp that closed last (--latest-only), the output format, and the functions
-# the menu can reuse.
+# limit to the Warp that closed last (--latest-only), the output format, the functions the
+# menu can reuse, the gone sweep against a stand-in process table, gone records closed inside
+# a burst, the reopen stamp, and the restore log.
 #
 # Each case writes fixture records into its own temp folder (AGENT_MENU_DIR points at it), so
 # no real record is read or touched.
@@ -347,6 +348,166 @@ fn="$(
   for i in "${RD_ORDER[@]}"; do printf '%s=%s,' "${CR_ID[i]}" "${CR_VERDICT[i]}"; done
 )"
 check fn-functions "b s1 s2 x|s1>s2|TTFFT|1795980109679,1795980109000,bad|b:/work/b:claude:,c:/work/c:claude:,|a=due,c=older,d=older," "$fn"
+
+# --- 13. The gone sweep, as the menu runs it, against a stand-in process table (the
+# AGENT_MENU_RECORD_PROCESSES file: pid, parent pid, name, start, command line; the first line
+# is the caller). The caller runs under W2's Warp (pid 2000), so W2's chats are swept at 11:00.
+# table <name> <line>...: the table file's path in REPLY.
+table() { REPLY="$work/$1"; shift; printf '%s\n' "$@" > "$REPLY"; }
+caller1="9000${TAB}8000${TAB}pwsh.exe${TAB}$(t 10:30:00.000)${TAB}pwsh -File agent-menu.ps1"
+caller2="8000${TAB}2000${TAB}pwsh.exe${TAB}$(t 10:29:00.000)${TAB}pwsh"
+warp_row="2000${TAB}1${TAB}warp.exe${TAB}$(t 10:00:00.500)${TAB}warp.exe"
+table sweep-table.txt "$caller1" "$caller2" "$warp_row" \
+  "6002${TAB}2000${TAB}claude.exe${TAB}$(t 10:11:00.000)${TAB}claude" \
+  "6003${TAB}2000${TAB}notepad.exe${TAB}$(t 10:50:00.000)${TAB}notepad" \
+  "7100${TAB}2000${TAB}codex.exe${TAB}$(t 10:20:00.000)${TAB}codex resume --no-daemon s-cx-cmd" \
+  "7200${TAB}2000${TAB}node.exe${TAB}$(t 10:21:00.000)${TAB}node claude.js --resume \"s-cl-cmd\"" \
+  "7300${TAB}2000${TAB}claude.exe${TAB}$(t 10:22:00.000)${TAB}claude --resume s-near-x"
+sweep_table="$REPLY"
+sweep_now="$(. "$script"; rd_iso_ms "$(t 11:00:00.000)"; printf '%s' "$REPLY")"
+rec sweep s-dead "$(t 10:10:00.000)" $W2 cpid=6001
+rec sweep s-live "$(t 10:11:00.000)" $W2 cpid=6002
+rec sweep s-reused "$(t 10:12:00.000)" $W2 cpid=6003
+rec sweep s-cx-cmd "$(t 10:13:00.000)" $W2 harness=codex entry=codex cpid=6004 last="$(t 10:20:00.000)" src=reopen
+rec sweep s-cl-cmd "$(t 10:14:00.000)" $W2 cpid=6005
+rec sweep s-near "$(t 10:15:00.000)" $W2 cpid=6006
+rec sweep s-grace "$(t 10:16:00.000)" $W2 cpid=6007 last="$(t 10:59:30.000)"
+rec sweep s-reopen "$(t 10:16:30.000)" $W2 harness=codex entry=codex cpid=6008 last="$(t 10:59:10.000)" src=reopen
+rec sweep s-ended "$(t 10:17:00.000)" $W2 cpid=6009 end="$(t 10:40:00.000)"
+rec sweep s-old "$(t 08:10:00.000)" $W1 cpid=6010
+sweep_ids="s-dead s-live s-reused s-cx-cmd s-cl-cmd s-near s-grace s-reopen s-ended s-old"
+for id in $sweep_ids; do rec_text sweep "$id" > "$work/before-$id"; done
+# changed <case> <id>...: the ids whose record differs from its saved copy, comma-joined.
+changed() { local c="$1" id out=""; shift; for id in "$@"; do [ "$(rec_text "$c" "$id")" = "$(cat "$work/before-$id")" ] || out="$out,$id"; done; printf '%s' "${out#,}"; }
+# sweep_case <case> [<table>]: rd_menu_sweep with AGENT_MENU_DIR at the case folder and the
+# stand-in table, sourced as the menu does; the ids marked, sorted and comma-joined.
+sweep_case() {
+  (
+    export AGENT_MENU_DIR="$work/$1"
+    if [ -n "${2:-}" ]; then export AGENT_MENU_RECORD_PROCESSES="$2"; else unset AGENT_MENU_RECORD_PROCESSES; fi
+    . "$script"
+    rd_menu_sweep "$sweep_now" > /dev/null 2>&1
+    for id in $RD_SWEPT; do printf '%s\n' "$id"; done | sort | awk '{ printf "%s%s", (NR > 1 ? "," : ""), $0 }'
+  )
+}
+check sweep-marks-dead "s-dead,s-near,s-reused" "$(sweep_case sweep "$sweep_table")"
+check sweep-gone-fields "$(sed -e 's/"end": null/"end": "'"$(t 11:00:00.000)"'"/' -e 's/"end_reason": null/"end_reason": "gone"/' "$work/before-s-dead")" "$(rec_text sweep s-dead)"
+check sweep-leaves-live "" "$(changed sweep s-live s-cx-cmd s-cl-cmd)"
+check sweep-leaves-grace "" "$(changed sweep s-grace s-reopen)"
+check sweep-leaves-ended-and-earlier-warp "" "$(changed sweep s-ended s-old)"
+check sweep-again-nothing "" "$(sweep_case sweep "$sweep_table")"
+# The marked chats are closed at the next fresh start, the rest judged as before.
+check sweep-then-restore "s-cl-cmd,s-cx-cmd,s-grace,s-live,s-old,s-reopen" "$(due_ids sweep $W3 | tr ',' '\n' | sort | awk '{ printf "%s%s", (NR > 1 ? "," : ""), $0 }')"
+
+# When in doubt, nothing is marked: the process query fails or gives nothing, the table does
+# not reach a Warp above the caller, the Warp above it is another one (or a reused pid), or the
+# ancestry is injected without a table (so no real process query runs in a test).
+rec sweep-fail f-dead "$(t 10:10:00.000)" $W2 cpid=6001
+rec_text sweep-fail f-dead > "$work/before-f-dead"
+table table-no-warp.txt "9000${TAB}8000${TAB}pwsh.exe${TAB}$(t 10:30:00.000)${TAB}pwsh" "8000${TAB}1${TAB}explorer.exe${TAB}$(t 07:00:00.000)${TAB}explorer.exe"; no_warp="$REPLY"
+table table-other-warp.txt "$caller1" "8000${TAB}2500${TAB}pwsh.exe${TAB}$(t 10:29:00.000)${TAB}pwsh" "2500${TAB}1${TAB}warp.exe${TAB}$(t 10:05:00.000)${TAB}warp.exe"; other_warp="$REPLY"
+table table-reused-warp.txt "$caller1" "$caller2" "2000${TAB}1${TAB}warp.exe${TAB}$(t 10:20:00.000)${TAB}warp.exe"; reused_warp="$REPLY"
+table table-empty.txt ""; empty_table="$REPLY"
+fails=""
+for tbl in "$work/no-such-table.txt" "$empty_table" "$no_warp" "$other_warp" "$reused_warp"; do fails="$fails[$(sweep_case sweep-fail "$tbl")]|"; done
+fails="$fails[$(AGENT_MENU_ANCESTRY=9000,8000,2000 sweep_case sweep-fail)]|"
+check sweep-query-fails-marks-nothing "[]|[]|[]|[]|[]|[]|same" "$fails$([ -z "$(changed sweep-fail f-dead)" ] && echo same || echo changed)"
+check sweep-fail-control "f-dead" "$(sweep_case sweep-fail "$sweep_table")"
+# A command line that cannot be read could be the one resuming a chat: while a live process of
+# a chat's harness (claude; codex, or the node hosting it, for Codex) has an empty command
+# line, a chat of that harness whose own process is gone is not marked. The other harness's
+# chats still are.
+for c in sweep-unread-node sweep-unread-claude sweep-unread-ps; do
+  rec "$c" u-cx "$(t 10:10:00.000)" $W2 harness=codex entry=codex cpid=6101
+  rec "$c" u-cl "$(t 10:11:00.000)" $W2 cpid=6102
+done
+table table-unread-node.txt "$caller1" "$caller2" "$warp_row" "7400${TAB}2000${TAB}node.exe${TAB}$(t 10:20:00.000)${TAB}"; unread_node="$REPLY"
+table table-unread-claude.txt "$caller1" "$caller2" "$warp_row" "7500${TAB}2000${TAB}/usr/local/bin/claude${TAB}$(t 10:20:00.000)${TAB} "; unread_claude="$REPLY"
+check sweep-unreadable-command-line "u-cl|u-cx" "$(sweep_case sweep-unread-node "$unread_node")|$(sweep_case sweep-unread-claude "$unread_claude")"
+# The live table: ps shows a process whose command line it cannot read as [name]; one `ps -A`
+# call, through a stub first in PATH (lstart dates, as ps prints them).
+mkdir -p "$work/bin"
+cat > "$work/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+echo "  9000  8000 Fri Nov 20 10:30:00 2026 bash agent-menu.sh"
+echo "  8000  2000 Fri Nov 20 10:29:00 2026 -zsh"
+echo "  2000     1 Fri Nov 20 10:00:00 2026 /Applications/Warp.app/Contents/MacOS/stable"
+echo "  7600  2000 Fri Nov 20 10:20:00 2026 [codex]"
+STUB
+chmod +x "$work/bin/ps"
+out="$(
+  export AGENT_MENU_DIR="$work/sweep-unread-ps" PATH="$work/bin:$PATH" TZ=UTC
+  unset AGENT_MENU_RECORD_PROCESSES
+  . "$script"
+  rd_sweep_table | awk -F '\t' '$1 == 7600 { printf "%s:%s:%s|", $3, $4, $5 }'
+  rd_read_open_chats "$AGENT_MENU_DIR/open-chats"
+  rd_iso_ms "$(t 10:00:00.000)"; w=$REPLY
+  rd_gone_sweep 2000 "$w" "$sweep_now" > /dev/null 2>&1
+  printf '%s' "$RD_SWEPT"
+)"
+check sweep-unreadable-ps-table "codex:Fri Nov 20 10:20:00 2026:|u-cl" "$out"
+
+# --- 14. A gone record is closed outright, outside the burst rule: a sweep 3 s before a quit
+# would otherwise read as part of the quit's burst and come back.
+rec gone-burst a "$(t 08:10:00.000)" $W1 end="$(t 09:00:00.000)"
+rec gone-burst b "$(t 08:11:00.000)" $W1 end="$(t 09:00:00.200)"
+rec gone-burst c "$(t 08:12:00.000)" $W1 end="$(t 08:59:57.000)" reason=gone
+rec gone-burst d "$(t 08:13:00.000)" $W1 harness=codex entry=codex end="$(t 08:59:58.000)" reason=gone
+check gone-closed-in-burst "a=due,b=due,c=closed,d=closed" "$(verdicts gone-burst $W2)"
+r="$(reason gone-burst $W2 c)"
+check gone-reason "marked gone by the sweep" "${r%%:*}"
+# Beside a cut-off chat, the gone record is not taken for an X close or a burst either.
+rec gone-cut x "$(t 08:10:00.000)" $W1
+rec gone-cut y "$(t 08:11:00.000)" $W1 end="$(t 08:59:00.000)" reason=gone
+check gone-beside-cut-off "x=due,y=closed" "$(verdicts gone-cut $W2)"
+
+# --- 15. The reopen stamp: the record moves to the running Warp, last started now by `reopen`,
+# its end cleared.
+rec stamp st-1 "$(t 08:10:00.000)" $W1 end="$(t 09:00:00.000)"
+rec_text stamp st-1 > "$work/before-st-1"
+out="$(
+  export AGENT_MENU_DIR="$work/stamp"
+  . "$script"
+  rd_iso_ms "$(t 12:00:00.750)"; w3=$REPLY
+  rd_iso_ms "$(t 12:00:05.000)"; now=$REPLY
+  rd_stamp_reopen st-1 3000 "$w3" "$now" && printf 'ok'
+  rd_stamp_reopen st-none 3000 "$w3" "$now" || printf '|missing'
+)"
+want="$(sed -e 's/"last_start": "[^"]*"/"last_start": "'"$(t 12:00:05.000)"'"/' -e 's/"last_start_source": "startup"/"last_start_source": "reopen"/' \
+  -e 's/"warp_pid": 1000/"warp_pid": 3000/' -e 's/"warp_start": "[^"]*"/"warp_start": "'"$(t 12:00:00.750)"'"/' \
+  -e 's/"end": "[^"]*"/"end": null/' -e 's/"end_reason": "other"/"end_reason": null/' "$work/before-st-1")"
+check stamp-reopen "ok|missing|$want" "$out|$(rec_text stamp st-1)"
+check stamp-then-current "st-1=current" "$(verdicts stamp $W3)"
+
+# --- 16. The restore log (--log, written before the prune): one block per restore, a line per
+# record, the last 10 restores kept, no folder or other chat content; a log that cannot be
+# written changes nothing else.
+log_text() { [ -f "$work/$1/restore-log.txt" ] && cat "$work/$1/restore-log.txt"; }
+rec log l-due "$(t 08:10:00.000)" $W1
+rec log l-x "$(t 08:11:00.000)" $W1 end="$(t 08:30:00.000)"
+rec log l-gone "$(t 08:12:00.000)" $W1 end="$(t 08:40:00.000)" reason=gone
+run_due log $W2 --prune > /dev/null
+check log-only-with-flag "no" "$([ -e "$work/log/restore-log.txt" ] && echo yes || echo no)"
+rec log l-x "$(t 08:11:00.000)" $W1 end="$(t 08:30:00.000)"
+rec log l-gone "$(t 08:12:00.000)" $W1 end="$(t 08:40:00.000)" reason=gone
+run_due log $W2 --prune --log > /dev/null
+check log-written "4|yes|l-due:claude:due:end=-:end_reason=-|l-x:claude:closed:end=$(t 08:30:00.000):end_reason=other|l-gone:claude:closed:end=$(t 08:40:00.000):end_reason=gone" \
+  "$(log_text log | wc -l | tr -d ' ')|$(log_text log | head -1 | grep -Eq '^restore [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z warp 2000$' && echo yes || echo no)|$(log_text log | tail -n +2 | awk -F '\t' '{ printf "%s%s:%s:%s:%s:%s", (NR > 1 ? "|" : ""), $2, $3, $4, $5, $6 }')"
+check log-no-chat-content "no" "$(log_text log | grep -q /work/ && echo yes || echo no)"
+check log-before-prune "l-due.json" "$(folder_list log)"
+for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  d=$n; [ "$d" -gt 9 ] && d=9
+  printf 'restore 2026-11-0%sT00:00:00.000Z warp %s\n\told-%s\tclaude\tdue\tend=-\tend_reason=-\twhy\n' "$d" "$n" "$n"
+done > "$work/log/restore-log.txt"
+run_due log $W2 --log > /dev/null
+heads="$(log_text log | grep '^restore ')"
+check log-keeps-ten "10|restore 2026-11-04T00:00:00.000Z warp 4|restore 2026-11-09T00:00:00.000Z warp 12|yes" \
+  "$(printf '%s\n' "$heads" | wc -l | tr -d ' ')|$(printf '%s\n' "$heads" | sed -n 1p)|$(printf '%s\n' "$heads" | sed -n 9p)|$(printf '%s\n' "$heads" | sed -n 10p | grep -q ' warp 2000$' && echo yes || echo no)"
+rec log-fail l-due "$(t 08:10:00.000)" $W1
+rec log-fail l-x "$(t 08:11:00.000)" $W1 end="$(t 08:30:00.000)"
+mkdir -p "$work/log-fail/restore-log.txt"
+out="$(run_due log-fail $W2 --prune --log 2>"$work/err" > "$work/out"; echo "exit=$?")"
+check log-failure-harmless "l-due|exit=0||l-due.json|0" "$(cut -f1 "$work/out")|$out|$(cat "$work/err")|$(folder_list log-fail)|$(find "$work/log-fail" -name '*.tmp' | wc -l | tr -d ' ')"
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."

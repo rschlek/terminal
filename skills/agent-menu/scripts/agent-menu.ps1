@@ -237,6 +237,12 @@ if ([IO.File]::Exists($restoreScript) -and -not (Test-RestoredWarpRunning)) {
     }
 }
 
+# --- The gone sweep: the chats recorded under this Warp whose process is gone (closed with
+# their tab's X, which Codex reports to no hook and Claude Code's end hook may miss) get
+# end_reason `gone`, so the next restore leaves them closed. It runs on a background runspace
+# while the home screen waits for a key, and is collected before the menu launches or returns.
+$goneSweep = Start-GoneSweep
+
 # --- Drawing. Each screen owns a fixed block of rows below the cursor and redraws
 # them in place; every row is padded to the window width so nothing wraps.
 # With modes, every region gets one more row on top for the mode line; Write-Row's row
@@ -487,7 +493,7 @@ $launchMode = $null
 $sessionId = $null
 while ($true) {
     $pick = Show-HomeMenu
-    if ($null -eq $pick) { return }
+    if ($null -eq $pick) { Receive-GoneSweep $goneSweep; return }
     if ($pick -eq 'root') { $launchDir = $root; $launchMode = 'new'; break }
     if ($pick -eq 'home') { $launchDir = $HOME; $launchMode = 'new'; break }
     if ($pick -eq 'resume' -and $sessionKind) {
@@ -530,6 +536,7 @@ while ($true) {
 
 if ($sessionId) { $line = Get-SessionResumeCommand $config $Agent $sessionId $agentMode }
 else { $line = Get-AgentCommand $config $Agent $launchMode $agentMode }
+Receive-GoneSweep $goneSweep
 if ($null -eq $line) { Write-Host "agent-menu: the '$Agent' block in $configPath has no '$launchMode' line" -ForegroundColor Yellow; return }
 if ($NoLaunch) {
     if ($agentMode) { Write-Host "agent-menu: mode $agentMode" }

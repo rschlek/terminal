@@ -42,11 +42,23 @@ Codex chats come back too, with three limits that come from Codex itself:
   `--no-daemon` to the Codex entry's `args` in `agents.yaml` to have its chats
   recorded (a `-c` override of anything but a feature flag has the same effect).
 - Codex sends a SessionEnd only when a chat is ended inside Codex (`/exit`,
-  `/quit`, Ctrl+C, Ctrl+D), never when Warp closes its tab or quits. So a Codex
-  chat closed with its tab's X comes back at the next restore as well; one
-  ended inside Codex stays closed.
+  `/quit`, Ctrl+C, Ctrl+D), never when Warp closes its tab or quits. A Codex
+  chat closed with its tab's X is caught by the gone sweep instead (below), once
+  the menu starts or another chat starts in the same Warp; one closed just
+  before Warp quits, with no menu or chat start in between, comes back at the
+  next restore. One ended inside Codex stays closed.
 - Codex records a chat at its first prompt, not when it opens, so a chat that
   never got a prompt does not come back.
+
+The gone sweep covers closes that write no end: a Codex tab closed with its X,
+a reopened Codex chat that has not sent its first SessionStart, and a Claude
+Code end hook lost on a busy machine. When the menu starts, and after each
+SessionStart, it marks the records of the running Warp whose chat process is
+gone (`end_reason` `gone`), so the next restore leaves them closed. It skips
+chats started in the last 60 s, never touches earlier Warps, and marks nothing
+when it cannot read the process table. Each restore also writes what it
+decided to `restore-log.txt` in the agent-menu folder (the last 10 restores,
+session ids and verdicts only).
 
 Codex reads its hooks from `~/.codex/hooks.json` and runs a new hook only after
 it is trusted once through `/hooks` in Codex.

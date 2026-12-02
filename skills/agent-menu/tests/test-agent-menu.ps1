@@ -373,8 +373,9 @@ Report "menu-launches-through-marker" ([bool](Select-String -LiteralPath (Join-P
 # --- 4e. The restore at a fresh Warp start (restore-open.ps1), in its own temp folders: the
 # fresh-start check against an injected ancestry and stored state, the first-restore limit, the
 # generated tab configs (then run against a probe), the order, nothing due, chats that cannot
-# come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, and a stub launcher that
-# records each link instead of opening Warp.
+# come back, the two-tab race, the CLAUDE* and ANTHROPIC* strip, the reopen stamp, the
+# restore log, the gone sweep at menu start, and a stub launcher that records each link
+# instead of opening Warp.
 . (Join-Path $scripts 'restore-open.ps1')
 $menuDirBefore = $env:AGENT_MENU_DIR; $tabsBefore = $env:WARP_TAB_CONFIGS_DIR
 $rw = Join-Path $WorkDir 'restore'
@@ -551,12 +552,22 @@ $want = @("agent-menu: would reopen in a new tab, in ${fb}: & '$probe' '$probeLo
     "agent-menu: would run, in ${fa}:", "  & '$probe' '$probeLog' claude --fixture-flag --resume zz-a")
 Report "restore-menu-nolaunch-plan" (($out -join "`n") -ceq ($want -join "`n")) ($out -join ' | ')
 $after = (Get-ChildItem -LiteralPath $openChats | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '|'
-Report "restore-menu-nolaunch-changes-nothing" (($before -ceq $after) -and ((Read-RestoreState).Pid -eq 1000) -and ((Get-Lines $linkLog).Count -eq 0) -and (@(Get-ChildItem -LiteralPath $env:AGENT_MENU_DIR -Filter 'restore-*.lock').Count -eq 0)) ""
+Report "restore-menu-nolaunch-changes-nothing" (($before -ceq $after) -and ((Read-RestoreState).Pid -eq 1000) -and ((Get-Lines $linkLog).Count -eq 0) -and (@(Get-ChildItem -LiteralPath $env:AGENT_MENU_DIR -Filter 'restore-*.lock').Count -eq 0) -and -not (Test-Path (Join-Path $env:AGENT_MENU_DIR 'restore-log.txt'))) ""
 Push-Location
 try { & $menu claude 6>$null } finally { Pop-Location }
 $ran = Get-Lines $probeLog
 Report "restore-menu-runs-first-chat" ((($ran -join "`n") -ceq "$fa|claude||claude --fixture-flag --resume zz-a") -and ((Get-Lines $linkLog).Count -eq 2) -and ((Read-RestoreState).Pid -eq 2000)) (($ran + (Get-Lines $linkLog)) -join ' | ')
 Report "restore-menu-markers-cleared" ((-not $env:AGENT_MENU_ENTRY) -and (-not $env:AGENT_MENU_MODE)) ""
+# Each chat reopened moves to the new Warp at once (the reopen stamp), before its own
+# SessionStart, and the restore is logged: one block, a line per record, no folder.
+$stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') {
+    $j = [IO.File]::ReadAllText((Join-Path $openChats "$n.json")) | ConvertFrom-Json
+    "$($n):$($j.warp_pid):$($j.warp_start):$($j.last_start_source):$($null -eq $j.end):$($null -eq $j.end_reason):$($j.last_start -gt $j.first_start)" })
+$wantStamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { "$($n):2000:$($W2.Start):reopen:True:True:True" })
+Report "restore-stamps-reopened" (($stamps -join '|') -ceq ($wantStamps -join '|')) ($stamps -join ' | ')
+$logLines = Get-Lines (Join-Path $env:AGENT_MENU_DIR 'restore-log.txt')
+$logIds = @($logLines | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; "$($f[1]):$($f[3])" })
+Report "restore-log-written" (($logLines.Count -eq 4) -and ($logLines[0] -match '^restore \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z warp 2000$') -and (($logIds -join ',') -ceq 'zz-a:due,mm-b:due,aa-c:due') -and -not (($logLines -join "`n").Contains($rw))) ($logLines -join ' | ')
 
 # The first restore (no state stored yet) brings back only the Warp that closed last; the due
 # chats of older Warps are pruned.
@@ -658,6 +669,30 @@ Remove-Item -LiteralPath (Get-RestoreStatePath); $q5 = Test-RestoredWarpRunning
 $env:AGENT_MENU_ANCESTRY = $anc
 Set-StateText ("$PID`t" + $meStart.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture) + "`n"); $q6 = Test-RestoredWarpRunning
 Report "restore-menu-quick-check" ("$q1|$q2|$q3|$q4|$q5|$q6" -ceq 'True|False|False|False|False|False') "$q1|$q2|$q3|$q4|$q5|$q6"
+
+# The gone sweep at menu start (Start-GoneSweep, on a background runspace; Receive-GoneSweep
+# waits for it before the menu exits), against a stand-in process table: the caller under
+# Warp 2000, whose chat s-dead is gone and s-live runs. With the ancestry injected and no table,
+# it marks nothing and asks for no live process table.
+$env:AGENT_MENU_DIR = Join-Path $rw 'sweep-menu'
+$openChats = Join-Path $env:AGENT_MENU_DIR 'open-chats'
+New-Item -ItemType Directory -Force -Path $openChats | Out-Null
+Write-Rec 's-dead' $fa (t '10:10:00.000') $W2
+Write-Rec 's-live' $fb (t '10:11:00.000') $W2 @{ chat_pid = 7002 }
+$sweepTable = Join-Path $rw 'sweep-table.txt'
+Write-Text $sweepTable ((@("9000`t8000`tpowershell.exe`t$(t '10:30:00.000')`tpowershell -File agent-menu.ps1", "8000`t2000`tcmd.exe`t$(t '10:29:00.000')`tcmd",
+    "2000`t1`twarp.exe`t$($W2.Start)`twarp.exe", "7002`t2000`tclaude.exe`t$(t '10:11:00.000')`tclaude") -join "`n") + "`n")
+$sweepBefore = [IO.File]::ReadAllText((Join-Path $openChats 's-dead.json'))
+Receive-GoneSweep (Start-GoneSweep)
+$noTable = ([IO.File]::ReadAllText((Join-Path $openChats 's-dead.json'))) -ceq $sweepBefore
+$env:AGENT_MENU_RECORD_PROCESSES = $sweepTable
+$started = Start-GoneSweep
+Receive-GoneSweep $started
+Remove-Item Env:\AGENT_MENU_RECORD_PROCESSES
+$dead = [IO.File]::ReadAllText((Join-Path $openChats 's-dead.json')) | ConvertFrom-Json
+$live = [IO.File]::ReadAllText((Join-Path $openChats 's-live.json')) | ConvertFrom-Json
+Report "menu-sweep-needs-the-table" $noTable ""
+Report "menu-sweep-marks-gone" (($dead.end_reason -ceq 'gone') -and ($null -ne $dead.end) -and ($null -eq $live.end) -and ($null -eq $started.Shell)) "$($dead.end_reason) $($dead.end) $($live.end)"
 Remove-Item Env:\CLAUDE_FIXTURE_X, Env:\ANTHROPIC_FIXTURE_Y, Env:\AGENT_MENU_OPEN_LINK, Env:\RESTORE_TEST_LINK_LOG, Env:\RESTORE_TEST_KEEP
 $env:AGENT_MENU_DIR = $menuDirBefore; $env:WARP_TAB_CONFIGS_DIR = $tabsBefore; $env:AGENT_MENU_ANCESTRY = $noWarp
 

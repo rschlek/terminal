@@ -7,7 +7,8 @@
   Warp, Codex chats (judged apart from the burst rule: no end is due, an end is closed),
   carry-over across starts, first-start order, the burst window's edge, files that are
   not records, pruning, the first restore's limit to the Warp that closed last (-LatestOnly),
-  the output format, and the functions the menu can reuse.
+  the output format, the functions the menu can reuse, the gone sweep against a stand-in
+  process table, gone records closed inside a burst, the reopen stamp, and the restore log.
 
 .DESCRIPTION
   Each case writes fixture records into its own temp folder (AGENT_MENU_DIR points at it)
@@ -389,6 +390,140 @@ Check "fn-due-chats" 'b:C:\work\b:claude:,c:C:\work\c:claude:' (($dueRecs | ForE
 $latestRecs = @(Read-OpenChats (Join-Path $WorkDir 'latest-active\open-chats'))
 Check "fn-due-chats-latest-only" 'a|a,c,d' ((@(Get-DueChats $latestRecs $W3.Pid (ConvertTo-EpochMs $W3.Start) -LatestOnly | ForEach-Object { $_.session_id }) -join ',') + '|' +
     (@(Get-DueChats $latestRecs $W3.Pid (ConvertTo-EpochMs $W3.Start) | ForEach-Object { $_.session_id }) -join ','))
+
+# --- 13. The gone sweep, as the menu runs it, against a stand-in process table (the
+# AGENT_MENU_RECORD_PROCESSES file: pid, parent pid, name, start, command line; the first line
+# is the caller). The caller runs under W2's Warp (pid 2000), so W2's chats are swept at 11:00.
+function Write-Table([string]$Name, [string[]]$Lines) {
+    $p = Join-Path $WorkDir $Name
+    [System.IO.File]::WriteAllText($p, (($Lines -join "`n") + "`n"), $utf8)
+    return $p
+}
+$caller = @("9000`t8000`tpwsh.exe`t$(t '10:30:00.000')`tpwsh -File agent-menu.ps1", "8000`t2000`tpwsh.exe`t$(t '10:29:00.000')`tpwsh")
+$warpRow = "2000`t1`twarp.exe`t$(t '10:00:00.500')`twarp.exe"
+$sweepTable = Write-Table 'sweep-table.txt' ($caller + $warpRow + @(
+    "6002`t2000`tclaude.exe`t$(t '10:11:00.000')`tclaude",
+    "6003`t2000`tnotepad.exe`t$(t '10:50:00.000')`tnotepad",
+    "7100`t2000`tcodex.exe`t$(t '10:20:00.000')`tcodex resume --no-daemon s-cx-cmd",
+    "7200`t2000`tnode.exe`t$(t '10:21:00.000')`tnode claude.js --resume `"s-cl-cmd`"",
+    "7300`t2000`tclaude.exe`t$(t '10:22:00.000')`tclaude --resume s-near-x"))
+$sweepNow = ConvertTo-EpochMs (t '11:00:00.000')
+$cx = @{ harness = 'codex'; entry = 'codex' }
+Write-Rec 'sweep' 's-dead' (t '10:10:00.000') $W2 @{ chat_pid = 6001 }
+Write-Rec 'sweep' 's-live' (t '10:11:00.000') $W2 @{ chat_pid = 6002 }
+Write-Rec 'sweep' 's-reused' (t '10:12:00.000') $W2 @{ chat_pid = 6003 }
+Write-Rec 'sweep' 's-cx-cmd' (t '10:13:00.000') $W2 ($cx + @{ chat_pid = 6004; last_start = (t '10:20:00.000'); last_start_source = 'reopen' })
+Write-Rec 'sweep' 's-cl-cmd' (t '10:14:00.000') $W2 @{ chat_pid = 6005 }
+Write-Rec 'sweep' 's-near' (t '10:15:00.000') $W2 @{ chat_pid = 6006 }
+Write-Rec 'sweep' 's-grace' (t '10:16:00.000') $W2 @{ chat_pid = 6007; last_start = (t '10:59:30.000') }
+Write-Rec 'sweep' 's-reopen' (t '10:16:30.000') $W2 ($cx + @{ chat_pid = 6008; last_start = (t '10:59:10.000'); last_start_source = 'reopen' })
+Write-Rec 'sweep' 's-ended' (t '10:17:00.000') $W2 @{ chat_pid = 6009; end = (t '10:40:00.000') }
+Write-Rec 'sweep' 's-old' (t '08:10:00.000') $W1 @{ chat_pid = 6010 }
+$sweepIds = 's-dead', 's-live', 's-reused', 's-cx-cmd', 's-cl-cmd', 's-near', 's-grace', 's-reopen', 's-ended', 's-old'
+$before = @{}
+foreach ($id in $sweepIds) { $before[$id] = Get-RecText 'sweep' $id }
+# Invoke-MenuSweep with AGENT_MENU_DIR at a case folder and the stand-in table: the ids marked.
+function Invoke-SweepCase([string]$Case, $Table) {
+    $env:AGENT_MENU_DIR = Join-Path $WorkDir $Case
+    if ($null -eq $Table) { Remove-Item Env:\AGENT_MENU_RECORD_PROCESSES -ErrorAction SilentlyContinue } else { $env:AGENT_MENU_RECORD_PROCESSES = $Table }
+    try { return ((@(Invoke-MenuSweep $sweepNow | ForEach-Object { $_.session_id }) | Sort-Object) -join ',') }
+    finally { Remove-Item Env:\AGENT_MENU_DIR, Env:\AGENT_MENU_RECORD_PROCESSES -ErrorAction SilentlyContinue }
+}
+Check "sweep-marks-dead" 's-dead,s-near,s-reused' (Invoke-SweepCase 'sweep' $sweepTable)
+$goneText = $before['s-dead'].Replace('"end": null', ('"end": "' + (t '11:00:00.000') + '"')).Replace('"end_reason": null', '"end_reason": "gone"')
+Report "sweep-gone-fields" ((Get-RecText 'sweep' 's-dead') -ceq $goneText) (Get-RecText 'sweep' 's-dead')
+$kept = @(foreach ($id in 's-live', 's-cx-cmd', 's-cl-cmd') { if ((Get-RecText 'sweep' $id) -cne $before[$id]) { $id } })
+Check "sweep-leaves-live" '' ($kept -join ',')
+$kept = @(foreach ($id in 's-grace', 's-reopen') { if ((Get-RecText 'sweep' $id) -cne $before[$id]) { $id } })
+Check "sweep-leaves-grace" '' ($kept -join ',')
+$kept = @(foreach ($id in 's-ended', 's-old') { if ((Get-RecText 'sweep' $id) -cne $before[$id]) { $id } })
+Check "sweep-leaves-ended-and-earlier-warp" '' ($kept -join ',')
+Check "sweep-again-nothing" '' (Invoke-SweepCase 'sweep' $sweepTable)
+# The marked chats are closed at the next fresh start, the rest judged as before.
+Check "sweep-then-restore" 's-cl-cmd,s-cx-cmd,s-grace,s-live,s-old,s-reopen' (((Get-DueIds 'sweep' $W3) -split ',' | Sort-Object) -join ',')
+
+# When in doubt, nothing is marked: the process query fails or gives nothing, the table does
+# not reach a Warp above the caller, the Warp above it is another one (or a reused pid), or the
+# ancestry is injected without a table (so no real process query runs in a test).
+Write-Rec 'sweep-fail' 'f-dead' (t '10:10:00.000') $W2 @{ chat_pid = 6001 }
+$failBefore = Get-RecText 'sweep-fail' 'f-dead'
+$noWarp = Write-Table 'table-no-warp.txt' @("9000`t8000`tpwsh.exe`t$(t '10:30:00.000')`tpwsh", "8000`t1`texplorer.exe`t$(t '07:00:00.000')`texplorer.exe")
+$otherWarp = Write-Table 'table-other-warp.txt' ($caller[0], "8000`t2500`tpwsh.exe`t$(t '10:29:00.000')`tpwsh", "2500`t1`twarp.exe`t$(t '10:05:00.000')`twarp.exe")
+$reusedWarp = Write-Table 'table-reused-warp.txt' ($caller + "2000`t1`twarp.exe`t$(t '10:20:00.000')`twarp.exe")
+$empty = Write-Table 'table-empty.txt' @('')
+$fails = foreach ($tbl in @((Join-Path $WorkDir 'no-such-table.txt'), $empty, $noWarp, $otherWarp, $reusedWarp)) { "[$(Invoke-SweepCase 'sweep-fail' $tbl)]" }
+$env:AGENT_MENU_ANCESTRY = '9000,8000,2000'
+try { $fails += "[$(Invoke-SweepCase 'sweep-fail' $null)]" } finally { Remove-Item Env:\AGENT_MENU_ANCESTRY -ErrorAction SilentlyContinue }
+Check "sweep-query-fails-marks-nothing" '[]|[]|[]|[]|[]|[]|same' (($fails -join '|') + '|' + $(if ((Get-RecText 'sweep-fail' 'f-dead') -ceq $failBefore) { 'same' } else { 'changed' }))
+Check "sweep-fail-control" 'f-dead' (Invoke-SweepCase 'sweep-fail' $sweepTable)
+# A command line that cannot be read could be the one resuming a chat: while a live process of
+# a chat's harness (claude; codex, or the node hosting it, for Codex) has an empty command
+# line, a chat of that harness whose own process is gone is not marked. The other harness's
+# chats still are.
+foreach ($c in 'sweep-unread-node', 'sweep-unread-claude') {
+    Write-Rec $c 'u-cx' (t '10:10:00.000') $W2 ($cx + @{ chat_pid = 6101 })
+    Write-Rec $c 'u-cl' (t '10:11:00.000') $W2 @{ chat_pid = 6102 }
+}
+$unreadNode = Write-Table 'table-unread-node.txt' ($caller + $warpRow + "7400`t2000`tnode.exe`t$(t '10:20:00.000')`t")
+$unreadClaude = Write-Table 'table-unread-claude.txt' ($caller + $warpRow + "7500`t2000`tclaude.exe`t$(t '10:20:00.000')`t ")
+Check "sweep-unreadable-command-line" 'u-cl|u-cx' ((Invoke-SweepCase 'sweep-unread-node' $unreadNode) + '|' + (Invoke-SweepCase 'sweep-unread-claude' $unreadClaude))
+
+# --- 14. A gone record is closed outright, outside the burst rule: a sweep 3 s before a quit
+# would otherwise read as part of the quit's burst and come back.
+Write-Rec 'gone-burst' 'a' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+Write-Rec 'gone-burst' 'b' (t '08:11:00.000') $W1 @{ end = (t '09:00:00.200') }
+Write-Rec 'gone-burst' 'c' (t '08:12:00.000') $W1 @{ end = (t '08:59:57.000'); end_reason = 'gone' }
+Write-Rec 'gone-burst' 'd' (t '08:13:00.000') $W1 ($cx + @{ end = (t '08:59:58.000'); end_reason = 'gone' })
+Check "gone-closed-in-burst" 'a=due,b=due,c=closed,d=closed' (Get-Verdicts 'gone-burst' $W2)
+Report "gone-reason" ((Get-Reason 'gone-burst' $W2 'c') -like 'marked gone by the sweep*') (Get-Reason 'gone-burst' $W2 'c')
+# Beside a cut-off chat, the gone record is not taken for an X close or a burst either.
+Write-Rec 'gone-cut' 'x' (t '08:10:00.000') $W1
+Write-Rec 'gone-cut' 'y' (t '08:11:00.000') $W1 @{ end = (t '08:59:00.000'); end_reason = 'gone' }
+Check "gone-beside-cut-off" 'x=due,y=closed' (Get-Verdicts 'gone-cut' $W2)
+
+# --- 15. The reopen stamp: the record moves to the running Warp, last started now by `reopen`,
+# its end cleared.
+Write-Rec 'stamp' 'st-1' (t '08:10:00.000') $W1 @{ end = (t '09:00:00.000') }
+$stampBefore = Get-RecText 'stamp' 'st-1'
+$stamped = Set-ReopenStamp 'st-1' @{ Pid = 3000; StartMs = (ConvertTo-EpochMs $W3.Start) } (ConvertTo-EpochMs (t '12:00:05.000')) (Join-Path $WorkDir 'stamp\open-chats')
+$want = $stampBefore.Replace(('"last_start": "' + (t '08:10:00.000') + '"'), ('"last_start": "' + (t '12:00:05.000') + '"')).Replace('"last_start_source": "startup"', '"last_start_source": "reopen"').Replace('"warp_pid": 1000', '"warp_pid": 3000').Replace(('"warp_start": "' + $W1.Start + '"'), ('"warp_start": "' + $W3.Start + '"')).Replace(('"end": "' + (t '09:00:00.000') + '"'), '"end": null').Replace('"end_reason": "other"', '"end_reason": null')
+Report "stamp-reopen" ($stamped -and (Get-RecText 'stamp' 'st-1') -ceq $want) (Get-RecText 'stamp' 'st-1')
+Check "stamp-then-current" 'st-1=current' (Get-Verdicts 'stamp' $W3)
+Report "stamp-missing-record" (-not (Set-ReopenStamp 'st-none' @{ Pid = 3000; StartMs = 1 } 1 (Join-Path $WorkDir 'stamp\open-chats'))) ""
+
+# --- 16. The restore log (-Log, written before the prune): one block per restore, a line per
+# record, the last 10 restores kept, no folder or other chat content; a log that cannot be
+# written changes nothing else.
+function Get-LogText([string]$Case) {
+    $p = Join-Path $WorkDir "$Case\restore-log.txt"
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $null }
+    return [System.IO.File]::ReadAllText($p, $utf8)
+}
+Write-Rec 'log' 'l-due' (t '08:10:00.000') $W1
+Write-Rec 'log' 'l-x' (t '08:11:00.000') $W1 @{ end = (t '08:30:00.000') }
+Write-Rec 'log' 'l-gone' (t '08:12:00.000') $W1 @{ end = (t '08:40:00.000'); end_reason = 'gone' }
+$r = Invoke-Due 'log' $W2 @('-Prune')
+Report "log-only-with-flag" ($r.Exit -eq 0 -and $null -eq (Get-LogText 'log')) ""
+Write-Rec 'log' 'l-x' (t '08:11:00.000') $W1 @{ end = (t '08:30:00.000') }
+Write-Rec 'log' 'l-gone' (t '08:12:00.000') $W1 @{ end = (t '08:40:00.000'); end_reason = 'gone' }
+$r = Invoke-Due 'log' $W2 @('-Prune', '-Log')
+$logLines = @((Get-LogText 'log') -split "`n" | Where-Object { $_ })
+$lines = @($logLines | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; "$($f[1]):$($f[2]):$($f[3]):$($f[4]):$($f[5])" })
+Report "log-written" ($r.Exit -eq 0 -and $logLines.Count -eq 4 -and $logLines[0] -match '^restore \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z warp 2000$' -and
+    ($lines -join '|') -ceq "l-due:claude:due:end=-:end_reason=-|l-x:claude:closed:end=$(t '08:30:00.000'):end_reason=other|l-gone:claude:closed:end=$(t '08:40:00.000'):end_reason=gone") ($logLines -join ' | ')
+Report "log-no-chat-content" (-not ((Get-LogText 'log') -like '*C:\work*')) ""
+Check "log-before-prune" 'l-due.json' (Get-Folder 'log')
+$old = foreach ($n in 1..12) { "restore 2026-11-0$([math]::Min($n, 9))T00:00:00.000Z warp $n"; "`told-$n`tclaude`tdue`tend=-`tend_reason=-`twhy" }
+[System.IO.File]::WriteAllText((Join-Path $WorkDir 'log\restore-log.txt'), (($old -join "`n") + "`n"), $utf8)
+$r = Invoke-Due 'log' $W2 @('-Log')
+$heads = @((Get-LogText 'log') -split "`n" | Where-Object { $_.StartsWith('restore ') })
+Report "log-keeps-ten" ($heads.Count -eq 10 -and $heads[0] -ceq 'restore 2026-11-04T00:00:00.000Z warp 4' -and $heads[8] -ceq 'restore 2026-11-09T00:00:00.000Z warp 12' -and $heads[9] -like '* warp 2000') ($heads -join ' | ')
+Write-Rec 'log-fail' 'l-due' (t '08:10:00.000') $W1
+Write-Rec 'log-fail' 'l-x' (t '08:11:00.000') $W1 @{ end = (t '08:30:00.000') }
+New-Item -ItemType Directory -Force -Path (Join-Path $WorkDir 'log-fail\restore-log.txt') | Out-Null
+$r = Invoke-Due 'log-fail' $W2 @('-Prune', '-Log')
+Report "log-failure-harmless" ($r.Exit -eq 0 -and $r.Err -eq '' -and ($r.Out -split "`t")[0] -ceq 'l-due' -and (Get-Folder 'log-fail') -ceq 'l-due.json' -and
+    @(Get-ChildItem -LiteralPath (Join-Path $WorkDir 'log-fail') -Filter '*.tmp').Count -eq 0) "exit $($r.Exit) [$($r.Out)] [$($r.Err)] $(Get-Folder 'log-fail')"
 
 Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
 if ($failures -gt 0) { Write-Output "$failures FAILURE(S)"; exit 1 }

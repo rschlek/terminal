@@ -4,7 +4,7 @@
 # they were first opened. macOS and Linux (also runs under Git Bash); bash 3.2 or later and
 # nothing else. The Windows twin is restore-due.ps1 and prints the same lines.
 #
-#   restore-due.sh --warp-pid <pid> --warp-start <start> [--latest-only] [--prune] [--explain]
+#   restore-due.sh --warp-pid <pid> --warp-start <start> [--latest-only] [--prune] [--explain] [--log]
 #
 # --warp-pid and --warp-start name the Warp instance running now: the Warp process id and
 # its start time in UTC ISO-8601 (YYYY-MM-DDTHH:MM:SS.fffZ, the form the record uses). Chats
@@ -16,6 +16,10 @@
 # verdict `older` and are pruned with the closed ones, so a first restore does not reopen
 # every quit of the last 30 days.
 #
+# A record the gone sweep marked (end_reason `gone`, below) is closed outright: the sweep saw
+# its chat process gone while its Warp still ran, and its end is the sweep's time, not the
+# close's, so it never joins the burst rule.
+#
 # Output: one line per due chat, the earliest first start first,
 #   <session id> TAB <harness> TAB <folder> TAB <entry> TAB <mode, empty when none>
 # With --explain, one line per record instead, in the same order, then one per file that is
@@ -26,12 +30,16 @@
 # then tidies the earlier instances' records on the same verdicts: it deletes the closed,
 # superseded, older and expired ones and clears the end of each due one, so a chat that does
 # not come back is still due at the next start. Records under the current instance and files
-# that are not records are never touched. Exit code 0, or 2 on a bad argument.
+# that are not records are never touched. --log first appends one block to restore-log.txt in
+# the agent-menu folder (rd_write_log, below); a log that cannot be written is skipped. Exit
+# code 0, or 2 on a bad argument.
 #
 # Sourced (. restore-due.sh) it defines these functions and runs nothing:
 #   rd_read_open_chats <open-chats folder>   fills the CR_* arrays below; files that are not
 #                                            records go to SK_FILE / SK_PROBLEM (SK_N of them)
-#   rd_chat_tabs                             one record per tab: sets CR_SUP[i] to the session id
+#   rd_read_open_ended <open-chats folder>   the same for the records with `"end": null` only
+#                                            (one grep call); exit 1 when there are none
+#   rd_chat_tabs                            one record per tab: sets CR_SUP[i] to the session id
 #                                            of the tab's newest record, empty for that one
 #   rd_same_process <pid> <ms> <pid> <ms>    exit 0 when the two (pid, start) pairs name one
 #                                            process (an empty start matches any)
@@ -40,6 +48,21 @@
 #                                            `latest` is --latest-only
 #   rd_order                                 RD_ORDER = the record indexes, earliest first start first
 #   rd_prune                                 the --prune step, on the verdicts
+#   rd_write_log <warp pid> [<now ms>] [<log file>]
+#                                            appends one block to the restore log (the --log
+#                                            step); never fails
+#   rd_stamp_reopen <session id> <warp pid> <warp start ms> [<now ms>]
+#                                            stamps a chat the restore reopens: that Warp's
+#                                            warp_pid and warp_start, last_start now,
+#                                            last_start_source `reopen`, no end
+#   rd_gone_sweep <warp pid> <warp start ms> <now ms> [<process table>]
+#                                            the gone sweep for one running Warp, on the records
+#                                            read; RD_SWEPT = the session ids it marked
+#   rd_menu_sweep [<now ms>]                 the whole sweep as the menu runs it: the records,
+#                                            one process query, the Warp above this shell
+#   rd_resume_hits <want> <start field> <command field>
+#                                            which process lines (stdin) resume which chats (the
+#                                            chats skill uses it too)
 #   rd_iso_ms <ISO-8601 text>                REPLY = milliseconds since 1970; exit 1 when unreadable
 # Records are CR_N long, indexed from 0: CR_ID, CR_HARNESS, CR_FOLDER, CR_ENTRY, CR_MODE
 # (strings, unescaped; CR_MODE empty when none, CR_ENTRY falls back to the harness),
@@ -47,9 +70,29 @@
 # CR_WPID, CR_FIRST_MS, CR_LAST_MS, CR_CSTART_MS, CR_WSTART_MS, CR_END_MS (empty when
 # absent), CR_FILE and CR_TEXT (the file and its text).
 #
+# THE GONE SWEEP. Nothing tells the record when a chat's tab is closed with its X: Codex sends
+# no SessionEnd then, and Claude Code's may not land in time. So the menu at its start and
+# restore-record.sh at a chat's SessionStart look for chats that are gone. A record is marked
+# when its warp_pid and warp_start name the Warp that runs the caller (the nearest Warp process
+# above it), it has no end, it was last started (or stamped by a reopen) more than 60 s ago,
+# and its chat is not alive: no running process has its chat_pid with a start within 2 s of
+# chat_start, and no running process's command line resumes its session id (rd_resume_hits).
+# The mark is `end` = now and `end_reason` = `gone`. Records of earlier Warps are left to the
+# verdicts above. When in doubt nothing is marked: no Warp found, no process table, a table
+# that does not hold that Warp, a record with a start time that cannot be read or an end that
+# is not null, or, for a chat whose own process is gone, a live process of its harness (claude;
+# codex or node for Codex) whose command line is empty or cannot be read (ps shows `[name]`). With no candidate record there is no process query at all, and one `ps` call
+# with command lines otherwise. Git Bash's ps has no -o, so there nothing is marked.
+#
 # Environment:
-#   AGENT_MENU_DIR   the agent-menu folder (default ${XDG_CONFIG_HOME:-~/.config}/agent-menu);
-#                    the records are in its open-chats folder
+#   AGENT_MENU_DIR               the agent-menu folder (default ${XDG_CONFIG_HOME:-~/.config}/agent-menu);
+#                                the records are in its open-chats folder
+#   AGENT_MENU_RECORD_PROCESSES  tests only: a file standing in for the sweep's process table,
+#                                one `<pid><TAB><parent pid><TAB><name><TAB><start><TAB><command
+#                                line>` line per process, the first being the caller's own; a
+#                                file that cannot be read is a failed query. With
+#                                AGENT_MENU_ANCESTRY or AGENT_MENU_RECORD_ANCESTRY set and no
+#                                table, the sweep marks nothing
 
 # The burst window. The ends that fall within this many milliseconds of an earlier Warp's last
 # end are one burst: the last thing that happened before that Warp went away. The laptop close
@@ -70,6 +113,14 @@ RD_MAX_AGE_DAYS=30
 # (from `ps -o lstart`) while a caller may pass milliseconds. One process id with starts this
 # close is one process; a reused id belongs to a process that started later.
 RD_SAME_START_TOLERANCE_MS=2000
+# The gone sweep leaves a record alone for this long after its last start (or its reopen stamp),
+# so a chat that is still starting is never marked.
+RD_GONE_GRACE_MS=60000
+# The end_reason the gone sweep writes, and the last_start_source of a reopen stamp.
+RD_GONE_REASON=gone
+RD_REOPEN_SOURCE=reopen
+# The restore log keeps this many restores.
+RD_LOG_KEEP=10
 
 # --- JSON without a JSON library, as in restore-record.sh: a record is a flat object, and only
 # top-level scalar fields are read.
@@ -196,13 +247,29 @@ rd_files() {
 }
 rd_lt() { [[ "$1" < "$2" ]]; }
 rd_read_open_chats() {
+  rd_files "$1"
+  rd_read_record_files ${RD_FILES[@]+"${RD_FILES[@]}"}
+}
+# rd_read_open_ended <dir>: the records with `"end": null` only, found with one grep call, as
+# the gone sweep needs (a record with an end is never marked); exit 1 when there are none.
+rd_read_open_ended() {
+  local list f
+  local -a files=()
+  list="$(grep -l -E '"end"[[:space:]]*:[[:space:]]*null' "$1"/*.json 2>/dev/null)" || return 1
+  while IFS= read -r f; do [ -n "$f" ] && files[${#files[@]}]="$f"; done <<EOF
+$list
+EOF
+  [ "${#files[@]}" -gt 0 ] || return 1
+  rd_read_record_files "${files[@]}"
+}
+# rd_read_record_files <file>...: fills the CR_* arrays from those files (SK_* for the rest).
+rd_read_record_files() {
   local f n=0
   CR_N=0; SK_N=0
   CR_ID=(); CR_HARNESS=(); CR_FOLDER=(); CR_ENTRY=(); CR_MODE=(); CR_FIRST=(); CR_LAST=(); CR_END=(); CR_END_REASON=()
   CR_CPID=(); CR_WPID=(); CR_FIRST_MS=(); CR_LAST_MS=(); CR_CSTART_MS=(); CR_WSTART_MS=(); CR_END_MS=(); CR_FILE=(); CR_TEXT=()
   CR_SUP=(); CR_VERDICT=(); CR_REASON=(); SK_FILE=(); SK_PROBLEM=()
-  rd_files "$1"
-  for f in ${RD_FILES[@]+"${RD_FILES[@]}"}; do
+  for f in "$@"; do
     if ! rd_read_file "$f"; then SK_FILE[SK_N]="$f"; SK_PROBLEM[SK_N]="$RD_PROBLEM"; SK_N=$((SK_N + 1)); continue; fi
     CR_ID[n]="$rr_id"; CR_HARNESS[n]="$rr_harness"; CR_FOLDER[n]="$rr_folder"; CR_ENTRY[n]="$rr_entry"; CR_MODE[n]="$rr_mode"
     CR_FIRST[n]="$rr_first_start"; CR_LAST[n]="$rr_last_start"; CR_END[n]="$rr_end"; CR_END_REASON[n]="$rr_end_reason"
@@ -252,10 +319,15 @@ rd_seconds() { REPLY="$(($1 / 1000)).$(($1 % 1000 / 100))"; }
 # closed by the user and stays closed, and one without an end comes back: a chat open at the
 # quit and one closed with its tab's X look the same. Codex tabs are left out of the burst rule
 # below, so their missing ends never make a quit look like a cut-off.
+# A chat the gone sweep marked is closed outright, Codex or not, and left out of the burst rule
+# too: the sweep saw its process gone while that Warp still ran, and its end is the sweep's time,
+# so it would read as a close at a time nothing closed.
 rd_instance_verdicts() {
   local i last="" start nb=0 ncut=0 later=0 verdict reason window rest=""
   for i in "$@"; do
-    if [ "${CR_HARNESS[i]}" != codex ]; then rest="$rest $i"
+    if [ "${CR_END_REASON[i]}" = "$RD_GONE_REASON" ] && [ -n "${CR_END_MS[i]}" ]; then
+      CR_VERDICT[i]=closed; CR_REASON[i]="marked gone by the sweep: its chat process had ended while that Warp still ran (closed with its tab's X, or its end hook did not land)"
+    elif [ "${CR_HARNESS[i]}" != codex ]; then rest="$rest $i"
     elif [ -n "${CR_END_MS[i]}" ]; then
       CR_VERDICT[i]=closed; CR_REASON[i]="ended inside Codex (/exit, /quit, Ctrl+C or Ctrl+D): Codex sends a SessionEnd only then"
     else
@@ -395,8 +467,258 @@ rd_prune() {
   return 0
 }
 
-main() {
-  local wpid="" wstart="" prune=0 explain=0 latest="" dir i k
+# --- Times. rd_ms_iso <ms>: REPLY = milliseconds since 1970 as UTC ISO-8601 with milliseconds
+# (the civil-from-days formula, the inverse of rd_iso_ms). rd_now_ms: REPLY = now (whole
+# seconds where `date` has no %N). rd_start_ms <start>: REPLY = a process start, ISO-8601 or
+# `ps -o lstart` text (through `date`), in milliseconds; exit 1 when unreadable.
+rd_ms_iso() {
+  local ms=$(($1 % 1000)) s=$(($1 / 1000)) z era doe yoe y doy mp d m
+  z=$((s / 86400 + 719468)); s=$((s % 86400))
+  era=$((z / 146097)); doe=$((z - era * 146097))
+  yoe=$(( (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 ))
+  y=$((yoe + era * 400)); doy=$((doe - (365 * yoe + yoe / 4 - yoe / 100)))
+  mp=$(( (5 * doy + 2) / 153 )); d=$((doy - (153 * mp + 2) / 5 + 1))
+  if ((mp < 10)); then m=$((mp + 3)); else m=$((mp - 9)); fi
+  ((m <= 2)) && y=$((y + 1))
+  printf -v REPLY '%04d-%02d-%02dT%02d:%02d:%02d.%03dZ' "$y" "$m" "$d" $((s / 3600)) $((s % 3600 / 60)) $((s % 60)) "$ms"
+}
+rd_now_ms() {
+  local s
+  s="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ 2>/dev/null)"
+  case "$s" in *N*|*%*|'') s="$(date -u +%Y-%m-%dT%H:%M:%S).000Z" ;; esac
+  rd_iso_ms "$s"
+}
+rd_start_ms() {
+  local e
+  case "$1" in ''|-) return 1 ;; [0-9][0-9][0-9][0-9]-*T*) rd_iso_ms "$1"; return ;; esac
+  e="$(LC_ALL=C date -d "$1" +%s 2>/dev/null)" || e="$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$1" +%s 2>/dev/null)" || return 1
+  [[ "$e" =~ ^[0-9]+$ ]] || return 1
+  REPLY=$((e * 1000))
+}
+
+# --- Rewriting some fields of a record in place. rd_tokens <text> <key> <token> [<key>
+# <token>]...: REPLY = the text with each "key": <scalar> token replaced by the new JSON token,
+# the rest kept byte for byte; exit 1 when a key is missing. rd_write_text <file> <id> <text>:
+# the text through a temp file renamed over the file.
+rd_tokens() {
+  local new="$1" k re rep
+  shift
+  while [ $# -ge 2 ]; do
+    k="$1"; rep="\"$1\": $2"; shift 2
+    re="\"$k\"[[:space:]]*:[[:space:]]*(null|-?[0-9]+|\"([^\"\\\\]|\\\\.)*\")"
+    [[ "$new" =~ $re ]] || return 1
+    new="${new/"${BASH_REMATCH[0]}"/$rep}"
+  done
+  REPLY="$new"
+}
+rd_write_text() {
+  local tmp="${1%/*}/.$2.$$.tmp"
+  { printf '%s\n' "$3" > "$tmp" && mv -f "$tmp" "$1"; } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+# --- The reopen stamp. A chat the restore reopens moves to the running Warp at once, before its
+# own SessionStart (a Codex chat sends none until its first prompt): its warp_pid and warp_start
+# become that Warp's, last_start now and last_start_source `reopen`, and any end is cleared, as a
+# SessionStart would. The gone sweep then judges it under that Warp, after its grace, and the
+# next restore sees it as part of that Warp.
+rd_stamp_reopen() {
+  local file text now ws
+  file="${AGENT_MENU_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu}/open-chats/$1.json"
+  text="$(cat "$file" 2>/dev/null)" && [ -n "$text" ] || return 1
+  if [ -n "${4:-}" ]; then now="$4"; else rd_now_ms || return 1; now="$REPLY"; fi
+  rd_ms_iso "$now"; now="$REPLY"
+  rd_ms_iso "$3"; ws="$REPLY"
+  rd_tokens "$text" last_start "\"$now\"" last_start_source "\"$RD_REOPEN_SOURCE\"" warp_pid "$2" warp_start "\"$ws\"" end null end_reason null || return 1
+  rd_write_text "$file" "$1" "$REPLY"
+}
+
+# --- The restore log: restore-log.txt in the agent-menu folder, one block per restore,
+#   restore <time> warp <new Warp pid>
+#   <TAB><session id><TAB><harness><TAB><verdict><TAB>end=<end or -><TAB>end_reason=<or -><TAB><why>
+# one line per record in first-start order, the last RD_LOG_KEEP blocks kept. Session ids,
+# verdicts and times only, never what a chat holds. Best effort: a failure changes nothing.
+rd_write_log() {
+  local f now i line block er old="" tmp
+  f="${3:-${AGENT_MENU_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu}/restore-log.txt}"
+  [ -d "$f" ] && return 0
+  if [ -n "${2:-}" ]; then now="$2"; else rd_now_ms || return 0; now="$REPLY"; fi
+  rd_ms_iso "$now"
+  block="restore $REPLY warp $1"
+  rd_order
+  for i in ${RD_ORDER[@]+"${RD_ORDER[@]}"}; do
+    er="${CR_END_REASON[i]//[[:cntrl:]]/ }"
+    printf -v line '\t%s\t%s\t%s\tend=%s\tend_reason=%s\t%s' "${CR_ID[i]}" "${CR_HARNESS[i]}" "${CR_VERDICT[i]:--}" "${CR_END[i]:--}" "${er:--}" "${CR_REASON[i]}"
+    block="$block"$'\n'"$line"
+  done
+  if [ -f "$f" ]; then
+    old="$(awk -v keep=$((RD_LOG_KEEP - 1)) '
+      { line[NR] = $0; if (substr($0, 1, 8) == "restore ") start[++n] = NR }
+      END { if (n == 0 || keep <= 0) exit; from = (n > keep) ? start[n - keep + 1] : start[1]; for (i = from; i <= NR; i++) print line[i] }' "$f" 2>/dev/null)"
+  fi
+  tmp="$f.$$.tmp"
+  { { [ -z "$old" ] || printf '%s\n' "$old"; printf '%s\n' "$block"; } > "$tmp" && mv -f "$tmp" "$f"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  return 0
+}
+
+# --- Whether a command line resumes a chat (shared with the chats skill). rd_resume_hits <want>
+# <start field> <command field> reads tab-separated process lines on stdin (the process id first,
+# the command line from the command field on) and prints `<index> TAB <pid> TAB <start>` for each
+# chat in <want> (lines of `<index> <harness> <session id>`) whose session id a process resumes:
+# the whole id after --resume or -r, or in --resume=<id>, for Claude Code; the whole id as any
+# argument after `resume` for Codex. Arguments split at blanks, double quotes dropped.
+rd_resume_hits() {
+  RD_WANT="$1" awk -F '\t' -v sf="$2" -v cf="$3" '
+  BEGIN { n = split(ENVIRON["RD_WANT"], w, "\n"); for (k = 1; k <= n; k++) if (split(w[k], f, " ") == 3) { ri[k] = f[1]; rh[k] = f[2]; rid[k] = f[3] } }
+  NF >= cf {
+    cmd = $0; for (j = 1; j < cf; j++) sub(/^[^\t]*\t/, "", cmd)
+    m = split(cmd, t, /[ \t]+/)
+    for (j = 1; j <= m; j++) gsub(/"/, "", t[j])
+    for (k = 1; k <= n; k++) {
+      if (!(k in rid) || index(cmd, rid[k]) == 0) continue
+      hit = 0; after = 0
+      for (j = 1; j <= m && !hit; j++) {
+        if (rh[k] == "claude") {
+          if (t[j] == "--resume=" rid[k] || ((t[j] == "--resume" || t[j] == "-r") && j < m && t[j + 1] == rid[k])) hit = 1
+        } else {
+          if (after && t[j] == rid[k]) hit = 1
+          if (t[j] == "resume") after = 1
+        }
+      }
+      if (hit) print ri[k] "\t" $1 "\t" $sf
+    }
+  }'
+}
+
+# --- The gone sweep (the header has the rule). A process table is one
+# `<pid> TAB <parent pid> TAB <name> TAB <start> TAB <command line>` line per process.
+# rd_sweep_table: the table from one `ps` call (the name is the first word of the command line,
+# the start ps's lstart text), or the AGENT_MENU_RECORD_PROCESSES stand-in; exit 1 when there is
+# none.
+rd_sweep_table() {
+  local out
+  if [ -n "${AGENT_MENU_RECORD_PROCESSES:-}" ]; then
+    [ -r "$AGENT_MENU_RECORD_PROCESSES" ] || return 1
+    awk -F '\t' '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/' "$AGENT_MENU_RECORD_PROCESSES" 2>/dev/null
+    return 0
+  fi
+  [ -z "${AGENT_MENU_ANCESTRY:-}${AGENT_MENU_RECORD_ANCESTRY:-}" ] || return 1
+  out="$(LC_ALL=C ps -A -ww -o pid= -o ppid= -o lstart= -o args= 2>/dev/null)" || return 1
+  printf '%s\n' "$out" | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+    a = $0; for (k = 1; k <= 7; k++) sub(/^[ \t]*[^ \t]+/, "", a); sub(/^[ \t]+/, "", a)
+    n = a; sub(/[ \t].*/, "", n)
+    # ps shows [name] for a process whose command line it cannot read.
+    if (a ~ /^\[.*\]$/) { n = substr(a, 2, length(a) - 2); a = "" }
+    print $1 "\t" $2 "\t" n "\t" $3 " " $4 " " $5 " " $6 " " $7 "\t" a }'
+}
+# rd_table_warp <table> <pid>: `<pid> TAB <start>` of the nearest Warp process above that
+# process, by the record's rule (a file name starting with "warp", or a macOS app bundle whose
+# path names Warp), at most 64 steps up; nothing when there is none.
+rd_table_warp() {
+  printf '%s\n' "$1" | awk -F '\t' -v self="$2" '
+    function iswarp(nm, args,   n, parts) {
+      n = split(nm, parts, "\\"); nm = parts[n]; sub(/.*\//, "", nm); nm = tolower(nm)
+      return (substr(nm, 1, 4) == "warp" || (index(args, ".app/Contents/MacOS/") && index(tolower(args), "warp")))
+    }
+    { pp[$1] = $2; nm[$1] = $3; st[$1] = $4; ar[$1] = $5 }
+    END {
+      p = self
+      for (n = 0; n < 64 && (p in pp); n++) {
+        q = pp[p]
+        if (q == p || q == 0 || !(q in pp)) break
+        if (iswarp(nm[q], ar[q])) { print q "\t" st[q]; exit }
+        p = q
+      }
+    }'
+}
+# rd_gone_candidate <index> <now ms>: exit 0 when the record may be marked, before its Warp is
+# known: a Claude Code or Codex chat with `"end": null`, its chat and Warp process ids and start
+# times readable, last started more than RD_GONE_GRACE_MS ago.
+rd_gone_candidate() {
+  local re='"end"[[:space:]]*:[[:space:]]*null'
+  case "${CR_HARNESS[$1]}" in claude|codex) ;; *) return 1 ;; esac
+  [ -z "${CR_END_MS[$1]}" ] && [[ "${CR_TEXT[$1]}" =~ $re ]] || return 1
+  [ -n "${CR_CPID[$1]}" ] && [ -n "${CR_CSTART_MS[$1]}" ] && [ -n "${CR_WSTART_MS[$1]}" ] || return 1
+  ((CR_LAST_MS[$1] <= $2 - RD_GONE_GRACE_MS))
+}
+rd_lookup_start() { # rd_lookup_start <pid> <`pid TAB start` lines>: REPLY = that process's start
+  local p s
+  while IFS='	' read -r p s; do [ "$p" = "$1" ] && { REPLY="$s"; return 0; }; done <<EOF
+$2
+EOF
+  return 1
+}
+rd_gone_sweep() {
+  local i cand="" pids="" table found want="" hits unread end h id
+  RD_SWEPT=""
+  for ((i = 0; i < CR_N; i++)); do
+    rd_gone_candidate "$i" "$3" || continue
+    rd_same_process "${CR_WPID[i]}" "${CR_WSTART_MS[i]}" "$1" "$2" || continue
+    cand="$cand $i"; pids="$pids ${CR_CPID[i]}"
+  done
+  [ -n "$cand" ] || return 0
+  if [ $# -ge 4 ]; then table="$4"; else table="$(rd_sweep_table)" || return 0; fi
+  [ -n "$table" ] || return 0
+  # The starts of the Warp and of each candidate's chat process, where the table has them.
+  found="$(printf '%s\n' "$table" | awk -F '\t' -v want="$1 $pids" '
+    BEGIN { k = split(want, w, " "); for (j = 1; j <= k; j++) wanted[w[j]] = 1 }
+    ($1 in wanted) && !($1 in done) { done[$1] = 1; print $1 "\t" $4 }')"
+  # A table that does not hold the running Warp itself is not a whole process table.
+  rd_lookup_start "$1" "$found" && rd_start_ms "$REPLY" && rd_same_process "$1" "$2" "$1" "$REPLY" || return 0
+  for i in $cand; do
+    if rd_lookup_start "${CR_CPID[i]}" "$found"; then
+      rd_start_ms "$REPLY" || continue    # a start that cannot be read counts as a match
+      rd_same_process "${CR_CPID[i]}" "${CR_CSTART_MS[i]}" "${CR_CPID[i]}" "$REPLY" && continue
+    fi
+    want="$want$i ${CR_HARNESS[i]} ${CR_ID[i]}"$'\n'
+  done
+  [ -n "$want" ] || return 0
+  hits=$'\n'"$(printf '%s\n' "$table" | rd_resume_hits "$want" 4 5 | awk -F '\t' '{ print $1 }')"$'\n'
+  # The harnesses with a live process whose command line is empty or unreadable (claude; codex,
+  # or the node that hosts it, for Codex): a chat of theirs whose own process is gone counts as
+  # alive, since that command line could be the one that resumes it.
+  unread=" $(printf '%s\n' "$table" | awk -F '\t' '
+    { c = $5; gsub(/[ \t\r]/, "", c); if (c != "") next
+      n = $3; k = split(n, parts, /[\\\/]/); n = tolower(parts[k]); sub(/\.exe$/, "", n)
+      if (n == "claude") u["claude"] = 1; else if (n == "codex" || n == "node") u["codex"] = 1 }
+    END { for (h in u) printf "%s ", h }') "
+  rd_ms_iso "$3"; end="\"$REPLY\""
+  while read -r i h id; do
+    [ -n "$i" ] || continue
+    case "$hits" in *$'\n'"$i"$'\n'*) continue ;; esac
+    case "$unread" in *" $h "*) continue ;; esac
+    rd_unchanged "$i" || continue
+    rd_tokens "${CR_TEXT[i]}" end "$end" end_reason "\"$RD_GONE_REASON\"" || continue
+    rd_write_text "${CR_FILE[i]}" "${CR_ID[i]}" "$REPLY" && RD_SWEPT="$RD_SWEPT ${CR_ID[i]}"
+  done <<EOF
+$want
+EOF
+  RD_SWEPT="${RD_SWEPT# }"
+  return 0
+}
+# rd_menu_sweep [<now ms>]: the sweep as the menu runs it at its start - the records, nothing
+# more unless a candidate exists, then one `ps` call, the Warp above this shell in it, and
+# rd_gone_sweep.
+rd_menu_sweep() {
+  local dir now i any=0 table self line wms
+  RD_SWEPT=""
+  if [ -n "${AGENT_MENU_ANCESTRY:-}${AGENT_MENU_RECORD_ANCESTRY:-}" ] && [ -z "${AGENT_MENU_RECORD_PROCESSES:-}" ]; then return 0; fi
+  dir="${AGENT_MENU_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu}/open-chats"
+  [ -d "$dir" ] || return 0
+  rd_read_open_ended "$dir" || return 0
+  if [ -n "${1:-}" ]; then now="$1"; else rd_now_ms || return 0; now="$REPLY"; fi
+  for ((i = 0; i < CR_N; i++)); do rd_gone_candidate "$i" "$now" && { any=1; break; }; done
+  [ "$any" = 1 ] || return 0
+  table="$(rd_sweep_table)" || return 0
+  [ -n "$table" ] || return 0
+  if [ -n "${AGENT_MENU_RECORD_PROCESSES:-}" ]; then self="${table%%	*}"; else self="$$"; fi
+  line="$(rd_table_warp "$table" "$self")"
+  [ -n "$line" ] || return 0
+  rd_start_ms "${line#*	}" || return 0; wms="$REPLY"
+  rd_gone_sweep "${line%%	*}" "$wms" "$now" "$table"
+}
+
+rd_main() {
+  local wpid="" wstart="" prune=0 explain=0 latest="" log=0 dir i k
   # Bytewise string order, so file and session id order match restore-due.ps1.
   LC_ALL=C
   while [ $# -gt 0 ]; do
@@ -406,17 +728,19 @@ main() {
       --prune) prune=1; shift ;;
       --latest-only) latest=latest; shift ;;
       --explain) explain=1; shift ;;
+      --log) log=1; shift ;;
       *) wpid=""; break ;;
     esac
   done
   if ! [[ "$wpid" =~ ^[0-9]+$ ]] || [ "$wpid" = 0 ] || ! rd_iso_ms "$wstart"; then
-    echo "usage: restore-due.sh --warp-pid <pid> --warp-start <YYYY-MM-DDTHH:MM:SS.fffZ> [--latest-only] [--prune] [--explain]" >&2
+    echo "usage: restore-due.sh --warp-pid <pid> --warp-start <YYYY-MM-DDTHH:MM:SS.fffZ> [--latest-only] [--prune] [--explain] [--log]" >&2
     return 2
   fi
   local wms="$REPLY"
   dir="${AGENT_MENU_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-menu}/open-chats"
   rd_read_open_chats "$dir"
   rd_verdicts "$wpid" "$wms" "$latest"
+  [ "$log" = 1 ] && rd_write_log "$wpid"
   [ "$prune" = 1 ] && rd_prune
   rd_order
   for i in ${RD_ORDER[@]+"${RD_ORDER[@]}"}; do
@@ -430,6 +754,6 @@ main() {
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  main "$@"
+  rd_main "$@"
   exit $?
 fi

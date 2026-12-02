@@ -39,6 +39,12 @@
   in-chat /resume or a fork) takes that record's first start, so the tab keeps its
   place.
 
+  After recording a chat, SessionStart runs the gone sweep (restore-due.ps1, beside this
+  script, has the rule): the other chats recorded under the same Warp whose process is
+  gone get end = now and end_reason `gone`. It reuses the walk's process table (the one
+  query also reads each process's command line) and does nothing unless another record
+  was last written more than the sweep's 60 s grace ago.
+
   SessionEnd only updates an existing record (end time and reason): no ancestry, so
   it fits the harness's short SessionEnd budget. A session without a record is left
   alone. Each file is written to a temp file and renamed into place, so readers never
@@ -55,7 +61,9 @@
     AGENT_MENU_RECORD_PROCESSES  tests only: a file standing in for the process table, one
                                  `<pid><TAB><parent pid><TAB><name><TAB><start><TAB><args>`
                                  line per process, the first line being the hook's own
-                                 process; the walk runs on it as on the live table
+                                 process; the walk and the gone sweep run on it as on the
+                                 live table (with an injected ancestry there is no table,
+                                 and the sweep marks nothing)
 #>
 param([Parameter(Position = 0)][string]$Harness = '')
 
@@ -131,7 +139,11 @@ function Read-ChatRecord([string]$File) {
 # no module load, unlike the CIM cmdlets). A WMI query costs about the same whether it returns
 # one process or all of them, so one query beats one per step of the walk; only the processes
 # on the chain have their parent, name and start read. A parent that started after its child
-# is a reused process id (the real parent is gone): the walk stops there.
+# is a reused process id (the real parent is gone): the walk stops there. The query also reads
+# each process's command line, for the gone sweep (it costs no measurable time more); the walk
+# itself never reads it, so a live entry's Args stays empty. The table is kept in
+# $script:processTable for the sweep ($null with an injected ancestry).
+$script:processTable = $null
 function ConvertFrom-WmiDate($Text) {
     # yyyymmddHHMMSS.mmmmmm and the offset from UTC in minutes: the local start time as WMI
     # rendered it, so the offset gives the exact UTC time, even in a daylight-saving change.
@@ -143,12 +155,18 @@ function ConvertFrom-IsoStart([string]$Text) {
     if ($Text -notmatch '^\d{4}-') { return $null }
     return [datetime]::Parse($Text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal')
 }
-# Get-ProcessEntry: @{ Parent; Name; Start; Args } for a process in the table, or $null. A
-# live table holds the WMI objects; an entry is read from its object the first time.
+# Get-ProcessEntry: @{ Parent; Name; Start; StartMs; Args; CommandLine } for a process in the
+# table, or $null. A live table holds the WMI objects; an entry is read from its object the
+# first time. StartMs and CommandLine are the shape restore-due's sweep reads.
+function ConvertTo-StartMs($Start) {
+    if ($null -eq $Start) { return $null }
+    return [int64](($Start.Ticks - 621355968000000000) / 10000)
+}
 function Get-ProcessEntry($Table, [int64]$Id) {
     $p = $Table[$Id]
     if ($null -eq $p -or $p -is [hashtable]) { return $p }
-    $e = @{ Parent = [int64]$p['ParentProcessId']; Name = [string]$p['Name']; Start = (ConvertFrom-WmiDate $p['CreationDate']); Args = '' }
+    $start = ConvertFrom-WmiDate $p['CreationDate']
+    $e = @{ Parent = [int64]$p['ParentProcessId']; Name = [string]$p['Name']; Start = $start; StartMs = (ConvertTo-StartMs $start); Args = ''; CommandLine = [string]$p['CommandLine'] }
     $Table[$Id] = $e
     return $e
 }
@@ -172,12 +190,15 @@ function Get-Ancestry {
             $f = $line.Split("`t")
             if ($f.Count -lt 2 -or $f[0] -notmatch '^\d+$' -or $f[1] -notmatch '^\d+$') { continue }
             if ($cur -lt 0) { $cur = [int64]$f[0] }
+            $start = $null; if ($f.Count -gt 3) { $start = ConvertFrom-IsoStart $f[3] }
+            $procArgs = ''; if ($f.Count -gt 4) { $procArgs = $f[4] }
             $table[[int64]$f[0]] = @{ Parent = [int64]$f[1]; Name = $(if ($f.Count -gt 2) { $f[2] } else { '' })
-                Start = $(if ($f.Count -gt 3) { ConvertFrom-IsoStart $f[3] } else { $null }); Args = $(if ($f.Count -gt 4) { $f[4] } else { '' }) }
+                Start = $start; StartMs = (ConvertTo-StartMs $start); Args = $procArgs; CommandLine = $procArgs }
         }
     } else {
-        foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, Name, CreationDate FROM Win32_Process').Get()) { $table[[int64]$p['ProcessId']] = $p }
+        foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId, Name, CreationDate, CommandLine FROM Win32_Process').Get()) { $table[[int64]$p['ProcessId']] = $p }
     }
+    if ($table.Count -gt 0) { $script:processTable = $table }
     $child = Get-ProcessEntry $table $cur
     for ($n = 0; $n -lt 64 -and $null -ne $child; $n++) {
         $parentId = $child.Parent
@@ -281,8 +302,27 @@ function Invoke-SessionStart($Payload, [string]$Dir, [string]$Id, [datetime]$Now
     }
     if (-not [IO.Directory]::Exists($Dir)) { [void][IO.Directory]::CreateDirectory($Dir) }
     Write-ChatRecord $Dir $Id $record
+    try { Invoke-StartSweep $Dir $warp $Now } catch { $script:runLog += "; sweep failed: $($_.Exception.Message)" }
     if ($null -ne $old) { return "updated (source $($Payload.source))" }
     return "recorded (source $($Payload.source))"
+}
+
+# The gone sweep for the Warp this chat runs in (restore-due.ps1 has the rule), on the walk's
+# own process table. restore-due.ps1 is loaded only when some other record was last written
+# before the sweep's grace began: a record written since cannot be due a mark (a start, a
+# reopen stamp or an end rewrote it).
+$sweepGraceMs = 60000     # restore-due.ps1's GoneGraceMs
+function Invoke-StartSweep([string]$Dir, $Warp, [datetime]$Now) {
+    if ($null -eq $script:processTable -or $null -eq $Warp.Start) { return }
+    $due = [IO.Path]::Combine($PSScriptRoot, 'restore-due.ps1')
+    if (-not [IO.File]::Exists($due)) { return }
+    $limit = $Now.AddMilliseconds(-$sweepGraceMs)
+    $older = $false
+    foreach ($f in [IO.Directory]::GetFiles($Dir, '*.json')) { if ([IO.File]::GetLastWriteTimeUtc($f) -le $limit) { $older = $true; break } }
+    if (-not $older) { return }
+    . $due
+    $marked = @(Invoke-GoneSweep @(Read-OpenChats $Dir) @{ Pid = [int64]$Warp.Pid; StartMs = (ConvertTo-StartMs $Warp.Start) } $script:processTable (ConvertTo-StartMs $Now))
+    if ($marked.Count -gt 0) { $script:runLog += "; marked gone: $(@($marked | ForEach-Object { $_.session_id }) -join ' ')" }
 }
 
 function Invoke-SessionEnd($Payload, [string]$Dir, [string]$Id, [datetime]$Now) {
