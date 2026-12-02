@@ -242,8 +242,82 @@ esac
 STUB
 chmod +x "$work/bin/ps"
 export PS_STUB_LOG="$work/ps.log"
+# Its own folder, so no record above is old enough for the gone sweep to ask `ps` for more.
 check walk-asks-ps-per-process 'exit=0|200|"2026-12-01T10:00:01.000Z"|400|"2026-12-01T09:00:00.000Z"|4|no' \
-  "$(printf '%s' "$(start_payload w-ps)" | PATH="$work/bin:$PATH" TZ=UTC bash "$record" claude; echo "exit=$?")|$(field w-ps chat_pid)|$(field w-ps chat_start)|$(field w-ps warp_pid)|$(field w-ps warp_start)|$(wc -l < "$PS_STUB_LOG" | tr -d ' ')|$(grep -qx 1 "$PS_STUB_LOG" && echo yes || echo no)"
+  "$(printf '%s' "$(start_payload w-ps)" | AGENT_MENU_DIR="$work/menu-ps" PATH="$work/bin:$PATH" TZ=UTC bash "$record" claude; echo "exit=$?")|$(chats="$work/menu-ps/open-chats" field w-ps chat_pid)|$(chats="$work/menu-ps/open-chats" field w-ps chat_start)|$(chats="$work/menu-ps/open-chats" field w-ps warp_pid)|$(chats="$work/menu-ps/open-chats" field w-ps warp_start)|$(wc -l < "$PS_STUB_LOG" | tr -d ' ')|$(grep -qx 1 "$PS_STUB_LOG" && echo yes || echo no)"
+
+# --- 10. The gone sweep after a SessionStart: the records of the same Warp whose chat is gone
+# are marked (end now, end_reason gone), from one `ps -A` table, asked for only when such a
+# record exists. A chat alive by its command line, one inside the 60 s grace and one from an
+# earlier Warp are left alone; with an injected ancestry, or when `ps -A` fails, nothing is
+# swept. Its own folder, so the records above stay out of it.
+sweep_dir="$work/sweep-menu"
+mkdir -p "$sweep_dir/open-chats"
+fixture() { # fixture <id> <harness> <chat pid> <start> <last start> <warp pid> <warp start>
+  printf '{\n  "version": 1,\n  "session_id": "%s",\n  "harness": "%s",\n  "folder": "/work/%s",\n  "entry": "%s",\n  "mode": null,\n  "first_start": "%s",\n  "last_start": "%s",\n  "last_start_source": "startup",\n  "chat_pid": %s,\n  "chat_start": "%s",\n  "warp_pid": %s,\n  "warp_start": "%s",\n  "end": null,\n  "end_reason": null\n}\n' \
+    "$1" "$2" "$1" "$2" "$4" "$5" "$3" "$4" "$6" "$7" > "$sweep_dir/open-chats/$1.json"
+  cp "$sweep_dir/open-chats/$1.json" "$work/before-$1"
+}
+# hook_changed <id>...: the ids whose record differs from the copy fixture saved, comma-joined.
+hook_changed() { local id out=""; for id in "$@"; do cmp -s "$sweep_dir/open-chats/$id.json" "$work/before-$id" || out="$out,$id"; done; printf '%s' "${out#,}"; }
+fresh="$(. "$here/../scripts/restore-due.sh"; rd_now_ms; rd_ms_iso $((REPLY - 10000)); printf '%s' "$REPLY")"
+sweep_fixtures() { # sweep_fixtures <warp pid> <warp start> <day>
+  fixture h-dead claude 700 "$3T09:10:00.000Z" "$3T09:10:00.000Z" "$1" "$2"
+  fixture h-cx codex 701 "$3T09:11:00.000Z" "$3T09:11:00.000Z" "$1" "$2"
+  fixture h-grace claude 702 "$3T09:12:00.000Z" "$fresh" "$1" "$2"
+  fixture h-old claude 703 2026-11-29T09:10:00.000Z 2026-11-29T09:10:00.000Z 1000 2026-11-29T09:00:00.000Z
+}
+sweep_fixtures 410 2026-11-30T09:00:00.250Z 2026-11-30
+hook_table="$(ancestry table-sweep "90${TAB}100${TAB}bash${TAB}2026-11-30T10:00:03.000Z${TAB}" "100${TAB}200${TAB}bash${TAB}2026-11-30T10:00:02.000Z${TAB}" \
+  "200${TAB}300${TAB}claude${TAB}2026-11-30T10:00:01.500Z${TAB}" "300${TAB}410${TAB}zsh${TAB}2026-11-30T10:00:01.000Z${TAB}-zsh" \
+  "410${TAB}1${TAB}warp-terminal${TAB}2026-11-30T09:00:00.250Z${TAB}" "7100${TAB}410${TAB}codex${TAB}2026-11-30T09:30:00.000Z${TAB}codex resume --no-daemon h-cx" \
+  "1${TAB}0${TAB}launchd${TAB}${TAB}")"
+hook_ancestry="$(ancestry ancestry-sweep "100${TAB}bash${TAB}2026-11-30T10:00:02.000Z${TAB}" "200${TAB}claude${TAB}2026-11-30T10:00:01.500Z${TAB}" \
+  "300${TAB}zsh${TAB}2026-11-30T10:00:01.000Z${TAB}" "410${TAB}warp-terminal${TAB}2026-11-30T09:00:00.250Z${TAB}")"
+check hook-sweep-needs-the-table "exit=0|yes|" \
+  "$(AGENT_MENU_DIR="$sweep_dir" run "$(start_payload h-new1)" claude "$hook_ancestry")|$([ -f "$sweep_dir/open-chats/h-new1.json" ] && echo yes || echo no)|$(hook_changed h-dead h-cx h-grace h-old)"
+sweep_log="$work/sweep-record.log"
+out="$(AGENT_MENU_DIR="$sweep_dir" AGENT_MENU_RECORD_LOG="$sweep_log" run_walk "$(start_payload h-new2)" "$hook_table")"
+dead="$sweep_dir/open-chats/h-dead.json"
+check hook-sweep-marks-dead "exit=0|h-dead|yes|same|yes" \
+  "$out|$(hook_changed h-dead h-cx h-grace h-old)|$(grep -Eq '"end": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z",' "$dead" && grep -q '"end_reason": "gone"' "$dead" && echo yes || echo no)|$(sed -e 's/"end": "[^"]*"/"end": null/' -e 's/"end_reason": "gone"/"end_reason": null/' "$dead" | cmp -s - "$work/before-h-dead" && echo same || echo differs)|$(grep -q 'SessionStart h-new2 recorded.*; marked gone: h-dead' "$sweep_log" && echo yes || echo no)"
+check hook-sweep-own-record-written "200|410|null" "$(chats="$sweep_dir/open-chats" field h-new2 chat_pid)|$(chats="$sweep_dir/open-chats" field h-new2 warp_pid)|$(chats="$sweep_dir/open-chats" field h-new2 end)"
+# The live path: the walk asks `ps` per process, the sweep asks `ps -A` once. A stub that fails
+# on -A marks nothing; one that answers it (lstart dates, as ps prints them) marks the dead
+# chat and finds the Codex chat alive by its command line.
+rm -f "$sweep_dir/open-chats/"*.json
+sweep_fixtures 400 2026-11-30T09:00:00.000Z 2026-11-30
+mkdir -p "$work/bin-sweep"
+cat > "$work/bin-sweep/ps" <<'STUB'
+#!/usr/bin/env bash
+pid=""; all=0; while [ $# -gt 0 ]; do [ "$1" = -p ] && pid="$2"; [ "$1" = -A ] && all=1; shift; done
+if [ "$all" = 1 ]; then
+  echo A >> "$PS_STUB_LOG"
+  [ "$PS_STUB_ALL" = fail ] && exit 1
+  echo "  100   200 Mon Nov 30 10:00:02 2026 bash -c hook"
+  echo "  200   300 Mon Nov 30 10:00:01 2026 /usr/local/bin/claude --resume"
+  echo "  300   400 Mon Nov 30 10:00:00 2026 -zsh"
+  echo "  400     1 Mon Nov 30 09:00:00 2026 /Applications/Warp.app/Contents/MacOS/stable"
+  echo " 7100   400 Mon Nov 30 09:30:00 2026 /opt/codex/bin/codex resume --no-daemon h-cx"
+  exit 0
+fi
+printf '%s\n' "$pid" >> "$PS_STUB_LOG"
+case "$pid" in
+  200) echo "  300 Mon Nov 30 10:00:01 2026 /usr/local/bin/claude --resume" ;;
+  300) echo "  400 Mon Nov 30 10:00:00 2026 -zsh" ;;
+  400) echo "    1 Mon Nov 30 09:00:00 2026 /Applications/Warp.app/Contents/MacOS/stable" ;;
+  *) echo "  200 Mon Nov 30 10:00:02 2026 bash -c hook" ;;
+esac
+STUB
+chmod +x "$work/bin-sweep/ps"
+run_stub() { # run_stub <id> <fail|table>: a SessionStart with the stub `ps`; its exit code, then the -A asks
+  : > "$PS_STUB_LOG"
+  printf '%s' "$(start_payload "$1")" | AGENT_MENU_DIR="$sweep_dir" PS_STUB_ALL="$2" PATH="$work/bin-sweep:$PATH" TZ=UTC bash "$record" claude
+  printf 'exit=%s|%s' "$?" "$(grep -c '^A$' "$PS_STUB_LOG")"
+}
+check hook-sweep-ps-fails-marks-nothing "exit=0|1|yes|" \
+  "$(run_stub h-ps1 fail)|$([ -f "$sweep_dir/open-chats/h-ps1.json" ] && echo yes || echo no)|$(hook_changed h-dead h-cx h-grace h-old)"
+check hook-sweep-ps-table "exit=0|1|h-dead" "$(run_stub h-ps2 table)|$(hook_changed h-dead h-cx h-grace h-old)"
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."
