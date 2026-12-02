@@ -21,6 +21,15 @@ Options considered:
 
 Corrected 2026-11-30: Warp's startup window does not run the default tab config. Warp applies `default_session_mode = "tab_config"` only to a new tab (+ or Ctrl+T); the startup window always opens a plain shell, and no setting changes that (Warp source, `app/src/pane_group/mod.rs`, checked against v0.2026.11.18). So the restore runs in the first menu tab opened after Warp starts, not in the startup window. Decided the same day: that tab is opened by hand; no shell profile hook runs the menu.
 
+Added 2026-12-01 (ticket 1084): chats closed with their tab's X came back after a Warp restart, because some closes write no end. Codex sends no SessionEnd on a tab's X; a Codex chat the restore reopened sends no SessionStart until its first prompt, so its record still named the old Warp; and a Claude Code SessionEnd can be lost on a CPU-starved machine, since Windows ends a closed tab's processes 5 s after the close signal. Decided:
+
+- A gone sweep, at menu start and after each record SessionStart, marks the records of the running Warp that have no end and whose chat process is gone (`end` now, `end_reason` `gone`). A chat is alive when its recorded process runs with a matching start, or a live process's command line resumes its session id (the check the chats skill already used, now shared). It skips records started or reopened in the last 60 s, never touches earlier Warps, and marks nothing when in doubt (no process table, no Warp found, a table without the running Warp).
+- restore-due treats a `gone` record as closed outright, outside the burst rule, so a sweep just before a quit does not bring the chat back.
+- The restore stamps each chat it reopens with the new Warp, `last_start` now and `last_start_source` `reopen`.
+- Each restore appends its verdicts to `restore-log.txt` (the last 10 restores, session ids and verdicts only).
+
+This narrows "a chat that fails to come back stays on the list for the next Warp start": a chat whose tab could not be opened stays due, but one whose tab opened and whose chat never started is stamped, then marked gone after 60 s, and stays closed (it is still in Resume). The rules are in skills/agent-menu/references/menu-details.md.
+
 Facts it rests on: docs/research/2026-11-28-warp-close-behavior.md, docs/research/2026-11-28-chat-traces-after-close.md, docs/research/2026-11-28-laptop-close-test.md.
 
 Open for the build: in the prototype's real Warp start, the first tab began its work 37 s after Warp's process started; the release test checks it.

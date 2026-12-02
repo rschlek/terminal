@@ -37,6 +37,9 @@ In that folder:
   restore (below).
 - `restore-<pid>-<start ms>.lock` - the lock of the current Warp's restore; the
   next restore deletes it.
+- `restore-log.txt` - what each restore decided, for finding out later why a chat
+  did or did not come back: one block per fresh Warp start, the last 10 kept (below).
+  Session ids, verdicts and times only, never what a chat holds. Safe to delete.
 - `plugin-source.txt` - written by setup: the plugin folder the menu was
   copied from, the plugin's name and its version. Safe to delete; the menu
   then stops refreshing itself until setup runs again.
@@ -398,8 +401,8 @@ record and print the chats a fresh Warp start reopens. The caller passes the War
 instance running now: its process id and its start time in UTC ISO-8601, the pair the
 record keeps in `warp_pid` and `warp_start`.
 
-`restore-due.ps1 -WarpPid <pid> -WarpStart <start> [-LatestOnly] [-Prune] [-Explain]`,
-`restore-due.sh --warp-pid <pid> --warp-start <start> [--latest-only] [--prune] [--explain]`. Each due
+`restore-due.ps1 -WarpPid <pid> -WarpStart <start> [-LatestOnly] [-Prune] [-Explain] [-Log]`,
+`restore-due.sh --warp-pid <pid> --warp-start <start> [--latest-only] [--prune] [--explain] [--log]`. Each due
 chat is one line, `<session id><TAB><harness><TAB><folder><TAB><entry><TAB><mode>` (the
 mode empty when there is none), UTF-8 with LF line ends. `-Explain` prints
 `<verdict><TAB><session id><TAB><why>` for every record instead, then
@@ -424,7 +427,12 @@ The rule:
    Records under the current instance are running or were reopened already, so they are
    never due.
 4. **Each earlier instance on its own:**
-   - Codex chats (harness `codex`) first, apart from the rest of this rule: Codex sends a
+   - A chat the gone sweep marked (`end_reason` `gone`, below) is closed outright, Codex or
+     not, and left out of every bullet after this one: the sweep saw its chat process gone
+     while that Warp still ran, so it was closed with its tab's X (or its end hook did not
+     land), and its `end` is the time of the sweep, not of a close. Counted as an end, a
+     sweep a few seconds before a quit would fall in the quit's burst and bring the chat back.
+   - Codex chats (harness `codex`) next, apart from the rest of this rule: Codex sends a
      SessionEnd only when the chat is ended inside Codex (`/exit`, `/quit`, Ctrl+C, Ctrl+D),
      never when Warp closes the tab or quits. A Codex chat with an end was closed by the user
      and stays closed; one with no end is due, including one closed with its tab's X, which
@@ -474,15 +482,73 @@ is due however much came back. A chat that fails to come back is therefore due a
 the next fresh start, until it comes back or expires. `-Explain` calls a record with no
 `end` but an `end_reason` "carried over". Without `-Prune` the script only reads.
 
+**The restore log.** `-Log` (`--log`) appends one block to `restore-log.txt` in the
+agent-menu folder before the prune, so it shows each record as it was when judged:
+
+```
+restore <time> warp <new Warp pid>
+<TAB><session id><TAB><harness><TAB><verdict><TAB>end=<end or -><TAB>end_reason=<or -><TAB><why>
+```
+
+one line per record in first-start order, and keeps the last 10 blocks. It holds no
+folder and nothing a chat said. Writing it is best effort: a log that cannot be written
+(a folder in its place, a full disk) changes nothing else. The restore passes `-Log`
+on every fresh Warp start.
+
 Dot-sourced (`. restore-due.ps1`) or sourced (`. restore-due.sh`), the script only
 defines its functions, for the menu to reuse: `Read-OpenChats [<folder>]` (the records as
 objects), `Get-ChatTabs <records>` (one per tab; sets `superseded_by` on the rest),
 `Test-SameProcess <pid> <start ms> <pid> <start ms>`, `Get-ChatVerdicts` and
 `Get-DueChats <records> <warp pid> <warp start ms> [-LatestOnly]`, `Invoke-ChatPrune
-<verdicts>` and `ConvertTo-EpochMs <time>`; in bash `rd_read_open_chats <folder>` (fills
-the `CR_*` arrays), `rd_chat_tabs` (sets `CR_SUP`), `rd_same_process`, `rd_verdicts <warp
-pid> <warp start ms> [latest]` (sets `CR_VERDICT` and `CR_REASON`), `rd_order`,
-`rd_prune` and `rd_iso_ms`. The script's header lists the fields.
+<verdicts>`, `ConvertTo-EpochMs <time>`, `Write-RestoreLog <verdicts> <warp pid>`,
+`Set-ReopenStamp <id> <warp>`, `Split-CommandLine` and `Test-ResumesChat <args> <harness>
+<id>` (whether a command line resumes a chat; the chats skill uses it too),
+`Invoke-GoneSweep <records> <warp> <table>` and `Invoke-MenuSweep`; in bash
+`rd_read_open_chats <folder>` (fills the `CR_*` arrays), `rd_chat_tabs` (sets `CR_SUP`),
+`rd_same_process`, `rd_verdicts <warp pid> <warp start ms> [latest]` (sets `CR_VERDICT` and
+`CR_REASON`), `rd_order`, `rd_prune`, `rd_iso_ms`, `rd_ms_iso`, `rd_write_log`,
+`rd_stamp_reopen`, `rd_resume_hits` (the chats skill uses it too), `rd_gone_sweep` and
+`rd_menu_sweep`. The script's header lists the fields.
+
+## The gone sweep
+
+The rule above reads the ends the hooks wrote, and some closes write none: Codex sends no
+SessionEnd when a tab is closed with its X; a Codex chat the restore reopened sends no
+SessionStart until its first prompt, so its record still names the Warp it came from; and a
+Claude Code SessionEnd can be lost on a machine short of CPU, since Windows ends a closed
+tab's processes 5 s after it signals the close. Without an end, such a chat looks cut off
+and comes back at the next fresh start although the user closed it.
+
+So restore-due also checks, while Warp runs, whether a recorded chat's process is still
+alive, and marks the ones that are not: `end` is set to now and `end_reason` to `gone`,
+which the rule above reads as closed. It runs at two moments:
+
+- **When the menu starts**, after any restore. On Windows on a background runspace, so
+  the menu draws at once; the menu waits for it (5 s at most) before it exits. In bash it
+  runs in line.
+- **After a SessionStart** in the record hook, once the chat's own record is written, on
+  the process table the hook's walk has just read (Windows; one WMI query that also reads
+  command lines, at no measurable cost). In bash, one `ps -A` call, made only when a record
+  could be marked. On Windows the hook skips the sweep when every record was written in
+  the last 60 s, since none of them could be marked then.
+
+What it marks: a Claude Code or Codex record with no `end`, whose `warp_pid` and
+`warp_start` name the Warp running now (found by walking up from the menu or the hook, as
+the record does), and whose chat is gone. A chat is alive when a process has its
+`chat_pid` with a start within 2 s of `chat_start` (a start that cannot be read counts as
+a match), or when any process's command line resumes its session id (the whole id after
+`--resume`, `-r` or in `--resume=<id>` for Claude Code; the whole id as any argument after
+`resume` for Codex), which is how a reopened Codex chat that has not sent its SessionStart
+yet stays alive. It leaves alone a record last started (or reopened) less than 60 s ago,
+records of earlier Warps (the rule above judges those), and a file a hook rewrote after it
+was read. When in doubt it marks nothing: no process table (the query failed or returned
+nothing), a table that does not hold the running Warp with its start time, no Warp above
+the caller, or a test that injects the ancestry without a table. The menu takes no process
+table at all unless some record could be marked and its Warp still runs.
+
+A gone record under the current Warp still shows as running in `-Explain` (`current`); at
+the next fresh start it is closed, and the prune deletes it. A chat resumed later writes
+its record again through SessionStart, which clears the mark.
 
 ## Restore at a fresh Warp start
 
@@ -531,10 +597,21 @@ opened after Warp starts.
   next restore.
 - **The first chat.** The menu's own tab then runs the first chat's resume line, in its
   folder and with the same two markers, so it becomes that chat.
+- **The reopen stamp.** Each chat whose tab was opened (and the first chat) moves to the
+  running Warp at once: its record gets that Warp's `warp_pid` and `warp_start`,
+  `last_start` now and `last_start_source` `reopen`, and any end cleared, as its own
+  SessionStart would do. A Codex chat sends that SessionStart only with its first prompt,
+  so without the stamp a reopened Codex chat closed before any prompt would look like part
+  of the old Warp. A link that could not be opened stamps nothing, so that chat stays due.
+- **The log.** restore-due runs with `-Log`, so each restore leaves its verdicts in
+  `restore-log.txt`.
 - **What stays.** A chat already running is under the current Warp and never due. A
   chat whose folder is gone, or whose entry is gone from `agents.yaml`, is left out with
   a message. The prune keeps every due chat's record (it only clears its end), so a chat
-  that does not come back is due again at the next fresh start, and is still in Resume.
+  that is left out is due again at the next fresh start, and is still in Resume. A chat
+  whose tab was opened but whose chat never started (Warp dropped the link, or the
+  resume line failed) has been stamped, so the gone sweep marks it after 60 s and it
+  stays closed at the next fresh start; it is still in Resume.
 - `-NoLaunch` on Windows prints what the restore would open and run, and changes
   nothing.
 
@@ -552,8 +629,9 @@ find, so restore-record skips it: by the server's arguments where the process li
 (macOS, Linux), and otherwise because the walk meets another codex process or no Warp
 process. Only a chat run without the server (`--no-daemon` in the entry's `args`, or a `-c`
 override of anything but a feature flag) is recorded. Codex also sends SessionStart with a
-chat's first prompt, not when it opens. `docs/research/2026-11-30-codex-session-hooks.md`
-has the sources.
+chat's first prompt, not when it opens, which is why the restore stamps what it reopens,
+and sends no SessionEnd when a tab is closed with its X, which is what the gone sweep is
+for. `docs/research/2026-11-30-codex-session-hooks.md` has the sources.
 
 `tests/test-agent-menu.ps1` and `tests/test-agent-menu.sh` cover the restore: the
 fresh-start check against an injected process table and stored state, the first-restore
@@ -561,11 +639,15 @@ limit, the generated tab configs (name, self-delete first, directory field, the 
 folder, the markers, the resume line with the id), each config's command run against a
 probe, the order, nothing due, Codex chats coming back through the codex entry beside a
 Claude Code chat, chats that cannot come back staying due, the two-tab race,
-the `CLAUDE*` and `ANTHROPIC*` strip, and the menu itself on a fresh start. Two test-only
+the `CLAUDE*` and `ANTHROPIC*` strip, the menu itself on a fresh start, the reopen stamp on
+each reopened record, the restore log, and the gone sweep at menu start. Test-only
 variables stand in for the machine: `AGENT_MENU_ANCESTRY` names a file of
 `<pid><TAB><name><TAB><start>` lines that replaces the process table (a process not
-listed is not running), and `AGENT_MENU_OPEN_LINK` names a program run with each link
-instead of opening Warp. `tests/test-restore-due.ps1` and `.sh` cover `-LatestOnly`.
+listed is not running), `AGENT_MENU_OPEN_LINK` names a program run with each link
+instead of opening Warp, and `AGENT_MENU_RECORD_PROCESSES` names a file of
+`<pid><TAB><parent pid><TAB><name><TAB><start><TAB><command line>` lines (the first the
+caller's own process) that replaces the sweep's process table. `tests/test-restore-due.ps1`
+and `.sh` cover `-LatestOnly`.
 
 ## Platform notes
 
@@ -633,7 +715,12 @@ instead, they check the walk the live hook runs: from the hook up to the first
 Warp process only, stopping at a parent that started after its child (a reused
 process id, Windows), at a parent that is not running, and after 64 steps; the
 bash suite also puts a stub `ps` first in `PATH` to check that the walk asks for
-one process at a time.
+one process at a time. Both check the gone sweep after a SessionStart, in a folder of
+its own: a dead chat of the same Warp marked, a Codex chat alive by its command line,
+a chat inside the 60 s grace and one of an earlier Warp left alone, and nothing swept
+with an injected ancestry (no table); the PowerShell suite checks that the sweep is
+skipped while every record is new, and the bash suite that a failing `ps -A` marks
+nothing and a working one (stub output in `ps`'s own date format) marks the dead chat.
 
 `tests/test-restore-due.ps1` and `tests/test-restore-due.sh` cover the selector on
 fixture records in a temp folder: each kind of close (a single X, a quit, a window
@@ -643,4 +730,13 @@ force-kill, a /clear in a tab, a chat already resumed into the current Warp, sta
 in whole seconds, carry-over across two starts, first-start order, both sides of the
 burst window, Codex chats (beside one Claude Code chat at a quit, ended inside Codex, only
 Codex, a force-kill, a /clear, pruning), files that are not records, pruning, the output
-format, bad arguments, and the reusable functions.
+format, bad arguments, and the reusable functions. They also cover the gone sweep as the
+menu runs it, against a stand-in process table: a dead chat, a reused process id and a
+near-miss command line marked; a live chat, a Claude Code and a reopened Codex chat alive
+only by command line, two chats inside the 60 s grace, an ended chat and one of an earlier
+Warp left alone; a second run marking nothing; and nothing marked when the table is
+missing, empty, holds no Warp above the caller, holds another Warp or a reused Warp
+process id, or is replaced by an injected ancestry. Then a `gone` record closed inside a
+quit's burst and beside a cut-off chat, the reopen stamp, and the restore log (only with
+`-Log`, its lines, written before the prune, trimmed to 10 restores, and a log that cannot
+be written changing nothing).

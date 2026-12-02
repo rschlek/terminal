@@ -47,6 +47,10 @@ line resumes its session id:
   `--resume=<id>`;
 - Codex: the whole id as any argument after `resume`.
 
+The match comes from `restore-due` (`Split-CommandLine` and `Test-ResumesChat`, or
+`rd_resume_hits` in bash), which the agent menu's gone sweep uses for the same
+question, so the two never disagree.
+
 This catches a reopened chat whose record still shows the process from before:
 a Claude Code SessionStart hook that did not update the record, or a Codex chat,
 which is recorded only at its first prompt. Without it, `list` would call such a
