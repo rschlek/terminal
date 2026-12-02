@@ -7,7 +7,8 @@
   chat and print sessions are skipped, a Codex chat is recorded from its own codex.exe
   and one in Codex's shared background server is skipped, two SessionEnds at once never
   share a file, bad input exits 0 with no file, and the walk over the process table stops
-  at the first Warp process, at a reused process id, at a missing parent and after 64 steps.
+  at the first Warp process, at a reused process id, at a missing parent and after 64 steps,
+  and the gone sweep after a SessionStart marks a dead chat of the same Warp and nothing else.
 
 .DESCRIPTION
   Everything runs in a temp folder: AGENT_MENU_DIR points into it, and the process

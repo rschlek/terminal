@@ -6,7 +6,8 @@
 # chats started inside another chat and print sessions are skipped, a Codex chat is recorded
 # from its own codex process and one in Codex's shared background server is skipped,
 # SessionEnds at once never share a file, bad input exits 0 with no file, and the walk over
-# the process table stops at the first Warp process, at a missing parent and after 64 steps.
+# the process table stops at the first Warp process, at a missing parent and after 64 steps,
+# and the gone sweep after a SessionStart marks a dead chat of the same Warp and nothing else.
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR points into it and the process ancestry
 # comes from a fixture file (AGENT_MENU_RECORD_ANCESTRY), or the process table the walk runs

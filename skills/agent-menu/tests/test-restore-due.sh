@@ -6,8 +6,9 @@
 # a tab, a chat already resumed into the current Warp, Codex chats (judged apart from the
 # burst rule: no end is due, an end is closed), carry-over across starts, first-start
 # order, the burst window's edge, files that are not records, pruning, the first restore's
-# limit to the Warp that closed last (--latest-only), the output format, and the functions
-# the menu can reuse.
+# limit to the Warp that closed last (--latest-only), the output format, the functions the
+# menu can reuse, the gone sweep against a stand-in process table, gone records closed inside
+# a burst, the reopen stamp, and the restore log.
 #
 # Each case writes fixture records into its own temp folder (AGENT_MENU_DIR points at it), so
 # no real record is read or touched.
