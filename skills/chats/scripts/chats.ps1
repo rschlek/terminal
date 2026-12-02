@@ -427,6 +427,10 @@ function Invoke-ChatsRestore([string[]]$Rest) {
                 [IO.File]::WriteAllText($x.Plan.Path, $x.Plan.Text, [Text.UTF8Encoding]::new($false))
                 Open-WarpLink "warp://tab_config/$($x.Plan.Name)"
                 Write-ChatsLine "chats: reopened chat $($x.Chat.session_id) in a new tab, in $($x.Chat.folder)"
+                # The reopen stamp, as the menu's restore does it: the record moves to this Warp
+                # now, before the chat's own SessionStart (a Codex chat sends none until its first
+                # prompt), so the gone sweep judges it under this Warp.
+                [void](Set-ReopenStamp $x.Chat.session_id $ctx.Warp)
             } catch {
                 Write-ChatsLine "chats: could not reopen chat $($x.Chat.session_id): $($_.Exception.Message)" -Err
                 $script:ChatsFailed++

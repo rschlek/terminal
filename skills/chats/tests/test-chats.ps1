@@ -283,6 +283,8 @@ Report "restore-dry-run-changes-nothing" (($before -ceq (Get-RecordTexts $openCh
 
 # --- 3. restore: every due chat that is not open, in new tabs, in the order first opened.
 Clear-Run
+$savedRecs = @{}
+foreach ($f in Get-ChildItem -LiteralPath $openChats -Filter '*.json') { $savedRecs[$f.Name] = [IO.File]::ReadAllText($f.FullName) }
 $env:CLAUDE_CODE_CHILD_SESSION = '1'; $env:ANTHROPIC_FIXTURE_VALUE = 'x'
 $r = Invoke-Chats @('restore')
 Remove-Item Env:\CLAUDE_CODE_CHILD_SESSION, Env:\ANTHROPIC_FIXTURE_VALUE
@@ -298,7 +300,16 @@ Report "restore-report" ((($r.Out -join "`n") -ceq ($want -join "`n")) -and $r.C
 $links = Get-Lines $linkLog
 Report "restore-links-in-order-stripped" (($links -join "`n") -ceq (@('d-a', 'd-b', 'k-codex' | ForEach-Object { "warp://tab_config/agent-menu-reopen-$_|True||kept" }) -join "`n")) ($links -join ' | ')
 Report "restore-links-1.5s-apart" ($r.Ms -ge 2900) "$($r.Ms) ms"
-Report "restore-no-prune" ($before -ceq (Get-RecordTexts $openChats)) ""
+# Each chat reopened is stamped with this Warp (W2), last started now by `reopen`, its end
+# cleared, as the menu's restore does; nothing is pruned and no other record changes.
+$stamps = @(foreach ($n in 'd-a', 'd-b', 'k-codex') {
+    $j = [IO.File]::ReadAllText((Join-Path $openChats "$n.json")) | ConvertFrom-Json
+    "$($n):$($j.warp_pid):$($j.warp_start):$($j.last_start_source):$($null -eq $j.end):$($null -eq $j.end_reason):$($j.last_start -gt $j.first_start)" })
+Report "restore-stamps-reopened" (($stamps -join '|') -ceq ((@('d-a', 'd-b', 'k-codex') | ForEach-Object { "$($_):2000:$($W2.Start):reopen:True:True:True" }) -join '|')) ($stamps -join ' | ')
+$others = @(foreach ($k in $savedRecs.Keys) { if ($k -in 'd-a.json', 'd-b.json', 'k-codex.json') { continue }; if ([IO.File]::ReadAllText((Join-Path $openChats $k)) -cne $savedRecs[$k]) { $k } })
+Report "restore-no-prune-others-unchanged" (($others.Count -eq 0) -and (@(Get-ChildItem -LiteralPath $openChats -Filter '*.json').Count -eq $savedRecs.Count)) ($others -join ',')
+# The fixtures as they were, for the cases below.
+foreach ($k in $savedRecs.Keys) { Write-Text (Join-Path $openChats $k) $savedRecs[$k] }
 Report "restore-no-state-or-lock" (((Get-Lines (Join-Path $menuDir 'restore-state.txt')) -join '') -ceq "1000`t$($W1.Start)" -and (@(Get-ChildItem -LiteralPath $menuDir -Filter 'restore-*.lock').Count -eq 0)) ""
 $names = (Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR | ForEach-Object { $_.Name } | Sort-Object) -join ','
 Report "restore-tab-configs-written" ($names -ceq 'agent-menu-reopen-d-a.toml,agent-menu-reopen-d-b.toml,agent-menu-reopen-k-codex.toml') $names

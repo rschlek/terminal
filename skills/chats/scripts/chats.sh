@@ -310,6 +310,10 @@ ${RO_CFG_TEXT#*$'\n'}"
       [ "$k" -gt 0 ] && sleep "$RO_DELAY"
       if printf '%s' "${texts[k]}" > "${paths[k]}" && ro_open_link "warp://tab_config/${names[k]}"; then
         printf 'chats: reopened chat %s in a new tab, in %s\n' "${ids[k]}" "${folders[k]}"
+        # The reopen stamp, as the menu's restore does it: the record moves to this Warp now,
+        # before the chat's own SessionStart (a Codex chat sends none until its first prompt),
+        # so the gone sweep judges it under this Warp.
+        rd_stamp_reopen "${ids[k]}" "$CH_WARP_PID" "$CH_WARP_MS" > /dev/null 2>&1 || true
       else
         chats_err "chats: could not reopen chat ${ids[k]}"; failed=1
       fi
