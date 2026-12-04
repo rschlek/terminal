@@ -221,8 +221,9 @@ claude:
   starts in it; a remembered mode that is no longer listed falls back to the
   first.
 - A block with no `mode:` lines has no modes: no mode line, no key, and every
-  line as before. The new-warp-chat launcher ignores modes and launches the
-  block's own lines.
+  line as before. The new-warp-chat launcher launches the block's own lines,
+  unless its caller names an entry and mode (`-Entry`, `-Mode`; the chats
+  skill's `open` passes the calling chat's own).
 
 The new-warp-chat launcher reads the same file: a block's `new` line (or
 `resume` line for a resume) is how a new tab of that CLI is launched. It

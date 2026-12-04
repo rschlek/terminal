@@ -1,8 +1,8 @@
 # Chats - details
 
 Reference for the `chats` skill: what it reads, the exact rules for open and due,
-how a chat is reopened, why a tab can open in a new Warp window and what the
-script does about it, and the tests.
+how a chat is reopened, how `open` starts a new one, why a tab can open in a new
+Warp window and what the script does about it, and the tests.
 
 ## What it reads
 
@@ -103,6 +103,81 @@ would come back at the next fresh Warp start. With it, the menu's next restore d
 not bring a running chat back a second time, and the sweep marks one closed with
 its X.
 
+## Starting a new chat (open)
+
+`open <folder or project> [<first prompt>] [--anyway] [--allow-new-window]`
+starts a new chat in a new tab of the running Warp window. Exit codes: 0 opened,
+1 refused, 2 bad arguments, 3 a chat is already open in that folder.
+
+**The folder.** A plain name (no slash, backslash, colon, `~`, `.` or `..`) is
+looked up first among the projects the agent menu's Project list shows: the
+folders directly under `projects_root` in `agents.yaml`, dot-folders left out,
+read by the menu's own function (`Get-ProjectList` in `agent-config.ps1`,
+`list_projects` in `agent-menu.sh`). The name matches exactly, else ignoring case.
+Otherwise, or when no project has that name, the argument is a path, relative to
+the current folder, with a leading `~` for the home folder. A folder that does
+not exist is refused, with the project names that contain the argument.
+
+**The prompt** is one argument; newlines become spaces. An argument that starts
+with `-` and holds no space is an option, so a prompt like `-v fails` still
+counts as the prompt; `--` ends the options.
+
+**Already open.** A chat is open in the folder when `list` would call it open
+(the rules above, the calling chat included) and its record's folder is the same
+folder: the same path ignoring case and a trailing separator on Windows; the
+same path, or the same folder once links are resolved, on macOS and Linux. Then
+`open` prints each such chat's `list` line (state, harness, session id, folder,
+title) on stdout, says on stderr that `--anyway` opens a second one, opens
+nothing and exits 3. The skill tells the agent to show the user that chat and
+ask before running again with `--anyway`.
+
+**Which chat.** A chat of the calling harness, set up as the calling chat was:
+
+- The harness is the calling chat's own record's (`chats_self`) when the record
+  has it; else Warp's per-pane `AI_AGENT` (a value starting `claude` or
+  `codex`); else `CLAUDECODE` (Claude Code) or `CODEX_THREAD_ID` (Codex). With
+  none of these it refuses.
+- The entry and mode are `AGENT_MENU_ENTRY` and `AGENT_MENU_MODE` in the calling
+  chat's environment, which every agent-menu launch, reopen and new-warp-chat
+  tab sets. The entry's `new` line is used whole (the mode's `<mode>.new` when
+  it sets one), its command included. A mode the entry does not list is dropped
+  with a note, and an entry that is not in `agents.yaml` falls back to the
+  harness's default with a note.
+- Without an entry, the harness's default, as the new-warp-chat launcher
+  resolves it: `agents.yaml`'s `claude` or `codex` block's `new` line, else the
+  `commands` entry of Warp's standing tab config `<tab_configs>/<cmd>.toml`,
+  each only when it runs that command, else the bare command.
+
+The new tab records the entry and mode it ran (`AGENT_MENU_ENTRY`,
+`AGENT_MENU_MODE`), so the new chat's record says how it was started. There is no
+option to pick another entry.
+
+**The launch.** On Windows `open` calls the `new-warp-chat` launcher
+(`../../new-warp-chat/scripts/new-warp-chat.ps1`, the one `breakout` uses) in
+process, with `-TabName chats-open`, `-LaunchCmd <harness>`, `-StartIn <folder>`,
+`-Entry` and `-Mode` when the caller has an entry, and the prompt in a temp
+`-SeedFile` (the launcher bakes it in with its tested quoting and deletes the
+file). It relays the launcher's lines (the launch args and where they came from,
+then the tab it opened). On macOS and Linux, where new-warp-chat has no script,
+`open` reuses restore-open.sh's tab config writer (`ro_tab_config`, given the
+name `chats-open`) and link opener (`ro_open_link`, `open` or `xdg-open`), the
+ones `restore` uses: the config deletes itself, changes to the folder, exports
+the entry and mode, and runs the line with the prompt as one single-quoted
+argument. Both refuse outside a Warp tab; on Windows both go through the same
+link check as `restore` (`--allow-new-window` to skip it).
+
+**The variable strip.** Both platforms open the link with every `CLAUDE*` and
+`ANTHROPIC*` variable removed from the process and put back after (new-warp-chat
+does it itself on Windows, through restore-open's `Invoke-WithoutAgentEnv`, so
+`breakout` gets it too; `ro_strip_agent_env` in a subshell on macOS and Linux).
+The strip is defensive. A live probe (observed, 2026-12-03): a tab opened by
+`warp://tab_config/...` from inside a chat that had nine `CLAUDE*` variables
+inherited none of them, because the running Warp creates the tab from its own
+environment. The variables can leak only when the link starts a new Warp
+instead (no Warp holds the single-instance lock, the stray-window case below):
+that Warp would carry the calling chat's variables, `CLAUDE_CODE_CHILD_SESSION`
+among them, into every tab it opens.
+
 ## A tab in a new Warp window
 
 A laptop test (observed): after a Warp restart, a `warp://tab_config/<name>`
@@ -148,7 +223,7 @@ without the release bundle never forward).
 
 There is no link parameter that names an existing window; `new_window` only
 forces a new one (source-read). What a caller can do is not fire a link that
-would go astray, so on Windows `restore` checks before the first link:
+would go astray, so on Windows `restore` and `open` check before the first link:
 
 - that some process holds a Warp single-instance lock (`Local\Warp<channel>_SingleInstance`
   for the channels `Stable`, `Preview`, `Dev`, `Local` and `Oss`, opened with
@@ -183,8 +258,16 @@ closed chats left out, a reused process id, this chat, outside Warp, the
 first-restore limit, no record) and `restore` (the order, the 1.5 s spacing, the
 configs written and then run against a probe, the env strip, the reopen stamp on
 each reopened record with no other record changed or pruned, one chat
-by id, the refusals, `--dry-run`, nothing due, bad arguments). The PowerShell
-test also covers the link check through two test-only variables:
+by id, the refusals, `--dry-run`, nothing due, bad arguments) and `open` (a
+project by name in either case, a path with spaces and an apostrophe, a relative
+path, a missing folder and an unknown project, the harness from the record and
+from `AI_AGENT` and a refusal without either, the caller's entry with and without
+its mode and an entry gone from `agents.yaml`, the prompt baked in, a chat
+already open there and `--anyway`, outside Warp, bad arguments; the bash test
+also the standing tab config fallback). Each `open` config is run against
+functions standing in for the CLIs, which record the folder, the entry, the mode
+and the arguments. The PowerShell test also covers the link check through two
+test-only variables:
 `CHATS_WARP_LOCK` names the mutex to probe instead of Warp's (the test holds one
 itself), and `CHATS_WARP_PROCESSES` names a file of
 `<pid><TAB><name><TAB><parent pid>` lines standing in for the Warp processes.

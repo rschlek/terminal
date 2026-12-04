@@ -255,7 +255,8 @@ ro_open_link() {
   else xdg-open "$1" > /dev/null 2>&1 < /dev/null; fi
 }
 # ro_strip_agent_env: unset every CLAUDE* and ANTHROPIC* variable (call it in a subshell). A
-# Claude Code chat's own variables would otherwise reach the new tab's chat.
+# defensive strip: a running Warp builds the tab from its own environment, and a Claude Code
+# chat's own variables would reach the new tab's chat only through a link that starts a new Warp.
 ro_strip_agent_env() {
   local v names
   names="$(compgen -e 2>/dev/null)" || names="$(env | awk -F= '/^[A-Za-z_][A-Za-z0-9_]*=/ { print $1 }')"

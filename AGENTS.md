@@ -92,9 +92,10 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   there. `templates/` holds the shipped
   config and tab config templates.
 - `skills/chats/scripts/`: `chats.ps1` (Windows) and `chats.sh` (macOS, Linux),
-  which list the chats open now and due back and reopen them in new Warp tabs.
-  They load the agent-menu scripts above from `../../agent-menu/scripts/` and
-  read the same per-user record.
+  which list the chats open now and due back, reopen them in new Warp tabs, and
+  open a new chat in a folder or project. They load the agent-menu scripts above
+  from `../../agent-menu/scripts/` and read the same per-user record; `open`
+  launches through `new-warp-chat.ps1` on Windows.
 - `skills/warp-setup/assets/`: the Warp settings it merges (`settings.toml`
   plus the Windows and Linux overlays). `skills/wezterm-setup/assets/wezterm.lua`:
   the WezTerm managed block. Both skills are prose plus assets, no scripts.
@@ -140,7 +141,8 @@ set up the agent menu.
   (also under Git Bash). They run the selector on fixture records in a temp folder.
   The restore cases in the agent-menu tests run it too, so run those as well.
 - After a change under `skills/chats/`, or to an agent-menu script it loads
-  (`agent-config.ps1`, `agent-menu.sh`, `restore-due.*`, `restore-open.*`), run
+  (`agent-config.ps1`, `agent-menu.sh`, `restore-due.*`, `restore-open.*`), or
+  to `new-warp-chat.ps1`, which its `open` calls, run
   `powershell -NoProfile -File skills/chats/tests/test-chats.ps1` under Windows
   PowerShell 5.1 and `bash skills/chats/tests/test-chats.sh` (also under Git
   Bash). They run the script on fixture records in a temp folder against a fake

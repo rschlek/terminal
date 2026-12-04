@@ -36,7 +36,7 @@
   the first, in the order first opened, a self-deleting tab config goes into Warp's
   tab_configs folder and is opened with Start-Process "warp://tab_config/<name>", 1.5 s
   apart, with the CLAUDE* and ANTHROPIC* variables removed from the process for the call (a
-  chat's own variables, inherited by the link, would otherwise reach the new tab's chat). The
+  defensive strip: they would reach the new tab's chat only if the link started a new Warp). The
   config's first command deletes the config file, so nothing is left in Warp's + menu; the
   folder is in its directory field and a Set-Location; then it sets AGENT_MENU_ENTRY and
   AGENT_MENU_MODE to the chat's entry and mode and runs the entry's resume line with the
@@ -253,8 +253,11 @@ function Remove-StaleReopenConfigs([string]$TabConfigsDir) {
 }
 
 # --- Opening a link. A Claude Code chat's CLAUDE* variables (CLAUDE_CODE_CHILD_SESSION among
-# them) reach a tab opened from its process and turn off the new chat's transcript, so they
-# and the ANTHROPIC* ones are removed for the call and put back after it.
+# them) turn off a new chat's transcript when they reach it, so they and the ANTHROPIC* ones
+# are removed for the call and put back after it. The strip is defensive: a running Warp builds
+# the tab from its own environment, so the tab gets none of them (observed); only a link that
+# starts a new Warp (no Warp holds the single-instance lock) would carry them into that Warp
+# and its tabs. The new-warp-chat launcher uses this too.
 function Invoke-WithoutAgentEnv([scriptblock]$Script) {
     $saved = @{}
     foreach ($v in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC)' })) {
