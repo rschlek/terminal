@@ -251,8 +251,14 @@ Write-Output "new-warp-chat: launch args [$resolvedArgs] - $argsSource"
 # verbatim (interior ' are doubled). Interior " are escaped per CommandLineToArgvW
 # (double any run of \ before a ", add one more) so the whole prompt reaches the
 # native exe as ONE argument under PowerShell 5.1 instead of splitting at the ".
-$launch = $launchHead
-if ($resolvedArgs) { $launch += " $resolvedArgs" }
+if ($null -ne $entryUsed) {
+    # The -Entry line verbatim (it was split above only to report it).
+    $launch = $entryLine
+    if ($ExtraArgs) { $launch += " $ExtraArgs" }
+} else {
+    $launch = $launchHead
+    if ($resolvedArgs) { $launch += " $resolvedArgs" }
+}
 if ($SeedFile) {
     if (-not (Test-Path -LiteralPath $SeedFile)) { throw "new-warp-chat: -SeedFile not found: $SeedFile" }
     $seed = [System.IO.File]::ReadAllText($SeedFile)

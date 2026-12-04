@@ -467,6 +467,15 @@ Report "entry-mode-line-whole" (($r.Plan -ceq "ENTRY=work-acct|MODE=plan mode") 
     ($r.Msg -like "*('work-acct' block, mode 'plan mode', 'new' line, which runs '&')*")) ("plan: " + $r.Plan + "`n      cmd: " + $r.Cmd + "`n      msg: " + $r.Msg)
 $r = Invoke-EntryTab @{ Entry = "work-acct" }
 Report "entry-without-mode" (($r.Default -ceq "ENTRY=work-acct|MODE=") -and ($r.Plan -ceq '<none>')) ("default: " + $r.Default + "`n      cmd: " + $r.Cmd)
+# The line is used verbatim: a run of spaces inside a quoted argument survives.
+Write-AgentsYaml "spaced:`n  new: & '$probeEnv' '$outDefault'  --two  spaces"
+& $launcher -TabName "nwc-test" -LaunchCmd claude -Entry "spaced" -ExtraArgs "--extra" -TabConfigsDir $cfgDir -NoLaunch | Out-Null
+$cmd = Decode-TomlCommand (Join-Path $cfgDir "nwc-test.toml")
+Report "entry-line-verbatim" ($cmd -clike "*; & '$probeEnv' '$outDefault'  --two  spaces --extra") ("cmd: $cmd")
+Write-AgentsYaml (@(
+    "work-acct:", "  new: & '$probeEnv' '$outDefault'", "  mode: default", "  mode: plan mode", "  plan mode.new: & '$probeEnv' '$outPlan'",
+    "powershell:", "  new: powershell -NoProfile -ExecutionPolicy Bypass -File $probeEnv $outDefault"
+) -join "`n")
 $r = Invoke-EntryTab @{ Entry = "work-acct"; Mode = "PLAN MODE" }
 Report "entry-mode-any-case" ($r.Plan -ceq "ENTRY=work-acct|MODE=plan mode") ("plan: " + $r.Plan)
 $r = Invoke-EntryTab @{ Entry = "work-acct"; Mode = "no-such-mode" }
