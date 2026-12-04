@@ -6,6 +6,7 @@
 #
 #   chats.sh list
 #   chats.sh restore [<session id>] [--dry-run] [--allow-new-window]
+#   chats.sh open <folder or project> [<first prompt>] [--anyway] [--allow-new-window]
 #   chats.sh help
 #
 # It reads the agent menu's open-chat record (open-chats/ in the agent-menu folder) through the
@@ -52,6 +53,27 @@
 #          what it would open and changes nothing. --allow-new-window is accepted for the
 #          Windows twin's link check, which has no counterpart here (on macOS the system hands a
 #          link to the running Warp). Exit 0, 1 on a refusal, 2 on bad arguments.
+# open     Starts a NEW chat of the calling harness in a new tab of the running Warp window, in a
+#          folder: a path (relative to the current folder; ~ is the home folder), or a project
+#          name, a folder directly under the agent menu's projects root as its Project list shows
+#          them (agent-menu.sh's list_projects; a plain name is looked up there first, matched
+#          exactly, else ignoring case). The optional prompt, one argument, becomes the chat's
+#          first prompt (newlines become spaces, as in the Windows launcher). An argument that
+#          starts with - and holds no space is an option; -- ends the options.
+#          The chat gets the caller's setup: the agents.yaml entry and mode in the caller's
+#          AGENT_MENU_ENTRY and AGENT_MENU_MODE, launched with that entry's `new` line (the
+#          mode's own when it sets one); without an entry, the harness's default, resolved as the
+#          new-warp-chat launcher does it (agents.yaml's claude or codex block, else Warp's
+#          standing tab config, else the bare command). The harness is the calling chat's: its
+#          record's harness when it is in the record, else Warp's AI_AGENT, else CLAUDECODE
+#          (Claude Code) or CODEX_THREAD_ID (Codex). The tab comes from restore-open's tab
+#          config writer (ro_tab_config, named chats-open) and link opener, with the CLAUDE* and
+#          ANTHROPIC* variables unset, as restore's tabs do; new-warp-chat has no bash script.
+#          A chat already open in that folder (open as list decides it, this chat included)
+#          stops it: it prints that chat's list line on stdout, says on stderr that --anyway
+#          opens a second one, and opens nothing. It refuses outside a Warp tab;
+#          --allow-new-window is accepted as for restore. Exit 0 opened, 1 refused, 2 bad
+#          arguments, 3 a chat is already open there.
 # help     This usage. Exit 0.
 #
 # Environment (tests only): the agent menu's own - AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR,
@@ -63,6 +85,7 @@ case "${BASH_SOURCE[0]}" in */*) chats_here="${BASH_SOURCE[0]%/*}" ;; esac
 CHATS_MENU_SCRIPTS="$chats_here/../../agent-menu/scripts"
 CHATS_USAGE='usage: chats.sh list
        chats.sh restore [<session id>] [--dry-run] [--allow-new-window]
+       chats.sh open <folder or project> [<first prompt>] [--anyway] [--allow-new-window]
        chats.sh help'
 
 chats_err() { printf '%s\n' "$*" >&2; }
@@ -219,9 +242,19 @@ chats_title() {
   if read_session "$f" "$size"; then REPLY="$RS_TITLE"; else REPLY='(untitled)'; fi
 }
 
+# chats_line <index> <state>: one chat's list line,
+# <state> TAB <harness> TAB <session id> TAB <folder> TAB <title>.
+chats_line() {
+  local i="$1" title
+  chats_title "$i"; title="$REPLY"
+  [ "${CH_RESUMED[i]}" = 1 ] && title="(record not updated) $title"
+  [ "${CH_SELF[i]}" = 1 ] && title="(this chat) $title"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$2" "${CR_HARNESS[i]}" "${CR_ID[i]}" "${CR_FOLDER[i]}" "$title"
+}
+
 # --- list
 chats_list() {
-  local state i n=0 title
+  local state i n=0
   if [ $# -gt 0 ]; then chats_err 'chats: list takes no arguments'; chats_err "$CHATS_USAGE"; return 2; fi
   chats_context
   [ -d "$(menu_dir)/open-chats" ] || chats_err "chats: there is no open-chat record yet ($(menu_dir)/open-chats); the agent menu's record hooks write it"
@@ -229,10 +262,7 @@ chats_list() {
   for state in open due; do
     for i in ${RD_ORDER[@]+"${RD_ORDER[@]}"}; do
       [ "${CH_STATE[i]}" = "$state" ] || continue
-      chats_title "$i"; title="$REPLY"
-      [ "${CH_RESUMED[i]}" = 1 ] && title="(record not updated) $title"
-      [ "${CH_SELF[i]}" = 1 ] && title="(this chat) $title"
-      printf '%s\t%s\t%s\t%s\t%s\n' "$state" "${CR_HARNESS[i]}" "${CR_ID[i]}" "${CR_FOLDER[i]}" "$title"
+      chats_line "$i" "$state"
       n=$((n + 1))
     done
   done
@@ -323,6 +353,191 @@ ${RO_CFG_TEXT#*$'\n'}"
   return $?
 }
 
+# --- open
+CHATS_OPEN_TAB=chats-open   # the tab config's name
+CHATS_ALREADY_OPEN=3        # the exit code when a chat is open in the folder already
+
+# chats_folder_key <path>: REPLY = the path without trailing slashes (but /).
+chats_folder_key() {
+  local p="$1"
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  REPLY="$p"
+}
+
+# chats_resolve_folder <arg>: REPLY = the folder an `open` argument names, exit 0; else REPLY
+# = why not, exit 1. A plain name (no slash, backslash, colon, ~, . or ..) is looked up first
+# among the projects of the menu's Project list (the folders directly under projects_root,
+# agent-menu.sh's list_projects): exactly, else ignoring case. Otherwise, or when no project
+# has that name, it is a path, relative to the current folder, a leading ~ the home folder.
+chats_resolve_folder() {
+  local arg="$1" root plain=0 rows="" name path rest hit="" hits="" n=0 near="" full nc=0
+  root="$(projects_root)"
+  case "$arg" in */*|*\\*|*:*|.|..|'~'*) ;; *) plain=1 ;; esac
+  if [ "$plain" = 1 ] && [ -n "$root" ]; then
+    rows="$(list_projects "$root")"
+    while IFS='	' read -r name path rest; do
+      [ -n "$name" ] && [ "$name" = "$arg" ] && { hit="$path"; break; }
+    done <<EOF
+$rows
+EOF
+    if [ -z "$hit" ]; then
+      shopt -q nocasematch && nc=1
+      shopt -s nocasematch
+      while IFS='	' read -r name path rest; do
+        [ -n "$name" ] || continue
+        if [[ "$name" == "$arg" ]]; then hit="$path"; hits="$hits${hits:+, }$name"; n=$((n + 1)); fi
+        [[ "$name" == *"$arg"* ]] && near="$near${near:+, }$name"
+      done <<EOF
+$rows
+EOF
+      [ "$nc" = 1 ] || shopt -u nocasematch
+      if [ "$n" -gt 1 ]; then REPLY="'$arg' matches more than one project under $root: $hits"; return 1; fi
+    fi
+    if [ -n "$hit" ]; then chats_folder_key "$hit"; return 0; fi
+  fi
+  full="$arg"
+  case "$full" in '~') full="$HOME" ;; '~/'*) full="$HOME/${full#\~/}" ;; esac
+  if [ -d "$full" ] && full="$(cd -- "$full" 2>/dev/null && pwd)"; then chats_folder_key "$full"; return 0; fi
+  if [ "$plain" != 1 ]; then REPLY="there is no folder $full"
+  elif [ -z "$root" ]; then REPLY="there is no folder $full, and agents.yaml sets no projects_root to look the name up in"
+  else
+    REPLY="no project is named '$arg' under the projects root $root, and there is no folder $full"
+    [ -n "$near" ] && REPLY="$REPLY; projects with that in their name: $near"
+  fi
+  return 1
+}
+
+# chats_harness: REPLY = the harness the calling chat runs in (claude or codex), exit 1 when it
+# cannot tell: its own record when the record has it, else Warp's per-pane AI_AGENT, else the
+# harness's own variables (CLAUDECODE for Claude Code, CODEX_THREAD_ID for Codex).
+chats_harness() {
+  local i a
+  for ((i = 0; i < CR_N; i++)); do
+    [ "${CH_SELF[i]}" = 1 ] || continue
+    case "${CR_HARNESS[i]}" in claude|codex) REPLY="${CR_HARNESS[i]}"; return 0 ;; esac
+  done
+  a="$(printf '%s' "${AI_AGENT:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$a" in claude*) REPLY=claude; return 0 ;; codex*) REPLY=codex; return 0 ;; esac
+  if [ -n "${CLAUDECODE:-}" ]; then REPLY=claude; return 0; fi
+  if [ -n "${CODEX_THREAD_ID:-}" ]; then REPLY=codex; return 0; fi
+  return 1
+}
+
+# chats_default_line <harness>: REPLY = the line a new chat of the harness starts with when the
+# caller has no entry, CH_SOURCE where it came from; as the new-warp-chat launcher resolves it:
+# agents.yaml's <harness> block's `new` line when it runs <harness>, else the `commands` entry of
+# Warp's standing tab config <tab configs>/<harness>.toml when it runs <harness>, else the bare
+# command.
+chats_default_line() {
+  local h="$1" line f cmd=""
+  local re='^[[:space:]]*commands[[:space:]]*=[[:space:]]*\[[[:space:]]*"(([^"\\]|\\.)*)"'
+  if line="$(agent_command "$h" new 2>/dev/null)"; then
+    if [ "${line%%[[:space:]]*}" = "$h" ]; then REPLY="$line"; CH_SOURCE="$(menu_dir)/agents.yaml ('$h' block, 'new' line)"; return 0; fi
+    chats_err "chats: the '$h' block in $(menu_dir)/agents.yaml runs '${line%%[[:space:]]*}', not '$h'; not inheriting from it"
+  fi
+  f="$(ro_tab_configs_dir)/$h.toml"
+  if [ -f "$f" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [[ "$line" =~ $re ]]; then cmd="${BASH_REMATCH[1]}"; break; fi
+    done < "$f"
+    cmd="${cmd//\\\"/\"}"; cmd="${cmd//\\\\/\\}"
+    while [[ "$cmd" == [[:space:]]* ]]; do cmd="${cmd#?}"; done
+    while [[ "$cmd" == *[[:space:]] ]]; do cmd="${cmd%?}"; done
+    if [ "${cmd%%[[:space:]]*}" = "$h" ]; then REPLY="$cmd"; CH_SOURCE="$f"; return 0; fi
+    [ -n "$cmd" ] && chats_err "chats: $f runs '${cmd%%[[:space:]]*}', not '$h'; not inheriting from it"
+  fi
+  REPLY="$h"; CH_SOURCE="no '$h' entry in $(menu_dir)/agents.yaml and no standing tab config at $f - the bare command"
+}
+
+chats_open() {
+  local a opt anyway=0 done_opts=0 target="" prompt="" npos=0 folder key tphys rphys i n=0 what
+  local harness entry="" mode="" am="" line tabdir
+  for a in "$@"; do
+    if [ "$done_opts" = 0 ] && [ "$a" = -- ]; then done_opts=1; continue; fi
+    if [ "$done_opts" = 0 ] && [ "${#a}" -gt 1 ] && [ "${a#-}" != "$a" ] && [[ "$a" != *[[:space:]]* ]]; then
+      opt="${a#"${a%%[!-]*}"}"; opt="${opt//-/}"; opt="$(printf '%s' "$opt" | tr '[:upper:]' '[:lower:]')"
+      case "$opt" in
+        anyway) anyway=1 ;;
+        allownewwindow) ;;
+        *) chats_err "chats: unknown option $a"; chats_err "$CHATS_USAGE"; return 2 ;;
+      esac
+      continue
+    fi
+    npos=$((npos + 1))
+    if [ "$npos" = 1 ]; then target="$a"; elif [ "$npos" = 2 ]; then prompt="$a"; fi
+  done
+  if [ "$npos" -lt 1 ] || [ "$npos" -gt 2 ] || [ -z "${target//[[:space:]]/}" ]; then
+    chats_err 'chats: open takes a folder or project name and at most one prompt (quote the prompt as one argument)'
+    chats_err "$CHATS_USAGE"
+    return 2
+  fi
+  if ! chats_resolve_folder "$target"; then chats_err "chats: not opening a chat: $REPLY"; return 1; fi
+  folder="$REPLY"; key="$folder"
+  chats_context
+  # A chat open in the folder: the same path, or the same folder once links are resolved.
+  tphys="$(cd -P -- "$folder" 2>/dev/null && pwd)"
+  local here=()
+  for i in ${RD_ORDER[@]+"${RD_ORDER[@]}"}; do
+    [ "${CH_OPEN[i]}" = 1 ] || continue
+    chats_folder_key "${CR_FOLDER[i]}"
+    if [ "$REPLY" != "$key" ]; then
+      rphys="$(cd -P -- "${CR_FOLDER[i]}" 2>/dev/null && pwd)" || continue
+      [ -n "$tphys" ] && [ "$rphys" = "$tphys" ] || continue
+    fi
+    here+=("$i")
+  done
+  if [ "${#here[@]}" -gt 0 ] && [ "$anyway" = 0 ]; then
+    for i in "${here[@]}"; do chats_line "$i" open; done
+    if [ "${#here[@]}" = 1 ]; then what='a chat is'; else what="${#here[@]} chats are"; fi
+    chats_err "chats: not opening a new chat: $what open in $folder already (above)"
+    chats_err 'chats: run open again with --anyway to open a second chat there'
+    return "$CHATS_ALREADY_OPEN"
+  fi
+  if [ -z "$CH_WARP_PID" ]; then chats_err 'chats: not running in a Warp tab: open opens its tab in the Warp this runs in'; return 1; fi
+  if ! chats_harness; then
+    chats_err 'chats: cannot tell whether this runs in Claude Code or Codex (no record of this chat, and none of AI_AGENT, CLAUDECODE or CODEX_THREAD_ID is set)'
+    return 1
+  fi
+  harness="$REPLY"
+  # The caller's own entry and mode, else the harness's default.
+  if [ -n "${AGENT_MENU_ENTRY:-}" ]; then
+    if cfg_has_block "$AGENT_MENU_ENTRY"; then
+      entry="$AGENT_MENU_ENTRY"
+      if [ -n "${AGENT_MENU_MODE:-}" ]; then
+        am="$(resolve_mode "$entry" "$AGENT_MENU_MODE")" || {
+          chats_err "chats: the '$entry' block in $(menu_dir)/agents.yaml lists no mode '$AGENT_MENU_MODE'; using the block's own lines"; am=""; }
+      fi
+      line="$(agent_command "$entry" new "$am")"
+      CH_SOURCE="$(menu_dir)/agents.yaml ('$entry' block${am:+, mode '$am'}, 'new' line)"
+    else
+      chats_err "chats: no '$AGENT_MENU_ENTRY' block with a 'new' line in $(menu_dir)/agents.yaml; starting $harness's default"
+    fi
+  fi
+  if [ -z "$entry" ]; then
+    chats_default_line "$harness"; line="$REPLY"
+    cfg_has_block "$harness" && entry="$harness"
+  fi
+  printf 'chats: launch line [%s] - from %s\n' "$line" "$CH_SOURCE"
+  # The prompt as one argument, newlines collapsed to a space and trimmed, as new-warp-chat does.
+  prompt="${prompt//$'\r'/$'\n'}"
+  while [[ "$prompt" == *$'\n\n'* ]]; do prompt="${prompt//$'\n\n'/$'\n'}"; done
+  prompt="${prompt//$'\n'/ }"
+  while [[ "$prompt" == [[:space:]]* ]]; do prompt="${prompt#?}"; done
+  while [[ "$prompt" == *[[:space:]] ]]; do prompt="${prompt%?}"; done
+  [ -n "$prompt" ] && line="$line $(shell_quote "$prompt")"
+  tabdir="$(ro_tab_configs_dir)"
+  ro_tab_config "$tabdir" "" "$folder" "$entry" "$am" "$line" "$CHATS_OPEN_TAB"
+  RO_CFG_TEXT="# Warp tab config written by the chats skill: it opens one new chat and deletes itself.
+${RO_CFG_TEXT#*$'\n'}"
+  mkdir -p "$tabdir" 2>/dev/null
+  if ! ( ro_strip_agent_env; printf '%s' "$RO_CFG_TEXT" > "$RO_CFG_PATH" && ro_open_link "warp://tab_config/$RO_CFG_NAME" ); then
+    chats_err "chats: could not open the chat (tab config $RO_CFG_PATH)"
+    return 1
+  fi
+  printf 'chats: opened a new %s chat in a new tab, in %s\n' "$harness" "$folder"
+  return 0
+}
+
 # --- The commands. Each takes the arguments after its name and returns the exit code; a new
 # command is one function and one line here, plus its usage line.
 chats_main() {
@@ -332,6 +547,7 @@ chats_main() {
     help|-h|--help) printf '%s\n' "$CHATS_USAGE"; return 0 ;;
     list) chats_list "$@" ;;
     restore) chats_restore "$@" ;;
+    open) chats_open "$@" ;;
     *)
       [ -n "$cmd" ] && chats_err "chats: unknown command '$cmd'"
       chats_err "$CHATS_USAGE"

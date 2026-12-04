@@ -43,8 +43,10 @@
 #   ro_warp_running <pid> <ms>   exit 0 while that Warp process runs
 #   ro_fresh_warp                RO_WARP_*, exit 0 on a fresh start (reads the state itself)
 #   ro_enter_lock <pid> <ms>     exit 0 for the one tab that restores
-#   ro_tab_config <dir> <id> <folder> <entry> <mode> <line>
-#                                RO_CFG_NAME, RO_CFG_PATH, RO_CFG_COMMAND, RO_CFG_TEXT
+#   ro_tab_config <dir> <id> <folder> <entry> <mode> <line> [<name>]
+#                                RO_CFG_NAME, RO_CFG_PATH, RO_CFG_COMMAND, RO_CFG_TEXT; the
+#                                config is named <name> when given (the chats skill's open),
+#                                else agent-menu-reopen-<id>
 #   ro_open_link <link>
 #   ro_start_restore <scripts dir>
 #                                the whole restore; exit 0 with RO_DIR, RO_LINE, RO_ENTRY,
@@ -231,7 +233,7 @@ ro_clear_old_locks() {
 ro_toml() { local s="${1//\\/\\\\}"; printf '"%s"' "${s//\"/\\\"}"; }
 ro_tab_config() {
   local dir="$1" id="$2" folder="$3" entry="$4" mode="$5" line="$6" title
-  RO_CFG_NAME="$RO_PREFIX$id"
+  RO_CFG_NAME="${7:-$RO_PREFIX$id}"
   RO_CFG_PATH="$dir/$RO_CFG_NAME.toml"
   RO_CFG_COMMAND="rm -f -- $(shell_quote "$RO_CFG_PATH"); cd -- $(shell_quote "$folder") && export AGENT_MENU_ENTRY=$(shell_quote "$entry") AGENT_MENU_MODE=$(shell_quote "$mode") && $line; unset AGENT_MENU_ENTRY AGENT_MENU_MODE"
   title="${folder%/}"; title="${title##*/}"; [ -n "$title" ] || title="$folder"
