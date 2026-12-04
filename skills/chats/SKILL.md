@@ -102,7 +102,7 @@ When the user wants a new chat in a project or folder, run
    a second chat there. Only on their yes, run the same command again with
    `--anyway`. Never add `--anyway` on your own.
 4. A folder or project that does not exist is refused (exit 1) with the reason,
-   and with project names close to the one given: offer those.
+   and with the project names that contain the name given: offer those.
 5. You cannot see the tab: ask the user what opened.
 
 ## When a tab opens in a new Warp window (Windows)
