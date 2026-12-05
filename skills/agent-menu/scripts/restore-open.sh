@@ -22,7 +22,10 @@
 #
 # THE RESTORE. restore-due.sh, run once with --prune, picks the due chats and tidies the record
 # on the same verdicts, and with --log first appends them to restore-log.txt (the last 10
-# restores kept); with no restore-state.txt yet (the first restore after setup) it also
+# restores kept), and the restore then adds a line for each of its own steps to that block
+# (ro_log: the lock probe, the path, each chat sent by link or handed to this tab, the split
+# path's waits and re-probes, and what was stamped); with no restore-state.txt yet (the first
+# restore after setup) it also
 # gets --latest-only, so only the Warp that closed last comes back. Each chat it reopens is
 # stamped into the current Warp (rd_stamp_reopen: warp_pid, warp_start, last_start now,
 # last_start_source `reopen`): a tab after its link opened, the first chat before it is handed
@@ -361,6 +364,29 @@ ro_wait_new_warp() {
     sleep "$RO_LOCK_POLL"
   done
 }
+# --- The restore's own lines in restore-log.txt, appended to the block restore-due just wrote
+# (so they are kept and pruned with it), one per step, the time second:
+#   probe <time> <lock name> held|not-held|cannot-tell
+#   path <time> normal|split
+#   link <time> <session id>        a chat sent by link (link-failed: it could not be opened)
+#   here <time> <session id>        the first chat, handed to this tab to run (normal path)
+#   wait <time> held warp=<pid>|held warp=unknown|not-held after <n> s   (split path)
+#   reprobe <time> held|not-held|cannot-tell   before each later link (split path)
+#   done <time> stamped=<ids or -> warp=<pid or -> recorded=<pid>
+# Session ids and process ids only, as in the rest of the log. Best effort.
+ro_log() {
+  local f t=-
+  f="$(menu_dir)/restore-log.txt"
+  [ -f "$f" ] || return 0
+  if command -v rd_now_ms > /dev/null 2>&1 && rd_now_ms 2>/dev/null; then rd_ms_iso "$REPLY"; t="$REPLY"; fi
+  printf '%s %s %s\n' "$1" "$t" "${2//[[:cntrl:]]/ }" >> "$f" 2>/dev/null
+  return 0
+}
+# The bus name the restore asks about, as the log names it (the stand-in file's name in tests).
+ro_lock_name() {
+  if [ -n "${AGENT_MENU_WARP_LOCK:-}" ]; then local f="${AGENT_MENU_WARP_LOCK//\{channel\}/Stable}"; printf '%s\n' "${f##*/}"
+  else printf '%s\n' "${RO_WARP_BUS_NAMES%% *}"; fi
+}
 # ro_split_restore <tab configs dir>: no Warp owns the name, so the first link starts a new
 # Warp. Every chat (RO_S_NAMES, RO_S_PATHS, RO_S_TEXTS, RO_S_IDS, the first chat first) goes by
 # link; after the first one the restore waits for the new Warp before the next, and asks again
@@ -368,7 +394,7 @@ ro_wait_new_warp() {
 # none does, it and every unsent chat stay due (a chat that does not come back is worse than a
 # rare second copy). This tab runs none of them.
 ro_split_restore() {
-  local i=0 sent=0 waited=0 held=1 left rc
+  local i=0 sent=0 waited=0 held=1 left rc t0 secs stamped="" wpid
   RO_NEW_PID=""
   printf 'agent-menu: reopening %s chat(s) that were open when Warp closed, all in a new tab: no running Warp owns its bus name (this Warp most likely started while an earlier one was still closing), so the first warp:// link starts a new Warp in a window of its own\n' "${#RO_S_NAMES[@]}" >&3
   mkdir -p "$1" 2>/dev/null
@@ -378,14 +404,25 @@ ro_split_restore() {
       # The Warp the chats went to must still own the name, or this link would start yet
       # another Warp.
       ro_link_lock; rc=$?
+      case "$rc" in 0) ro_log reprobe held ;; 1) ro_log reprobe not-held ;; *) ro_log reprobe cannot-tell ;; esac
       if [ "$rc" = 1 ]; then
         printf 'agent-menu: the Warp the reopened chats went to no longer owns its bus name, so the other %s chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back\n' "$((${#RO_S_NAMES[@]} - i))" >&3
         break
       fi
     fi
     if printf '%s' "${RO_S_TEXTS[i]}" > "${RO_S_PATHS[i]}" && ( ro_strip_agent_env; ro_open_link "warp://tab_config/${RO_S_NAMES[i]}" ); then
+      ro_log link "${RO_S_IDS[i]}"
       sent=$((sent + 1))
-      if [ "$waited" = 0 ]; then waited=1; ro_wait_new_warp || held=0; fi
+      if [ "$waited" = 0 ]; then
+        waited=1
+        t0=""; rd_now_ms 2>/dev/null && t0="$REPLY"
+        ro_wait_new_warp || held=0
+        if [ "$held" = 0 ]; then
+          secs="?"; [ -n "$t0" ] && rd_now_ms 2>/dev/null && secs="$(( (REPLY - t0) / 1000 )).$(( (REPLY - t0) % 1000 / 100 ))"
+          ro_log wait "not-held after $secs s"
+        elif [ -n "$RO_NEW_PID" ]; then ro_log wait "held warp=$RO_NEW_PID"
+        else ro_log wait "held warp=unknown"; fi
+      fi
       if [ "$held" = 0 ]; then
         # No Warp confirmed the first link: its chat may not have opened, so it is not
         # stamped, and nothing more is sent. Every chat stays due.
@@ -396,9 +433,15 @@ ro_split_restore() {
       if [ -n "$RO_NEW_PID" ] && command -v rd_stamp_reopen > /dev/null 2>&1; then
         rd_stamp_reopen "${RO_S_IDS[i]}" "$RO_NEW_PID" "$RO_NEW_MS" > /dev/null 2>&1 || true
       else ro_stamp "${RO_S_IDS[i]}"; fi
-    else printf 'agent-menu: could not reopen chat %s\n' "${RO_S_IDS[i]}" >&3; fi
+      stamped="${stamped:+$stamped,}${RO_S_IDS[i]}"
+    else
+      printf 'agent-menu: could not reopen chat %s\n' "${RO_S_IDS[i]}" >&3
+      ro_log link-failed "${RO_S_IDS[i]}"
+    fi
     i=$((i + 1))
   done
+  wpid=-; [ -n "$stamped" ] && wpid="${RO_NEW_PID:-$RO_WARP_PID}"
+  ro_log done "stamped=${stamped:--} warp=$wpid recorded=${RO_NEW_PID:-$RO_WARP_PID}"
   if [ -n "$RO_NEW_PID" ]; then
     ro_write_state "$RO_NEW_PID" "$RO_NEW_START"
     printf 'agent-menu: the reopened chats are in the Warp window that started for them (Warp process %s); this tab runs none of them\n' "$RO_NEW_PID" >&3
@@ -410,7 +453,7 @@ ro_split_restore() {
 
 # --- The whole restore, run by the menu before its home screen.
 ro_start_restore() {
-  local scripts="$1" tabdir due first=1 n=0 id harness folder entry mode line
+  local scripts="$1" tabdir due first=1 n=0 id harness folder entry mode line rc stamped
   local names=() paths=() texts=() ids=()
   ro_fresh_warp || return 1
   [ -f "$scripts/restore-due.sh" ] || return 1
@@ -451,8 +494,10 @@ EOF
   [ "$n" -gt 0 ] || return 1
   # No Warp owns the bus name: the first link would start a new Warp, so every chat goes there
   # by link (ONE WINDOW above), and this tab shows the menu.
-  ro_link_lock
-  if [ "$?" = 1 ]; then
+  ro_link_lock; rc=$?
+  case "$rc" in 0) ro_log probe "$(ro_lock_name) held" ;; 1) ro_log probe "$(ro_lock_name) not-held" ;; *) ro_log probe "$(ro_lock_name) cannot-tell" ;; esac
+  if [ "$rc" = 1 ]; then ro_log path split; else ro_log path normal; fi
+  if [ "$rc" = 1 ]; then
     ro_tab_config "$tabdir" "$RO_ID" "$RO_DIR" "$RO_ENTRY" "$RO_MODE" "$RO_LINE"
     RO_S_NAMES=("$RO_CFG_NAME"); RO_S_PATHS=("$RO_CFG_PATH"); RO_S_TEXTS=("$RO_CFG_TEXT"); RO_S_IDS=("$RO_ID")
     local k=0
@@ -464,21 +509,30 @@ EOF
     return 1
   fi
   printf 'agent-menu: reopening %s chat(s) that were open when Warp closed\n' "$n" >&3
+  stamped="$RO_ID"
   if [ "${#names[@]}" -gt 0 ]; then
     mkdir -p "$tabdir" 2>/dev/null
-    (
+    # The subshell prints the ids it stamped (and nothing else) for the log's done line.
+    stamped="$stamped$(
       ro_strip_agent_env
       i=0
       while [ "$i" -lt "${#names[@]}" ]; do
         [ "$i" -gt 0 ] && sleep "$RO_DELAY"
         if printf '%s' "${texts[i]}" > "${paths[i]}" && ro_open_link "warp://tab_config/${names[i]}"; then
+          ro_log link "${ids[i]}"
           ro_stamp "${ids[i]}"
-        else printf 'agent-menu: could not reopen chat %s\n' "${ids[i]}" >&3; fi
+          printf ',%s' "${ids[i]}"
+        else
+          printf 'agent-menu: could not reopen chat %s\n' "${ids[i]}" >&3
+          ro_log link-failed "${ids[i]}"
+        fi
         i=$((i + 1))
       done
-    )
+    )"
   fi
   ro_stamp "$RO_ID"
+  ro_log here "$RO_ID"
+  ro_log done "stamped=$stamped warp=$RO_WARP_PID recorded=$RO_WARP_PID"
   return 0
 }
 # ro_stamp <session id>: the reopen stamp (restore-due.sh's rd_stamp_reopen) for the current Warp.

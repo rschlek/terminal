@@ -26,7 +26,9 @@
 
   THE RESTORE. restore-due.ps1 picks the due chats for the current Warp and prunes the record
   once, on the same verdicts; just before the prune it appends the verdicts to restore-log.txt
-  (Write-RestoreLog), the last 10 restores kept. With no restore-state.txt yet (the first
+  (Write-RestoreLog), the last 10 restores kept, and the restore then adds a line for each of
+  its own steps to that block (Add-RestoreLogLine: the lock probe, the path, each chat sent by
+  link or handed to this tab, the split path's waits and re-probes, and what was stamped). With no restore-state.txt yet (the first
   restore after setup) it brings back only the chats of the Warp that closed last
   (-LatestOnly). Chats already running are recorded under the current Warp, so they are never
   due. Each chat it reopens is stamped into the current Warp (Set-ReopenStamp: warp_pid,
@@ -367,10 +369,38 @@ function Find-NewWarp($Warp, [int64]$SinceMs) {
 }
 # Whether the first link would start a new Warp: no Warp holds the lock. In tests (a stub link
 # opener) the lock is probed only when CHATS_WARP_LOCK names one.
-function Test-LinkStartsNewWarp {
-    if ($env:AGENT_MENU_OPEN_LINK -and -not $env:CHATS_WARP_LOCK) { return $false }
-    return (-not (Test-WarpLinkLock $script:RestoreLinkChannel))
+function Test-LinkStartsNewWarp { return ((Get-RestoreProbe) -ceq 'not-held') }
+# The probe's result for the log: held, not-held, or not-probed (tests without CHATS_WARP_LOCK).
+function Get-RestoreProbe {
+    if ($env:AGENT_MENU_OPEN_LINK -and -not $env:CHATS_WARP_LOCK) { return 'not-probed' }
+    if (Test-WarpLinkLock $script:RestoreLinkChannel) { return 'held' }
+    return 'not-held'
 }
+# The lock the restore probes, as the log names it.
+function Get-RestoreLockName {
+    if ($env:CHATS_WARP_LOCK) { return $env:CHATS_WARP_LOCK.Replace('{channel}', $script:RestoreLinkChannel) }
+    return "Local\Warp$($script:RestoreLinkChannel)_SingleInstance"
+}
+
+# --- The restore's own lines in restore-log.txt, appended to the block restore-due just wrote
+# (so they are kept and pruned with it), one per step, the time second:
+#   probe <time> <lock name> held|not-held|not-probed
+#   path <time> normal|split
+#   link <time> <session id>        a chat sent by link (link-failed: it could not be opened)
+#   here <time> <session id>        the first chat, handed to this tab to run (normal path)
+#   wait <time> held warp=<pid>|held warp=unknown|not-held after <n> s   (split path)
+#   reprobe <time> held|not-held    before each later link (split path)
+#   done <time> stamped=<ids or -> warp=<pid or -> recorded=<pid>
+# Session ids and process ids only, as in the rest of the log. Best effort.
+function Add-RestoreLogLine([string]$Event, [string]$Text) {
+    try {
+        $path = Get-RestoreLogPath
+        if (-not [IO.File]::Exists($path)) { return }
+        $line = '{0} {1} {2}' -f $Event, (ConvertTo-RestoreIso (Get-NowEpochMs)), ([regex]::Replace($Text, '[\x00-\x1f]', ' '))
+        [IO.File]::AppendAllText($path, "$line`n", [Text.UTF8Encoding]::new($false))
+    } catch { }
+}
+function Format-RestoreIds($Ids) { if (@($Ids).Count -eq 0) { return '-' }; return (@($Ids) -join ',') }
 
 # --- The split restore: no Warp holds the lock, so the first link starts a new Warp. Every
 # chat goes by link, the first one first; after it, the restore waits for the new Warp to hold
@@ -392,13 +422,16 @@ function Invoke-SplitRestore($Plans, $Warp, [string]$TabDir, [switch]$DryRun) {
     Write-Host ('agent-menu: reopening {0} chat(s) that were open when Warp closed, all in a new tab: {1}' -f $Plans.Count, $why) -ForegroundColor DarkGray
     if (-not [IO.Directory]::Exists($TabDir)) { [void][IO.Directory]::CreateDirectory($TabDir) }
     $s = @{ Target = $null; Held = $true; Sent = 0; Waited = $false; Lost = $false }
+    $stamped = New-Object System.Collections.Generic.List[string]
     Invoke-WithoutAgentEnv {
         for ($i = 0; $i -lt $Plans.Count; $i++) {
             if ($s.Sent -gt 0) {
                 Start-Sleep -Milliseconds $script:ReopenDelayMs
                 # The Warp the chats went to must still hold the lock, or this link would start
                 # yet another Warp.
-                if (-not (Test-WarpLinkLock $script:RestoreLinkChannel)) {
+                $still = Test-WarpLinkLock $script:RestoreLinkChannel
+                Add-RestoreLogLine 'reprobe' $(if ($still) { 'held' } else { 'not-held' })
+                if (-not $still) {
                     $s.Lost = $true
                     Write-Host "agent-menu: the Warp the reopened chats went to no longer holds the single-instance lock, so the other $($Plans.Count - $i) chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back" -ForegroundColor Yellow
                     break
@@ -411,8 +444,10 @@ function Invoke-SplitRestore($Plans, $Warp, [string]$TabDir, [switch]$DryRun) {
                 Open-WarpLink "warp://tab_config/$($x.Plan.Name)"
             } catch {
                 Write-Host "agent-menu: could not reopen chat $($x.Chat.session_id): $($_.Exception.Message)" -ForegroundColor Yellow
+                Add-RestoreLogLine 'link-failed' $x.Chat.session_id
                 continue
             }
+            Add-RestoreLogLine 'link' $x.Chat.session_id
             $s.Sent++
             if (-not $s.Waited) {
                 # The first link sent: wait for the Warp it started to hold the lock, and find it.
@@ -425,6 +460,9 @@ function Invoke-SplitRestore($Plans, $Warp, [string]$TabDir, [switch]$DryRun) {
                     } elseif ($sw.ElapsedMilliseconds -ge $script:NewWarpWaitMs) { $s.Held = $false; break }
                     Start-Sleep -Milliseconds $script:NewWarpPollMs
                 }
+                if (-not $s.Held) { Add-RestoreLogLine 'wait' ('not-held after {0} s' -f [math]::Round($sw.ElapsedMilliseconds / 1000, 1)) }
+                elseif ($null -ne $s.Target) { Add-RestoreLogLine 'wait' "held warp=$($s.Target.Pid)" }
+                else { Add-RestoreLogLine 'wait' 'held warp=unknown' }
             }
             if (-not $s.Held) {
                 # No Warp confirmed the first link: its chat may not have opened, so it is not
@@ -435,8 +473,13 @@ function Invoke-SplitRestore($Plans, $Warp, [string]$TabDir, [switch]$DryRun) {
             $stampWarp = $Warp
             if ($null -ne $s.Target) { $stampWarp = $s.Target }
             [void](Set-ReopenStamp $x.Chat.session_id $stampWarp)
+            $stamped.Add($x.Chat.session_id)
         }
     }
+    $stampPid = '-'
+    if ($stamped.Count -gt 0) { $stampPid = $(if ($null -ne $s.Target) { $s.Target.Pid } else { $Warp.Pid }) }
+    $recorded = $(if ($null -ne $s.Target) { $s.Target.Pid } else { $Warp.Pid })
+    Add-RestoreLogLine 'done' "stamped=$(Format-RestoreIds $stamped) warp=$stampPid recorded=$recorded"
     if ($null -ne $s.Target) {
         Write-RestoreState $s.Target
         Write-Host "agent-menu: the reopened chats are in the Warp window that started for them (Warp process $($s.Target.Pid)); this tab runs none of them" -ForegroundColor Yellow
@@ -484,8 +527,14 @@ function Invoke-StartRestore($Config, [switch]$DryRun) {
     if ($plans.Count -eq 0) { return $null }
     # No Warp holds the single-instance lock: the first link would start a new Warp, so every
     # chat goes there by link (ONE WINDOW above), and this tab shows the menu.
-    if (Test-LinkStartsNewWarp) { return (Invoke-SplitRestore $plans $warp $tabDir -DryRun:$DryRun) }
+    $probe = Get-RestoreProbe
+    if (-not $DryRun) {
+        Add-RestoreLogLine 'probe' "$(Get-RestoreLockName) $probe"
+        Add-RestoreLogLine 'path' $(if ($probe -ceq 'not-held') { 'split' } else { 'normal' })
+    }
+    if ($probe -ceq 'not-held') { return (Invoke-SplitRestore $plans $warp $tabDir -DryRun:$DryRun) }
     $rest = @($plans | Select-Object -Skip 1)
+    $stamped = New-Object System.Collections.Generic.List[string]
     if ($DryRun) {
         foreach ($r in $rest) { Write-Host "agent-menu: would reopen in a new tab, in $($r.Chat.folder): $($r.Plan.Line)" }
     } else {
@@ -501,14 +550,22 @@ function Invoke-StartRestore($Config, [switch]$DryRun) {
                         Open-WarpLink "warp://tab_config/$($p.Name)"
                     } catch {
                         Write-Host "agent-menu: could not reopen chat $($rest[$i].Chat.session_id): $($_.Exception.Message)" -ForegroundColor Yellow
+                        Add-RestoreLogLine 'link-failed' $rest[$i].Chat.session_id
                         continue
                     }
+                    Add-RestoreLogLine 'link' $rest[$i].Chat.session_id
                     [void](Set-ReopenStamp $rest[$i].Chat.session_id $warp)
+                    $stamped.Add($rest[$i].Chat.session_id)
                 }
             }
         }
     }
     $first = $plans[0]
-    if (-not $DryRun) { [void](Set-ReopenStamp $first.Chat.session_id $warp) }
+    if (-not $DryRun) {
+        [void](Set-ReopenStamp $first.Chat.session_id $warp)
+        $stamped.Insert(0, $first.Chat.session_id)
+        Add-RestoreLogLine 'here' $first.Chat.session_id
+        Add-RestoreLogLine 'done' "stamped=$(Format-RestoreIds $stamped) warp=$($warp.Pid) recorded=$($warp.Pid)"
+    }
     return @{ Dir = $first.Chat.folder; Line = $first.Plan.Line; Entry = $first.Chat.entry; Mode = "$($first.Chat.mode)"; Id = $first.Chat.session_id }
 }

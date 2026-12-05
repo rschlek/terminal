@@ -661,8 +661,26 @@ opened after Warp starts.
   SessionStart would do. A Codex chat sends that SessionStart only with its first prompt,
   so without the stamp a reopened Codex chat closed before any prompt would look like part
   of the old Warp. A link that could not be opened stamps nothing, so that chat stays due.
-- **The log.** restore-due runs with `-Log`, so each restore leaves its verdicts in
-  `restore-log.txt`.
+- **The log.** restore-due runs with `-Log` (the menu always passes it), so each restore
+  leaves its verdicts in `restore-log.txt`: a `restore <time> warp <pid>` line, then one
+  tab-indented line per record. The restore then adds one line per step of its own to that
+  block, `<step> <time> <what>`, so the log says which path ran:
+  `probe <time> <lock name> held|not-held|not-probed` (bash: `cannot-tell` for not probed),
+  `path <time> normal|split`, `link <time> <session id>` for each chat sent by link
+  (`link-failed` when the link could not be opened), `here <time> <session id>` for the
+  first chat handed to the menu's tab (normal path), on the split path
+  `wait <time> held warp=<pid>|held warp=unknown|not-held after <n> s` after the first link
+  and `reprobe <time> held|not-held` before each later one, and last
+  `done <time> stamped=<ids or -> warp=<pid or -> recorded=<pid>`: the chats stamped, the
+  Warp they were stamped into, and the Warp stored in `restore-state.txt`. Session ids and
+  process ids only, as in the verdict lines. `-NoLaunch` writes none of it.
+- **The lock file.** `restore-<warp pid>-<start ms>.lock` (holding the pid of the menu that
+  won it) is kept on purpose for as long as that Warp runs: it is what makes a second menu
+  tab of the same Warp lose the race, also in the moment before `restore-state.txt` names
+  that Warp, and after a split restore has stored the new Warp there instead. The next
+  restore, at the next fresh Warp start, deletes every lock but its own (`Clear-OldRestoreLocks`,
+  `ro_clear_old_locks`), so at most the current Warp's lock stays, plus one from a Warp that
+  never had a menu tab, until a later restore.
 - **What stays.** A chat already running is under the current Warp and never due. A
   chat whose folder is gone, or whose entry is gone from `agents.yaml`, is left out with
   a message. The prune keeps every due chat's record (it only clears its end), so a chat
