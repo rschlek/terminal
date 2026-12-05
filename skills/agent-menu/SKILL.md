@@ -43,7 +43,12 @@ out), and a top-level `start_in: projects_root` adds a last entry, a fresh
 session in the projects root, after Home, Resume and Project..., and opens
 Resume there too, since an agent's resume list shows only the sessions of the
 folder it opens in; the list can be widened to all folders from inside it.
-Setup never rewrites an existing config, so add either by hand.
+A top-level `home_folder: <path>` (for example `~/chats`) makes Home, and
+Resume with `start_in: home`, start in that folder instead of the home folder,
+creating it if missing: Claude Code does not keep folder trust given in the
+home folder itself, so chats started there ask for it on every launch. Unset,
+the menu uses the home folder as before.
+Setup never rewrites an existing config, so add these by hand.
 
 An agent block may also list modes (`mode: <name>` lines, with
 `<name>.new`, `<name>.resume`, `<name>.sessions` and so on overriding the

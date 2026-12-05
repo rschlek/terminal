@@ -21,6 +21,10 @@
   projects_root, a path: surrounding quotes are removed and a leading ~ expands.
   The optional top-level start_in (home | projects_root, default home) adds a
   Projects root entry and picks the folder Resume opens in; see Get-HomeEntries.
+  The optional top-level home_folder, a path read like projects_root (a relative
+  one taken under the home folder), is the folder the menu treats as home: Home
+  starts there, and so does Resume with start_in home. Unset, it is the user's
+  home folder; a missing folder is created. See Get-MenuHome.
 
   `{args}` in a block's command lines is replaced by the block's `args` value;
   when args is empty the placeholder and the spaces before it are removed, so
@@ -108,6 +112,35 @@ function Get-ProjectsRoot($Config) {
     return (ConvertTo-ConfigPath $Config.Top['projects_root'])
 }
 
+# --- The menu's home folder: where Home starts a fresh chat, and Resume opens without
+# `start_in: projects_root`. The optional top-level home_folder names it; unset or empty,
+# it is the user's home folder ($HOME). The value is a path: quotes removed, a leading ~
+# (~/ or ~\) expanded, a relative path taken under $HOME, either separator accepted.
+# ConvertTo-HomeFolderPath only works out the path; Get-MenuHome also creates the folder
+# when it is missing, and falls back to $HOME, with a message, when it cannot.
+function ConvertTo-HomeFolderPath([string]$Value) {
+    $v = ConvertTo-ConfigPath $Value
+    if ($v -eq '') { return $HOME }
+    if (-not [IO.Path]::IsPathRooted($v)) { $v = Join-Path $HOME $v }
+    try { $v = [IO.Path]::GetFullPath($v) } catch { }
+    $rootLen = 0
+    try { $rootLen = ([IO.Path]::GetPathRoot($v)).Length } catch { }
+    if ($v.Length -gt $rootLen) { $v = $v.TrimEnd('\', '/') }
+    return $v
+}
+function Get-MenuHome($Config) {
+    if ($null -eq $Config -or -not $Config.Top.ContainsKey('home_folder') -or "$($Config.Top['home_folder'])".Trim() -eq '') { return $HOME }
+    $dir = ConvertTo-HomeFolderPath $Config.Top['home_folder']
+    if (Test-Path -LiteralPath $dir -PathType Container) { return $dir }
+    try {
+        [void][IO.Directory]::CreateDirectory($dir)
+        return $dir
+    } catch {
+        Write-Host "agent-menu: could not create the home_folder $dir ($($_.Exception.Message)); starting in $HOME instead" -ForegroundColor Yellow
+        return $HOME
+    }
+}
+
 # --- Modes. The block's `mode:` lines in order (an empty list when it has none).
 function Get-AgentModes($Config, [string]$Agent) {
     $list = @()
@@ -178,26 +211,28 @@ function Resolve-AgentMode($Config, [string]$Agent, [string]$Name) {
 }
 
 # --- The home screen's entries, in order, as @{ Key; Dir }. Without `start_in:
-# projects_root` the menu is home, resume, project, with resume in the home folder.
-# With the key set and an existing projects root it is home, resume, project, root (a
-# fresh session in the projects root), and resume opens in the projects root too, where
-# those sessions were started. Home comes first either way, so it is the one selected
-# when the menu opens.
+# projects_root` the menu is home, resume, project, with resume in the menu's home folder
+# (Get-MenuHome: home_folder when set, else $HOME). With the key set and an existing
+# projects root it is home, resume, project, root (a fresh session in the projects root),
+# and resume opens in the projects root too, where those sessions were started. Home runs
+# in the menu's home folder either way, and comes first, so it is the one selected when
+# the menu opens.
 function Get-HomeEntries($Config) {
     $root = Get-ProjectsRoot $Config
+    $menuHome = Get-MenuHome $Config
     $startIn = ''
     if ($null -ne $Config -and $Config.Top.ContainsKey('start_in')) { $startIn = $Config.Top['start_in'].Trim() }
     if ($startIn -eq 'projects_root' -and $root -and (Test-Path -LiteralPath $root -PathType Container)) {
         $entries = @(
-            @{ Key = 'home'; Dir = $HOME },
+            @{ Key = 'home'; Dir = $menuHome },
             @{ Key = 'resume'; Dir = $root },
             @{ Key = 'project'; Dir = $root },
             @{ Key = 'root'; Dir = $root }
         )
     } else {
         $entries = @(
-            @{ Key = 'home'; Dir = $HOME },
-            @{ Key = 'resume'; Dir = $HOME },
+            @{ Key = 'home'; Dir = $menuHome },
+            @{ Key = 'resume'; Dir = $menuHome },
             @{ Key = 'project'; Dir = $root }
         )
     }

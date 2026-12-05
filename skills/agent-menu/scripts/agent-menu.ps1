@@ -12,9 +12,10 @@
   Esc on the home screen returns to a plain prompt without launching anything.
 
   Home screen (Up/Down, Enter, Esc):
-    Home        the agent's `new` line, in the home folder; selected when the
+    Home        the agent's `new` line, in the home folder (the config's
+                `home_folder` when set, created if missing); selected when the
                 menu opens
-    Resume      the agent's `resume_all` line (else `resume`), in the home folder
+    Resume      the agent's `resume_all` line (else `resume`), in that same folder
                 (in projects_root with `start_in: projects_root`, below); for an
                 agent with a session list (below), the list of past chats instead
     Project...  the project view below
@@ -311,7 +312,7 @@ function Show-HomeMenu {
             $menuItems = @(foreach ($e in $homeEntries) {
                 switch ($e.Key) {
                     'root'    { @{ Key = 'root';    Label = 'Projects root'; Note = "fresh session in $root" } }
-                    'home'    { @{ Key = 'home';    Label = 'Home';          Note = "fresh session in $HOME" } }
+                    'home'    { @{ Key = 'home';    Label = 'Home';          Note = "fresh session in $($e.Dir)" } }
                     'project' { @{ Key = 'project'; Label = 'Project...';    Note = $projectNote } }
                     'resume'  {
                         if ($sessionKind) { @{ Key = 'resume'; Label = 'Resume'; Note = "past $Agent chats from every folder, newest first" } }
@@ -495,7 +496,7 @@ while ($true) {
     $pick = Show-HomeMenu
     if ($null -eq $pick) { Receive-GoneSweep $goneSweep; return }
     if ($pick -eq 'root') { $launchDir = $root; $launchMode = 'new'; break }
-    if ($pick -eq 'home') { $launchDir = $HOME; $launchMode = 'new'; break }
+    if ($pick -eq 'home') { $launchDir = ($homeEntries | Where-Object { $_.Key -eq 'home' }).Dir; $launchMode = 'new'; break }
     if ($pick -eq 'resume' -and $sessionKind) {
         # The "(open)" marks, read once per Resume while the session store is read.
         $openStart = Start-OpenChatIds

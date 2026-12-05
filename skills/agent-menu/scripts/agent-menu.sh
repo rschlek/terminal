@@ -26,10 +26,11 @@
 #                                            `(open) ` before the title of a chat open in another
 #                                            tab (nothing when the agent's list is off)
 #
-# Home screen: Home (`new` in $HOME, selected when the menu opens), Resume (`resume_all`,
-# else `resume`, in $HOME), Project... (the project view). With `start_in: projects_root`
-# and an existing projects root, Resume opens in projects_root instead of $HOME and a last
-# entry, Projects root (`new` in projects_root), is added. Project view: folders
+# Home screen: Home (`new` in the home folder, selected when the menu opens), Resume
+# (`resume_all`, else `resume`, in the home folder), Project... (the project view). The home
+# folder is $HOME, or the top-level `home_folder` when set (created if missing). With
+# `start_in: projects_root` and an existing projects root, Resume opens in projects_root
+# instead and a last entry, Projects root (`new` in projects_root), is added. Project view: folders
 # directly under projects_root, recently opened first; type to filter, Up/Down, Enter = new there, Tab toggles resume, Esc = back.
 # When the agent's block has a `new_project` line, a pinned first row `+ new project` (new
 # mode only, never filtered out) runs that line in projects_root and records nothing.
@@ -212,20 +213,50 @@ projects_root() {
   printf '%s\n' "$v"
 }
 
+# The menu's home folder: where Home starts a fresh chat, and Resume opens without
+# `start_in: projects_root`. The optional top-level home_folder names it; unset or empty, it
+# is $HOME. The value is a path: quotes stripped, a leading ~ expanded, a relative path taken
+# under $HOME, a trailing / dropped. home_folder_path only works out the path; menu_home also
+# creates the folder when it is missing, and falls back to $HOME, with a message on stderr,
+# when it cannot. The menu works it out once (MENU_HOME) before the home screen.
+home_folder_path() {
+  local v
+  v="$(cfg_get "" home_folder)" || v=""
+  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+  case "$v" in
+    '') printf '%s\n' "$HOME"; return 0 ;;
+    '~') v="$HOME" ;;
+    '~/'*) v="$HOME/${v#\~/}" ;;
+    /*) ;;
+    *) v="$HOME/$v" ;;
+  esac
+  while [ "${#v}" -gt 1 ] && [ "${v%/}" != "$v" ]; do v="${v%/}"; done
+  printf '%s\n' "$v"
+}
+menu_home() {
+  local dir
+  dir="$(home_folder_path)"
+  if [ -d "$dir" ] || mkdir -p -- "$dir" 2>/dev/null; then printf '%s\n' "$dir"; return 0; fi
+  echo "agent-menu: could not create the home_folder $dir; starting in $HOME instead" >&2
+  printf '%s\n' "$HOME"
+}
+
 # home_entries: the home screen's entries in order, one `key TAB folder` line each.
-# Without `start_in: projects_root` the menu is home, resume, project, with resume in
-# $HOME. With the key set and an existing projects root it is home, resume, project, root
-# (a fresh session in the projects root), and resume opens in the projects root too, where
-# those sessions were started. Home comes first either way, so it is the one selected when
+# Without `start_in: projects_root` the menu is home, resume, project, with resume in the
+# menu's home folder (menu_home: home_folder when set, else $HOME). With the key set and an
+# existing projects root it is home, resume, project, root (a fresh session in the projects
+# root), and resume opens in the projects root too, where those sessions were started. Home
+# runs in the menu's home folder either way, and comes first, so it is the one selected when
 # the menu opens.
 home_entries() {
-  local root start
+  local root start home_dir
   root="$(projects_root)"
+  home_dir="${MENU_HOME:-$(menu_home)}"
   start="$(cfg_get "" start_in)" || start=""
   if [ "$start" = projects_root ] && [ -n "$root" ] && [ -d "$root" ]; then
-    printf 'home\t%s\nresume\t%s\nproject\t%s\nroot\t%s\n' "$HOME" "$root" "$root" "$root"
+    printf 'home\t%s\nresume\t%s\nproject\t%s\nroot\t%s\n' "$home_dir" "$root" "$root" "$root"
   else
-    printf 'home\t%s\nresume\t%s\nproject\t%s\n' "$HOME" "$HOME" "$root"
+    printf 'home\t%s\nresume\t%s\nproject\t%s\n' "$home_dir" "$home_dir" "$root"
   fi
 }
 
@@ -807,7 +838,7 @@ home_menu() {
     keys+=("${line%%	*}")
     case "${line%%	*}" in
       root) labels+=("Projects root"); notes+=("fresh session in $ROOT") ;;
-      home) labels+=("Home"); notes+=("fresh session in $HOME") ;;
+      home) labels+=("Home"); notes+=("fresh session in ${line#*	}") ;;
       project) labels+=("Project..."); notes+=("$note_p") ;;
       resume)
         labels+=("Resume"); notes+=("${line#*	}") ;;
@@ -1048,6 +1079,8 @@ main() {
   if [ -z "${AGENT_MENU_REFRESHED:-}" ] && refresh_menu "$self_dir" 2>/dev/null; then
     AGENT_MENU_REFRESHED=1 exec bash "$self_dir/agent-menu.sh" "$@"
   fi
+  # The menu's home folder, worked out once below (home_entries works it out itself until then).
+  MENU_HOME=""
   # --mode <name> first: use that mode instead of the remembered one (not saved).
   local mode_arg="" agent_arg=""
   if [ "${1:-}" = --mode ]; then
@@ -1107,6 +1140,7 @@ EOF
   if [ ! -f "$CONFIG" ]; then echo "agent-menu: no config at $CONFIG - run the agent-menu setup" >&2; return 1; fi
   if ! cfg_has_block "$AGENT"; then echo "agent-menu: $CONFIG has no '$AGENT' block" >&2; return 1; fi
   ROOT="$(projects_root)"
+  MENU_HOME="$(menu_home)"
   AGENT_MODES="$(agent_modes "$AGENT")"
   MODE_COUNT=0; [ -n "$AGENT_MODES" ] && MODE_COUNT="$(printf '%s\n' "$AGENT_MODES" | grep -c .)"
   if [ "$MODE_COUNT" -gt 1 ]; then MODE_KEY_HOME="M mode   "; MODE_KEY_PICK="Shift+M mode   "; fi
@@ -1141,7 +1175,7 @@ EOF
     case "$PICK" in
       '') return 0 ;;
       root) dir="$ROOT"; mode=new; break ;;
-      home) dir="$HOME"; mode=new; break ;;
+      home) dir="$(home_entries | sed -n 's/^home	//p')"; mode=new; break ;;
       resume)
         if [ -n "$SESSION_KIND" ]; then
           load_sessions
