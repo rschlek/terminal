@@ -7,6 +7,7 @@
 .DESCRIPTION
       chats.ps1 list
       chats.ps1 restore [<session id>] [--dry-run] [--allow-new-window]
+      chats.ps1 open <folder or project> [<first prompt>] [--anyway] [--allow-new-window]
       chats.ps1 help
 
   It reads the agent menu's open-chat record (open-chats\ in the agent-menu folder) through
@@ -62,6 +63,29 @@
          program runs beside this one (the link would reach whichever holds the lock).
          --allow-new-window opens the tabs anyway.
 
+  open   Starts a NEW chat of the calling harness in a new tab of the running Warp window, in
+         a folder: a path (relative to the current folder; ~ is the home folder), or a
+         project name, a folder directly under the agent menu's projects root as its Project
+         list shows them (agent-config's Get-ProjectList; a plain name is looked up there
+         first, matched exactly, else ignoring case). The optional prompt, one argument,
+         becomes the chat's first prompt. An argument that starts with - and holds no space is
+         an option; -- ends the options.
+         The chat gets the caller's setup: the agents.yaml entry and mode in the caller's
+         AGENT_MENU_ENTRY and AGENT_MENU_MODE, launched with that entry's `new` line (the
+         mode's own when it sets one); without an entry, the harness's default (agents.yaml's
+         claude or codex block, else Warp's standing tab config, else the bare command). The
+         harness is the calling chat's: its record's harness when it is in the record, else
+         Warp's AI_AGENT, else CLAUDECODE (Claude Code) or CODEX_THREAD_ID (Codex).
+         The tab comes from the new-warp-chat launcher (..\..\new-warp-chat\scripts), which
+         writes the self-deleting tab config, bakes the prompt in, and opens the link with
+         the CLAUDE* and ANTHROPIC* variables removed.
+         A chat already open in that folder (open as list decides it, this chat included)
+         stops it: it prints that chat's list line (state, harness, session id, folder,
+         title) on stdout and says on stderr that --anyway opens a second one, and opens
+         nothing. It refuses outside a Warp tab, and when the link would not reach this Warp
+         (the check above) unless --allow-new-window. Exit 0 opened, 1 refused, 2 bad
+         arguments, 3 a chat is already open there.
+
   help   This usage. Exit 0.
 
   Environment (tests only), besides the agent menu's own (AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR,
@@ -77,6 +101,7 @@
 $script:ChatsArgv = @($args)
 $script:ChatsSelf = $PSCommandPath
 $script:ChatsMenuScripts = [IO.Path]::GetFullPath([IO.Path]::Combine($PSScriptRoot, '..', '..', 'agent-menu', 'scripts'))
+$script:ChatsLauncher = [IO.Path]::GetFullPath([IO.Path]::Combine($PSScriptRoot, '..', '..', 'new-warp-chat', 'scripts', 'new-warp-chat.ps1'))
 
 # --- Output. Run as its own process (powershell.exe -File <this script>), the lines are
 # written as UTF-8 bytes with LF line ends, since PowerShell would encode them in the
@@ -107,6 +132,7 @@ function Write-ChatsLine([string]$Text, [switch]$Err) {
 $script:ChatsUsage = @(
     'usage: chats.ps1 list',
     '       chats.ps1 restore [<session id>] [--dry-run] [--allow-new-window]',
+    '       chats.ps1 open <folder or project> [<first prompt>] [--anyway] [--allow-new-window]',
     '       chats.ps1 help'
 )
 
@@ -253,6 +279,14 @@ function Get-ChatTitle($Config, $Rec) {
 
 function Get-ChatsConfig { return (Read-AgentConfig (Join-Path (Get-AgentMenuDir) 'agents.yaml')) }
 
+# One chat's list line: <state> TAB <harness> TAB <session id> TAB <folder> TAB <title>.
+function Format-ChatsLine($Config, $Rec, [string]$State) {
+    $title = Get-ChatTitle $Config $Rec
+    if ($Rec.chats_resumed) { $title = "(record not updated) $title" }
+    if ($Rec.chats_self) { $title = "(this chat) $title" }
+    return ("{0}`t{1}`t{2}`t{3}`t{4}" -f $State, $Rec.harness, $Rec.session_id, $Rec.folder, $title)
+}
+
 # --- list
 function Invoke-ChatsList([string[]]$Rest) {
     if ($Rest.Count -gt 0) { Write-ChatsLine "chats: list takes no arguments" -Err; foreach ($u in $script:ChatsUsage) { Write-ChatsLine $u -Err }; return 2 }
@@ -268,10 +302,7 @@ function Invoke-ChatsList([string[]]$Rest) {
     foreach ($state in 'open', 'due') {
         foreach ($r in $ctx.Records) {
             if ($r.chats_state -cne $state) { continue }
-            $title = Get-ChatTitle $config $r
-            if ($r.chats_resumed) { $title = "(record not updated) $title" }
-            if ($r.chats_self) { $title = "(this chat) $title" }
-            Write-ChatsLine ("{0}`t{1}`t{2}`t{3}`t{4}" -f $state, $r.harness, $r.session_id, $r.folder, $title)
+            Write-ChatsLine (Format-ChatsLine $config $r $state)
             $n++
         }
     }
@@ -441,12 +472,149 @@ function Invoke-ChatsRestore([string[]]$Rest) {
     return 0
 }
 
+# --- open
+$script:ChatsOpenTab = 'chats-open'     # the launcher's tab name: its self-deleting config's name
+$script:ChatsAlreadyOpen = 3            # the exit code when a chat is open in the folder already
+
+# A folder as typed, made comparable: forward slashes as backslashes, no trailing one (but
+# the root's).
+function ConvertTo-ChatsFolderKey([string]$Path) {
+    $p = "$Path".Replace('/', '\')
+    if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
+    return $p
+}
+
+# The folder an `open` argument names, @{ Path } or @{ Error }. A plain name (no separator,
+# drive, ~, . or ..) is looked up first among the projects of the menu's Project list (the
+# folders directly under projects_root, agent-config's Get-ProjectList): exactly, else
+# ignoring case. Otherwise, or when no project has that name, it is a path, relative to the
+# current folder, a leading ~ the home folder.
+function Resolve-ChatsFolder($Config, [string]$Arg) {
+    $root = Get-ProjectsRoot $Config
+    $plain = ($Arg -notmatch '[\\/:]') -and ($Arg -cne '.') -and ($Arg -cne '..') -and -not $Arg.StartsWith('~')
+    $rows = @()
+    if ($plain -and $root) {
+        $rows = Get-ProjectList $root      # one array (the function returns it whole)
+        $hit = @($rows | Where-Object { $_.Name -ceq $Arg })
+        if ($hit.Count -eq 0) { $hit = @($rows | Where-Object { $_.Name -ieq $Arg }) }
+        if ($hit.Count -eq 1) { return @{ Path = (ConvertTo-ChatsFolderKey $hit[0].Path) } }
+        if ($hit.Count -gt 1) { return @{ Error = "'$Arg' matches more than one project under ${root}: $(($hit | ForEach-Object { $_.Name }) -join ', ')" } }
+    }
+    $full = $null
+    try { $full = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, (ConvertTo-ConfigPath $Arg))) } catch { $full = $null }
+    if ($null -ne $full -and [IO.Directory]::Exists($full)) { return @{ Path = (ConvertTo-ChatsFolderKey $full) } }
+    $shown = if ($null -ne $full) { $full } else { $Arg }
+    if (-not $plain) { return @{ Error = "there is no folder $shown" } }
+    if (-not $root) { return @{ Error = "there is no folder $shown, and agents.yaml sets no projects_root to look the name up in" } }
+    $near = @($rows | Where-Object { $_.Name.IndexOf($Arg, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.Name })
+    $msg = "no project is named '$Arg' under the projects root $root, and there is no folder $shown"
+    if ($near.Count -gt 0) { $msg += "; projects with that in their name: $($near -join ', ')" }
+    return @{ Error = $msg }
+}
+
+# The harness the calling chat runs in, 'claude' or 'codex', or $null: its own record when the
+# record has it, else Warp's per-pane AI_AGENT, else the harness's own variables (CLAUDECODE
+# for Claude Code, CODEX_THREAD_ID for Codex).
+function Get-ChatsHarness($Records) {
+    foreach ($r in $Records) {
+        if ($r.chats_self -and ($r.harness -ceq 'claude' -or $r.harness -ceq 'codex')) { return $r.harness }
+    }
+    $agent = "$env:AI_AGENT".ToLowerInvariant()
+    if ($agent.StartsWith('claude')) { return 'claude' }
+    if ($agent.StartsWith('codex')) { return 'codex' }
+    if ($env:CLAUDECODE) { return 'claude' }
+    if ($env:CODEX_THREAD_ID) { return 'codex' }
+    return $null
+}
+
+function Invoke-ChatsOpen([string[]]$Rest) {
+    $pos = @(); $anyway = $false; $allowNewWindow = $false; $optionsDone = $false
+    foreach ($a in $Rest) {
+        if (-not $optionsDone -and $a -ceq '--') { $optionsDone = $true; continue }
+        if (-not $optionsDone -and $a.Length -gt 1 -and $a.StartsWith('-') -and $a -notmatch '\s') {
+            $opt = ($a -replace '^-+', '' -replace '-', '').ToLowerInvariant()
+            if ($opt -eq 'anyway') { $anyway = $true; continue }
+            if ($opt -eq 'allownewwindow') { $allowNewWindow = $true; continue }
+            Write-ChatsLine "chats: unknown option $a" -Err; foreach ($u in $script:ChatsUsage) { Write-ChatsLine $u -Err }; return 2
+        }
+        $pos += $a
+    }
+    if ($pos.Count -lt 1 -or $pos.Count -gt 2 -or "$($pos[0])".Trim() -eq '') {
+        Write-ChatsLine 'chats: open takes a folder or project name and at most one prompt (quote the prompt as one argument)' -Err
+        foreach ($u in $script:ChatsUsage) { Write-ChatsLine $u -Err }
+        return 2
+    }
+    $prompt = if ($pos.Count -gt 1) { [string]$pos[1] } else { '' }
+    $config = Get-ChatsConfig
+    $where = Resolve-ChatsFolder $config ([string]$pos[0])
+    if ($where.Error) { Write-ChatsLine "chats: not opening a chat: $($where.Error)" -Err; return 1 }
+    $folder = $where.Path
+    $ctx = Get-ChatsContext
+    $key = ConvertTo-ChatsFolderKey $folder
+    $here = @($ctx.Records | Where-Object { $_.chats_open -and ((ConvertTo-ChatsFolderKey $_.folder) -ieq $key) })
+    if ($here.Count -gt 0 -and -not $anyway) {
+        foreach ($r in $here) { Write-ChatsLine (Format-ChatsLine $config $r 'open') }
+        $what = if ($here.Count -eq 1) { 'a chat is' } else { "$($here.Count) chats are" }
+        Write-ChatsLine "chats: not opening a new chat: $what open in $folder already (above)" -Err
+        Write-ChatsLine 'chats: run open again with --anyway to open a second chat there' -Err
+        return $script:ChatsAlreadyOpen
+    }
+    if ($null -eq $ctx.Warp) {
+        Write-ChatsLine 'chats: not running in a Warp tab: open opens its tab in the Warp this runs in' -Err
+        return 1
+    }
+    $harness = Get-ChatsHarness $ctx.Records
+    if ($null -eq $harness) {
+        Write-ChatsLine 'chats: cannot tell whether this runs in Claude Code or Codex (no record of this chat, and none of AI_AGENT, CLAUDECODE or CODEX_THREAD_ID is set)' -Err
+        return 1
+    }
+    if (-not [IO.File]::Exists($script:ChatsLauncher)) {
+        Write-ChatsLine "chats: the new-warp-chat launcher is missing: $($script:ChatsLauncher)" -Err
+        return 1
+    }
+    $problem = Get-WarpLinkProblem $ctx.Warp
+    if ($null -ne $problem -and -not $allowNewWindow) {
+        Write-ChatsLine "chats: not opening a tab: $problem" -Err
+        Write-ChatsLine 'chats: quit Warp fully and start it again, then open; or pass --allow-new-window to open the tab anyway' -Err
+        return 1
+    }
+    # The caller's own entry and mode; without an entry the launcher resolves the harness's
+    # default.
+    $launch = @{ TabName = $script:ChatsOpenTab; LaunchCmd = $harness; StartIn = $folder }
+    $entry = "$env:AGENT_MENU_ENTRY".Trim()
+    if ($entry) {
+        $launch.Entry = $entry
+        $mode = "$env:AGENT_MENU_MODE".Trim()
+        if ($mode) { $launch.Mode = $mode }
+    }
+    $seed = $null
+    if ($prompt.Trim() -ne '') {
+        $seed = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'chats-open-' + [guid]::NewGuid().ToString('N') + '.txt')
+        [IO.File]::WriteAllText($seed, $prompt, [Text.UTF8Encoding]::new($false))
+        $launch.SeedFile = $seed
+    }
+    try {
+        foreach ($o in @(& $script:ChatsLauncher @launch 3>&1)) {
+            if ($o -is [Management.Automation.WarningRecord]) { Write-ChatsLine "chats: $($o.Message)" -Err }
+            else { Write-ChatsLine "$o" }
+        }
+    } catch {
+        Write-ChatsLine "chats: could not open the chat: $($_.Exception.Message)" -Err
+        return 1
+    } finally {
+        if ($null -ne $seed -and [IO.File]::Exists($seed)) { try { [IO.File]::Delete($seed) } catch { } }
+    }
+    Write-ChatsLine "chats: opened a new $harness chat in a new tab, in $folder"
+    return 0
+}
+
 # --- The commands. Each takes the arguments after its name and returns the exit code; a new
 # command is one function and one line here, plus its usage line.
 $script:ChatsFailed = 0
 $script:ChatsCommands = @{
     'list'    = { param($Rest) Invoke-ChatsList $Rest }
     'restore' = { param($Rest) Invoke-ChatsRestore $Rest }
+    'open'    = { param($Rest) Invoke-ChatsOpen $Rest }
 }
 $command = ''
 if ($script:ChatsArgv.Count -gt 0) { $command = "$($script:ChatsArgv[0])" }

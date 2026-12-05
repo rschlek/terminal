@@ -42,9 +42,31 @@
   it runs the command, for any CLI; without it the tab opens where Warp puts
   it (the current tab's folder).
 
-  The tab sets AGENT_MENU_ENTRY to the agents.yaml block it launches from (the
-  <LaunchCmd> block, when the config has one; cleared otherwise) and clears
-  AGENT_MENU_MODE, for the open-chat record's SessionStart hook.
+  -Entry <block> [-Mode <mode>] launches from that agents.yaml block instead of
+  the <LaunchCmd> block, as the agent menu would: its `new` line (`resume` with
+  -Resume), the mode's own line when the mode sets one, used WHOLE - its command
+  included, since a block need not be named after the command it runs (an
+  entry for a second account may run a wrapper). A mode the block does not list
+  is dropped with a warning; with no config, no such block or no such line the
+  launcher warns and resolves <LaunchCmd> as without -Entry. Explicit
+  -LaunchArgs still wins over it. The chats skill's `open` passes the calling
+  chat's entry and mode this way.
+
+  The tab sets AGENT_MENU_ENTRY and AGENT_MENU_MODE for the open-chat record's
+  SessionStart hook: the -Entry block and mode when that block's line was used;
+  otherwise the <LaunchCmd> block (when the config has one; cleared otherwise)
+  and no mode.
+
+  The link goes out with every CLAUDE* and ANTHROPIC* variable removed from this
+  process and put back afterwards (Invoke-WithoutAgentEnv from the agent menu's
+  restore-open.ps1, shared with the menu's restore and the chats skill). The
+  strip is defensive: a running Warp builds the new tab from its own
+  environment, so the tab inherits none of the caller's variables (observed).
+  It matters only when the link starts a NEW Warp instead (no Warp holds Warp's
+  single-instance lock, the stray-window case): that Warp would carry the
+  calling chat's variables, CLAUDE_CODE_CHILD_SESSION among them, into every tab
+  it opens. AGENT_MENU_OPEN_LINK (tests only) names a script run as
+  `& <script> <link>` instead of Start-Process.
 
   Each caller names its tab via -TabName; the config self-deletes as the tab's
   first command (Warp has already read it - race-free), so no entry lingers in
@@ -69,6 +91,10 @@
   # `resume` subcommand and its flags kept verbatim), else codex-resume.toml;
   # the session id appended
 .EXAMPLE
+  new-warp-chat.ps1 -TabName chats-open -LaunchCmd claude -Entry claude-work -Mode plan -StartIn 'C:\work\proj'
+  # the claude-work block's `new` line in agents.yaml (the plan mode's own line when
+  # it sets one), whole; the tab records entry claude-work and mode plan
+.EXAMPLE
   new-warp-chat.ps1 -TabName codex-chat -LaunchCmd codex -LaunchArgs ''
   # explicit override: nothing inherited, plain `codex`, empty fresh chat, no seed
 #>
@@ -81,6 +107,8 @@ param(
     [string]$SeedFile = "",                                                            # path to a file holding the seed (robust; never transits a command line)
     [string]$TabName = "new-warp-chat",                                                # names the tab, its config file, and the warp:// URI
     [string]$StartIn = "",                                                             # folder the new tab changes to before running the command
+    [string]$Entry = "",                                                               # an agents.yaml block to launch from instead of the <LaunchCmd> block
+    [string]$Mode = "",                                                                # that block's mode
     [string]$TabConfigsDir = $(if ($env:WARP_TAB_CONFIGS_DIR) { $env:WARP_TAB_CONFIGS_DIR } else { Join-Path $env:APPDATA "warp\Warp\data\tab_configs" }),
     [string]$AgentMenuDir = $(if ($env:AGENT_MENU_DIR) { $env:AGENT_MENU_DIR } else { Join-Path $env:LOCALAPPDATA "agent-menu" }),
     [switch]$NoLaunch                                                                  # write the config but skip the warp:// launch (tests / batch prep)
@@ -108,6 +136,10 @@ if ($TabName -notmatch '^[A-Za-z0-9._-]+$') {
 if (($TabName -ieq $LaunchCmd) -or ($TabName -ieq "$LaunchCmd-resume")) {
     throw "new-warp-chat: -TabName '$TabName' collides with the standing tab config for '$LaunchCmd'; pick another name"
 }
+
+# --- The agent menu's restore-open.ps1, which defines functions only: ConvertTo-PsLiteral
+# for the record's markers, Invoke-WithoutAgentEnv and Open-WarpLink for the launch.
+. (Join-Path $PSScriptRoot "..\..\agent-menu\scripts\restore-open.ps1")
 
 # --- Read the launch args out of a standing tab config: decode the first
 # `commands` string (inverting the TOML basic-string escapes \\ and \"), drop the
@@ -153,7 +185,42 @@ $standingName    = if ($Resume) { "$LaunchCmd-resume" } else { $LaunchCmd }
 $standingPath    = Join-Path $TabConfigsDir "$standingName.toml"
 $agentConfigPath = Join-Path $AgentMenuDir "agents.yaml"
 $agentMode       = if ($Resume) { "resume" } else { "new" }
-if ($PSBoundParameters.ContainsKey('LaunchArgs')) {
+$launchHead      = $LaunchCmd    # the command the tab runs; the -Entry line's own command when that is used
+$entryUsed       = $null         # the -Entry block, once its line is used
+$modeUsed        = ''
+if ($Entry -and -not $PSBoundParameters.ContainsKey('LaunchArgs')) {
+    # -Entry: that block's line under -Mode, whole (see the header).
+    $entryLine = $null
+    $entryMode = ''
+    if (Test-Path -LiteralPath $agentConfigPath) {
+        . (Join-Path $PSScriptRoot "..\..\agent-menu\scripts\agent-config.ps1")
+        $entryConfig = Read-AgentConfig $agentConfigPath
+        if ($null -ne $entryConfig -and $entryConfig.Blocks.ContainsKey($Entry)) {
+            if ($Mode) {
+                $entryMode = Resolve-AgentMode $entryConfig $Entry $Mode
+                if ($null -eq $entryMode) {
+                    Write-Warning "new-warp-chat: the '$Entry' block in $agentConfigPath lists no mode '$Mode'; using the block's own lines"
+                    $entryMode = ''
+                }
+            }
+            $entryLine = Get-AgentCommand $entryConfig $Entry $agentMode $entryMode
+        }
+    }
+    if ($null -ne $entryLine) {
+        $parts        = $entryLine -split '\s+', 2
+        $launchHead   = $parts[0]
+        $resolvedArgs = if ($parts.Count -gt 1) { $parts[1].Trim() } else { "" }
+        $entryUsed    = $Entry
+        $modeUsed     = $entryMode
+        $modeNote     = if ($entryMode) { ", mode '$entryMode'" } else { "" }
+        $argsSource   = "inherited from $agentConfigPath ('$Entry' block$modeNote, '$agentMode' line, which runs '$launchHead')"
+    } else {
+        Write-Warning "new-warp-chat: no '$Entry' block with a '$agentMode' line in $agentConfigPath; launching '$LaunchCmd' as without -Entry"
+    }
+}
+if ($null -ne $entryUsed) {
+    # resolved above
+} elseif ($PSBoundParameters.ContainsKey('LaunchArgs')) {
     $resolvedArgs = $LaunchArgs
     $argsSource   = "explicit -LaunchArgs (nothing inherited)"
 } else {
@@ -184,8 +251,14 @@ Write-Output "new-warp-chat: launch args [$resolvedArgs] - $argsSource"
 # verbatim (interior ' are doubled). Interior " are escaped per CommandLineToArgvW
 # (double any run of \ before a ", add one more) so the whole prompt reaches the
 # native exe as ONE argument under PowerShell 5.1 instead of splitting at the ".
-$launch = $LaunchCmd
-if ($resolvedArgs) { $launch += " $resolvedArgs" }
+if ($null -ne $entryUsed) {
+    # The -Entry line verbatim (it was split above only to report it).
+    $launch = $entryLine
+    if ($ExtraArgs) { $launch += " $ExtraArgs" }
+} else {
+    $launch = $launchHead
+    if ($resolvedArgs) { $launch += " $resolvedArgs" }
+}
 if ($SeedFile) {
     if (-not (Test-Path -LiteralPath $SeedFile)) { throw "new-warp-chat: -SeedFile not found: $SeedFile" }
     $seed = [System.IO.File]::ReadAllText($SeedFile)
@@ -220,17 +293,22 @@ if ($StartIn) {
     $cdPart = "Set-Location -LiteralPath '" + ($startDir -replace $quoteClass, '$0$0') + "' -ErrorAction Stop; "
 }
 
-# --- The open-chat record's marker: the agent menu entry this tab launches from, so the
-# chat's SessionStart hook can record it. It is the <LaunchCmd> block of agents.yaml when
-# there is one (this launcher ignores modes, so AGENT_MENU_MODE is cleared); otherwise
-# both are cleared, so a marker inherited from the chat that opened the tab never leaks in.
+# --- The open-chat record's marker: the agent menu entry and mode this tab launches from,
+# so the chat's SessionStart hook can record them. It is the -Entry block and mode when that
+# block's line was used; otherwise the <LaunchCmd> block of agents.yaml when there is one,
+# with no mode; otherwise both are cleared, so a marker inherited from the chat that opened
+# the tab never leaks in.
 $entryMarker = ""
-if (Test-Path -LiteralPath $agentConfigPath) {
+$modeMarker  = ""
+if ($null -ne $entryUsed) {
+    $entryMarker = $entryUsed
+    $modeMarker  = $modeUsed
+} elseif (Test-Path -LiteralPath $agentConfigPath) {
     . (Join-Path $PSScriptRoot "..\..\agent-menu\scripts\agent-config.ps1")
     $menuConfig = Read-AgentConfig $agentConfigPath
     if ($null -ne $menuConfig -and $menuConfig.Blocks.ContainsKey($LaunchCmd)) { $entryMarker = $LaunchCmd }
 }
-$markerPart = "`$env:AGENT_MENU_ENTRY = '" + ($entryMarker -replace "'", "''") + "'; `$env:AGENT_MENU_MODE = ''; "
+$markerPart = "`$env:AGENT_MENU_ENTRY = " + (ConvertTo-PsLiteral $entryMarker) + "; `$env:AGENT_MENU_MODE = " + (ConvertTo-PsLiteral $modeMarker) + "; "
 
 # --- Compose the tab command: set the marker, delete this config (Warp has already
 # read it, so it is race-free and leaves no lingering entry in the + menu), change to
@@ -263,6 +341,8 @@ if ($NoLaunch) {
 }
 
 # Open the tab in the RUNNING Warp via the URI handler - never relaunch warp.exe
-# directly (that path trips Warp's session restore).
-Start-Process "warp://tab_config/$TabName"
+# directly (that path trips Warp's session restore). The link goes out with the CLAUDE*
+# and ANTHROPIC* variables removed and put back after; a defensive strip, for the case
+# where the link starts a new Warp that would carry them into its tabs (see the header).
+Invoke-WithoutAgentEnv { Open-WarpLink "warp://tab_config/$TabName" }
 Write-Output "new-warp-chat: opened a new Warp tab '$TabName' -> $cdPart$launch"

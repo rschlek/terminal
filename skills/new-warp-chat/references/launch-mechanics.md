@@ -19,6 +19,18 @@ one command **deletes the config itself, then runs your command**:
   launching the exe instead trips Warp's session restore. If Warp is not
   running, stop and ask the user to open it.
 - **UTF-8, no BOM.** Warp's TOML parser chokes on a BOM.
+- **No agent variables on the link.** The URI is fired with every `CLAUDE*` and
+  `ANTHROPIC*` variable removed from the launching process, and put back after
+  (the Windows helper uses the agent menu's `Invoke-WithoutAgentEnv` from
+  `restore-open.ps1`, the same function the menu's restore and the chats skill
+  use). The strip is defensive. A running Warp creates the tab from its own
+  environment, so the tab inherits none of the caller's variables (observed: a
+  tab opened this way from a chat with nine `CLAUDE*` variables had none). They
+  can leak only when the URI starts a NEW Warp, which happens when no Warp holds
+  Warp's single-instance lock (a Warp started while the previous one was still
+  closing): that Warp carries the calling chat's variables, among them
+  `CLAUDE_CODE_CHILD_SESSION`, which turns off a new chat's transcript, into
+  every tab it opens.
 
 ## Resolving launch args (the inheritance rule)
 
@@ -53,6 +65,17 @@ Then:
 Order of precedence: **explicit args** (replace the whole set; use only when the
 user asks to drop or override a flag) > **agent menu config** > **standing tab
 config** > **documented default**.
+
+**A given entry.** A caller can name the `agents.yaml` block to launch from, and
+its mode, instead of the `<cmd>` block (`-Entry`, `-Mode` on Windows): the
+block's `new` line (`resume` for a resume), the mode's own `<mode>.new` when it
+sets one, `{args}` the mode's `<mode>.args` when set. That line is used **whole**,
+its command included, since a block need not be named after the command it runs
+(an entry for a second account may run a wrapper). A mode the block does not list
+is dropped with a warning; a missing block or line falls back to the `<cmd>`
+order above, with a warning. Explicit args still win. The tab then records that
+entry and mode in `AGENT_MENU_ENTRY` and `AGENT_MENU_MODE`; otherwise it records
+the `<cmd>` block (when the config has one) and no mode.
 
 ## Fallback launch args
 
@@ -91,8 +114,13 @@ use temp dirs).
 ```powershell
 # $SkillDir = the absolute path of the new-warp-chat skill's folder (above references/)
 & "$SkillDir/scripts/new-warp-chat.ps1" `
-    -TabName <name> -LaunchCmd <cmd> [-ExtraArgs '<additions>'] [-Resume] [-StartIn '<dir>'] -SeedFile '<seed-file>'
+    -TabName <name> -LaunchCmd <cmd> [-ExtraArgs '<additions>'] [-Resume] [-StartIn '<dir>'] `
+    [-Entry <block> [-Mode <mode>]] -SeedFile '<seed-file>'
 ```
+
+- `-Entry <block> [-Mode <mode>]` launches from that `agents.yaml` block and
+  mode, used whole (see "A given entry" above); `-LaunchCmd` stays required and
+  is the fallback when the block is missing.
 
 - `-StartIn '<dir>'` makes the tab change to that folder before it runs the
   command, for any CLI: the tab command gets
@@ -121,8 +149,10 @@ use temp dirs).
 The script writes a single-quoted PowerShell literal and then applies the
 CommandLineToArgvW rules: double each backslash run before a `"` and add one
 more, and double a trailing backslash run when the argument will be quoted. It
-writes the self-deleting config, deletes the seed file, and fires the URI. It
-prints the resolved args and their source, then what it launched.
+writes the self-deleting config, deletes the seed file, and fires the URI with
+the agent variables removed. It prints the resolved args and their source, then
+what it launched. `AGENT_MENU_OPEN_LINK` (tests only) names a script run as
+`& <script> <link>` instead of `Start-Process`.
 
 PowerShell 5.1 does **not** escape interior `"` when invoking a native exe, so a
 hand-assembled seed splits at the first `"` and silently truncates - the exact
@@ -140,6 +170,11 @@ and the agent menu config's place in the order (it beats a standing config,
 explicit args beat it, a missing block falls through, a wrong command is
 skipped, `-Resume` for both CLIs with no `-resume.toml` present), and
 `-StartIn` (the probe records the folder it started in, for names with spaces,
-quotes, `$`, a backtick, brackets and a curly apostrophe). It points
-`AGENT_MENU_DIR` at a temp dir, so the user's real config never affects it.
+quotes, `$`, a backtick, brackets and a curly apostrophe), the record's markers,
+`-Entry` and `-Mode` (the block's line used whole, the mode's own line, a mode in
+another case, an unlisted mode dropped, a missing block falling back, explicit
+args winning), and one launch against a stub opener: no `CLAUDE*` or
+`ANTHROPIC*` variable reaches the link, other variables do, and the caller's are
+all back afterwards. It points `AGENT_MENU_DIR` at a temp dir, so the user's real
+config never affects it.
 Run it after ANY change to the script - the quoting has regressed before.

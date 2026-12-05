@@ -30,6 +30,13 @@ rules never bend: **never relaunch `warp.exe`** (the URI opens a tab in the
 running, stop and ask the user to open it), and **UTF-8, no BOM** (Warp's TOML
 parser chokes on a BOM).
 
+The URI goes out with every `CLAUDE*` and `ANTHROPIC*` variable removed from the
+launching process (the Windows helper does it; on macOS and Linux fire it from a
+subshell that unsets them). This is defensive: a running Warp builds the tab from
+its own environment, so the tab inherits none of the caller's variables. They
+could leak only if the URI started a new Warp (no Warp holds its single-instance
+lock), which would carry them into every tab it opens.
+
 ## Inputs (every caller decides these)
 
 | Input | Meaning |
@@ -68,7 +75,9 @@ PowerShell 5.1 truncates a hand-assembled seed at its first `"`, so run
 reimplement its escaping inline. Its invocation line, every flag (`-TabName`,
 `-LaunchCmd`, `-ExtraArgs`, `-LaunchArgs`, `-Resume`, `-SeedFile`) and what it
 escapes: [reference](references/launch-mechanics.md). A start folder is
-`-StartIn '<dir>'`.
+`-StartIn '<dir>'`. `-Entry <block> [-Mode <mode>]` launches from that
+`agents.yaml` block and mode instead of the `<cmd>` block (the chats skill's
+`open` passes the calling chat's own).
 
 ## macOS / Linux - model-driven inline
 
@@ -86,6 +95,9 @@ folder, whose path is single-quoted with each `'` written as `'\''`):
 rm -f '<cfg>'; S="$(cat '<seed-file>')"; rm -f '<seed-file>'; cd -- '<dir>' && <cmd> <args> "$S"
 ```
 
+(The chats skill's `open` does this in code on macOS and Linux, through the agent
+menu's `restore-open.sh` tab config writer.)
+
 Write `<tab_configs>/<name>.toml` with the Write tool (UTF-8, no BOM):
 
 ```toml
@@ -96,15 +108,19 @@ type = "terminal"
 commands = ["<the command above, TOML-escaped: \ as \\ and \" for quotes>"]
 ```
 
-Fire the URI for the OS ([reference](references/launch-mechanics.md) OS table). On
-every OS the new tab inherits the current tab's working directory.
+Fire the URI for the OS ([reference](references/launch-mechanics.md) OS table)
+from a subshell with the agent variables unset:
+`( unset $(env | awk -F= '/^(CLAUDE|ANTHROPIC)[A-Za-z0-9_]*=/ { print $1 }'); open "warp://tab_config/<name>" )`
+(`xdg-open` on Linux). On every OS the new tab inherits the current tab's working
+directory.
 
 ## For calling skills
 
 The contract: **you** compose the seed and pick the command; **this skill** gets it
 into a new tab intact, with the launch flags the user's own config already carries. Do not restate those flags in your own skill - add to them with
-extra args, override them only on the user's say-so. Current consumer: the sibling
-`breakout` skill (fresh CLI chat). You cannot see the launched tab - report what you
+extra args, override them only on the user's say-so. Current consumers: the sibling
+`breakout` skill (fresh CLI chat) and the sibling `chats` skill's `open` (a new chat
+in a project, with the caller's entry and mode). You cannot see the launched tab - report what you
 launched and let the user confirm it appeared. Run `tests/test-seed-quoting.ps1`
 after ANY change to the script - the quoting has regressed before (the reference
 says what the test covers).

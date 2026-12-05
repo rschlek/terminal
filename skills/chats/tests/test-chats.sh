@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Tests for the chats skill's script on macOS and Linux (chats.sh; also runs under Git Bash on
 # Windows): list (open and due chats, titles, this chat, outside Warp, the first-restore limit,
-# no record) and restore (the due chats in new tabs, one chat by id, refusals, --dry-run, the
-# CLAUDE* and ANTHROPIC* strip), against fixture records, a fake process table and a stub link
-# opener.
+# no record), restore (the due chats in new tabs, one chat by id, refusals, --dry-run, the
+# CLAUDE* and ANTHROPIC* strip) and open (project names and paths, a missing folder, the
+# caller's harness, entry and mode, the prompt, a chat already open there and --anyway, the
+# Warp guard), against fixture records, a fake process table and a stub link opener.
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR, CLAUDE_CONFIG_DIR and
 # HOME point into it, AGENT_MENU_ANCESTRY and AGENT_MENU_PROCESS_SNAPSHOT stand in for the
@@ -16,7 +17,8 @@ chats="$here/../scripts/chats.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" AGENT_MENU_DIR="$work/menu" WARP_TAB_CONFIGS_DIR="$work/tab_configs" CLAUDE_CONFIG_DIR="$work/claude"
-unset AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED CLAUDE_CODE_CHILD_SESSION ANTHROPIC_FIXTURE_VALUE AGENT_MENU_ENTRY AGENT_MENU_MODE XDG_CONFIG_HOME
+unset AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED CLAUDE_CODE_CHILD_SESSION ANTHROPIC_FIXTURE_VALUE AGENT_MENU_ENTRY AGENT_MENU_MODE XDG_CONFIG_HOME \
+  AI_AGENT CLAUDECODE CODEX_THREAD_ID
 menu="$AGENT_MENU_DIR"; oc="$menu/open-chats"; store="$CLAUDE_CONFIG_DIR/projects"; alt_store="$work/alt-store"
 anc="$work/ancestry.tsv"; snap="$work/snapshot.tsv"; links="$work/links.log"; plog="$work/probe.log"
 mkdir -p "$HOME" "$oc" "$WARP_TAB_CONFIGS_DIR"
@@ -36,7 +38,7 @@ run_chats() {
   bash "$chats" "$@" > "$work/out" 2> "$work/err"; CODE=$?
   OUT="$(cat "$work/out")"; ERR="$(cat "$work/err")"
 }
-clear_run() { rm -f "$links" "$plog" "$WARP_TAB_CONFIGS_DIR"/agent-menu-reopen-*; }
+clear_run() { rm -f "$links" "$plog" "$WARP_TAB_CONFIGS_DIR"/agent-menu-reopen-* "$WARP_TAB_CONFIGS_DIR"/chats-open*; }
 records() { local f; for f in "$1"/*.json; do [ -f "$f" ] && { printf '%s=' "${f##*/}"; cat "$f"; }; done; }
 
 # The probe stands in for the agent: its folder, the two markers and its arguments.
@@ -102,12 +104,16 @@ toml_value() { sed -n "s/^$2 = \[\{0,1\}\"\(.*\)\"\]\{0,1\}\$/\1/p" "$1" | sed '
 shell_quote() { local q="'\\''"; printf "'%s'" "${1//\'/$q}"; }
 
 fa="$work/work/a folder"; fb="$work/work/it's b"; fc="$work/work/c"; fo="$work/work/open"; fg="$work/work/gone"
-mkdir -p "$fa" "$fb" "$fc" "$fo"
+# Folders with no chat in them, for open: a project by name, and one by its path.
+fn="$work/work/fresh"; fq="$work/work/it's new"
+mkdir -p "$fa" "$fb" "$fc" "$fo" "$fn" "$fq"
 p="'$work/probe.sh' '$plog'"
 {
+  echo "projects_root: $work/work"
   echo "claude:"; echo "  args: --fixture-flag"; echo "  new: claude {args}"; echo "  resume: $p claude {args} --resume"
   echo "claude-alt:"; echo "  new: alt-launcher"; echo "  resume: $p alt-launcher --resume"
   echo "  mode: default"; echo "  mode: alt.example/v1"; echo "  alt.example/v1.resume: $p alt-mode-launcher {args} --resume"
+  echo "  alt.example/v1.new: alt-mode-launcher {args}"
   echo "  alt.example/v1.sessions: $alt_store"
   echo "codex:"; echo "  resume: $p codex resume {args}"
 } > "$menu/agents.yaml"
@@ -304,6 +310,126 @@ run_chats restore ../x
 check cli-restore-bad-id "2|0" "$CODE|$(nlines "$links")"
 run_chats restore -DryRun
 check cli-restore-powershell-switch "0|yes|0" "$CODE|$(case "$OUT" in *'would reopen chat d-a'*) echo yes ;; *) echo no ;; esac)|$(nlines "$links")"
+
+# --- 6. open: a new chat of the caller's harness, with its entry and mode, in a folder named by
+# a path or a project name. Each tab config written is run as a Warp tab runs it, with functions
+# standing in for the CLIs.
+oprobe() { printf '%s|%s|%s|%s\n' "$PWD" "${AGENT_MENU_ENTRY:-}" "${AGENT_MENU_MODE:-}" "$*" >> "$plog"; }
+claude() { oprobe claude "$@"; }
+codex() { oprobe codex "$@"; }
+alt-launcher() { oprobe alt-launcher "$@"; }
+alt-mode-launcher() { oprobe alt-mode-launcher "$@"; }
+open_cfg="$WARP_TAB_CONFIGS_DIR/chats-open.toml"
+open_ok="warp://tab_config/chats-open|yes||kept"
+# run_open_tab: runs the open tab's command (when its config was written); prints what the
+# probe saw.
+run_open_tab() {
+  if [ ! -f "$open_cfg" ]; then echo '<no config>'; return 0; fi
+  ( eval "$(toml_value "$open_cfg" commands)" )
+  cat "$plog" 2>/dev/null
+}
+has() { case "$1" in *"$2"*) echo yes ;; *) echo no ;; esac; }
+set_ancestry 2000 "$w2s"
+export AGENT_MENU_DIR="$menu"
+
+# By project name, with a prompt; the caller is c-self, a Claude Code chat with no entry in its
+# environment, so the claude block's `new` line runs. Its CLAUDE* variables stay out of the link.
+clear_run
+export CLAUDE_CODE_CHILD_SESSION=1 ANTHROPIC_FIXTURE_VALUE=x
+run_chats open fresh "it's \$5 & \"more\""
+unset CLAUDE_CODE_CHILD_SESSION ANTHROPIC_FIXTURE_VALUE
+check open-project-name "0|chats: opened a new claude chat in a new tab, in $fn|$open_ok" "$CODE|${OUT##*$'\n'}|$(cat "$links" 2>/dev/null)"
+check open-launch-line-reported "yes" "$(has "$OUT" "chats: launch line [claude --fixture-flag] - from $menu/agents.yaml ('claude' block, 'new' line)")"
+check open-prompt-and-default-entry "$fn|claude||claude --fixture-flag it's \$5 & \"more\"" "$(run_open_tab)"
+check open-config-gone-after-run "" "$(ls "$WARP_TAB_CONFIGS_DIR" | grep chats-open)"
+# A project name in another case, and no prompt.
+clear_run
+run_chats open FRESH
+check open-project-name-any-case "0|$fn|claude||claude --fixture-flag" "$CODE|$(run_open_tab)"
+# By path: spaces and an apostrophe; and a relative one from the current folder.
+clear_run
+run_chats open "$fq" 'say "hi"'
+check open-path "0|chats: opened a new claude chat in a new tab, in $fq|$fq|claude||claude --fixture-flag say \"hi\"" "$CODE|${OUT##*$'\n'}|$(run_open_tab)"
+clear_run
+cd "$work/work" || exit 1
+run_chats open "./it's new"
+cd "$here" || exit 1
+check open-relative-path "0|chats: opened a new claude chat in a new tab, in $fq" "$CODE|${OUT##*$'\n'}"
+# A folder that does not exist, and a name that is no project.
+clear_run
+run_chats open "$work/work/no such folder"
+check open-missing-folder "1|chats: not opening a chat: there is no folder $work/work/no such folder|0|<no config>" "$CODE|$ERR|$(nlines "$links")|$(run_open_tab)"
+run_chats open fres
+check open-unknown-project "1|yes|yes|0" "$CODE|$(has "$ERR" "no project is named 'fres' under the projects root $work/work")|$(has "$ERR" 'projects with that in their name: fresh')|$(nlines "$links")"
+
+# The caller's entry and mode: the entry's `new` line (the mode's own), and the tab records both.
+clear_run
+export AGENT_MENU_ENTRY=claude-alt AGENT_MENU_MODE=alt.example/v1
+run_chats open fresh go
+unset AGENT_MENU_ENTRY AGENT_MENU_MODE
+check open-entry-and-mode "0|$fn|claude-alt|alt.example/v1|alt-mode-launcher go" "$CODE|$(run_open_tab)"
+clear_run
+export AGENT_MENU_ENTRY=claude-alt
+run_chats open fresh
+unset AGENT_MENU_ENTRY
+check open-entry-without-mode "0|$fn|claude-alt||alt-launcher" "$CODE|$(run_open_tab)"
+clear_run
+export AGENT_MENU_ENTRY=gone-entry
+run_chats open fresh
+unset AGENT_MENU_ENTRY
+check open-entry-gone-falls-back "0|yes|$fn|claude||claude --fixture-flag" "$CODE|$(has "$ERR" "no 'gone-entry' block")|$(run_open_tab)"
+
+# The harness of a caller the record does not have: Warp's AI_AGENT, else refused.
+printf '8100\tbash\t%s\n7990\tcodex\t%s\n8020\tzsh\t%s\n2000\twarp\t%s\n1\tinit\t%s\n' \
+  "$(rt 10:45:00.000)" "$(rt 10:44:00.000)" "$(rt 10:43:00.000)" "$w2s" "$(rt 05:00:00.000)" > "$anc"
+clear_run
+export AI_AGENT=codex
+run_chats open fresh
+unset AI_AGENT
+check open-codex-harness "0|chats: opened a new codex chat in a new tab, in $fn|$fn|codex||codex" "$CODE|${OUT##*$'\n'}|$(run_open_tab)"
+clear_run
+run_chats open fresh
+check open-harness-unknown "1|yes|0" "$CODE|$(has "$ERR" 'cannot tell whether this runs in Claude Code or Codex')|$(nlines "$links")"
+# No agents.yaml: the harness's standing Warp tab config, as the Windows launcher reads it.
+clear_run
+printf '%s\n' 'name = "codex"' '[[panes]]' 'commands = ["codex --from-standing \"two words\""]' > "$WARP_TAB_CONFIGS_DIR/codex.toml"
+export AGENT_MENU_DIR="$work/no-config" AI_AGENT=codex
+run_chats open "$fn" go
+export AGENT_MENU_DIR="$menu"; unset AI_AGENT
+rm -f "$WARP_TAB_CONFIGS_DIR/codex.toml"
+check open-standing-config-fallback "0|$fn|||codex --from-standing two words go" "$CODE|$(run_open_tab)"
+set_ancestry 2000 "$w2s"
+
+# A chat already open in the folder: its list line, the --anyway hint, exit 3, nothing opened.
+clear_run
+run_chats open c go
+check open-already-open "3|open	codex	r-codex	$fc	(record not updated) (no title)|yes|0|<no config>" "$CODE|$OUT|$(has "$ERR" '--anyway')|$(nlines "$links")|$(run_open_tab)"
+run_chats open "$fo/"
+check open-already-open-this-chat "3|open	claude	c-open	$fo	Fix the login redirect
+open	claude	c-self	$fo	(this chat) Build the chats skill|yes|0" "$CODE|$OUT|$(has "$ERR" '2 chats are open')|$(nlines "$links")"
+run_chats open c go --anyway
+check open-anyway "0|$open_ok|$fc|claude||claude --fixture-flag go" "$CODE|$(cat "$links" 2>/dev/null)|$(run_open_tab)"
+
+# The Warp guard: outside a Warp tab; --allow-new-window is accepted (no link check here).
+clear_run
+set_ancestry
+run_chats open fresh
+check open-outside-warp "1|chats: not running in a Warp tab: open opens its tab in the Warp this runs in|0" "$CODE|$ERR|$(nlines "$links")"
+set_ancestry 2000 "$w2s"
+run_chats open fresh --allow-new-window
+check open-allow-new-window-accepted "0|$open_ok" "$CODE|$(cat "$links" 2>/dev/null)"
+
+# The command line.
+clear_run
+run_chats open
+check cli-open-needs-folder "2" "$CODE"
+run_chats open fresh one two
+check cli-open-one-prompt "2|0" "$CODE|$(nlines "$links")"
+run_chats open --bogus fresh
+check cli-open-unknown-option "2|chats: unknown option --bogus" "$CODE|${ERR%%$'\n'*}"
+run_chats open fresh '-v fails'
+check cli-open-prompt-with-dash "0|$fn|claude||claude --fixture-flag -v fails" "$CODE|$(run_open_tab)"
+clear_run
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."

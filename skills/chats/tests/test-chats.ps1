@@ -1,9 +1,11 @@
 <#
 .SYNOPSIS
   Tests for the chats skill's script on Windows (chats.ps1): list (open and due chats, titles,
-  this chat, outside Warp, the first-restore limit, no record) and restore (the due chats in
+  this chat, outside Warp, the first-restore limit, no record), restore (the due chats in
   new tabs, one chat by id, refusals, --dry-run, the CLAUDE* and ANTHROPIC* strip, the link
-  check), against fixture records, a fake process table and a stub link opener.
+  check) and open (project names and paths, a missing folder, the caller's harness, entry and
+  mode, the prompt, a chat already open there and --anyway, the Warp guard), against fixture
+  records, a fake process table and a stub link opener.
 
 .DESCRIPTION
   Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR and CLAUDE_CONFIG_DIR
@@ -23,7 +25,7 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 $envKeys = 'AGENT_MENU_DIR', 'WARP_TAB_CONFIGS_DIR', 'CLAUDE_CONFIG_DIR', 'AGENT_MENU_ANCESTRY', 'AGENT_MENU_PROCESS_SNAPSHOT',
     'AGENT_MENU_OPEN_LINK', 'CHATS_WARP_LOCK', 'CHATS_WARP_PROCESSES', 'CHATS_TEST_LINK_LOG', 'CHATS_TEST_KEEP',
-    'CLAUDE_CODE_CHILD_SESSION', 'ANTHROPIC_FIXTURE_VALUE', 'AGENT_MENU_ENTRY', 'AGENT_MENU_MODE'
+    'CLAUDE_CODE_CHILD_SESSION', 'ANTHROPIC_FIXTURE_VALUE', 'AGENT_MENU_ENTRY', 'AGENT_MENU_MODE', 'AI_AGENT', 'CLAUDECODE', 'CODEX_THREAD_ID'
 $saved = @{}
 foreach ($k in $envKeys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null) }
 
@@ -49,6 +51,7 @@ function Invoke-Chats([string[]]$ChatsArgs) {
     $psi.FileName = 'powershell.exe'
     $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$chats`" " + ($ChatsArgs -join ' ')
     $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = (Get-Location).ProviderPath
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
@@ -158,16 +161,24 @@ function Get-TomlValue([string]$Text, [string]$Key) {
     $m = [regex]::Match($Text, '(?m)^' + $Key + ' = \[?"((?:[^"\\]|\\.)*)"')
     return ([regex]::Replace($m.Groups[1].Value, '\\(["\\])', '$1'))
 }
-function Clear-Run { Remove-Item -LiteralPath $probeLog, $linkLog -ErrorAction SilentlyContinue; Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR -Filter 'agent-menu-reopen-*' | Remove-Item -Force }
+function Clear-Run {
+    Remove-Item -LiteralPath $probeLog, $linkLog -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR -Filter 'agent-menu-reopen-*' | Remove-Item -Force
+    Get-ChildItem -LiteralPath $env:WARP_TAB_CONFIGS_DIR -Filter 'chats-open*' | Remove-Item -Force
+}
 
 $work = Join-Path $WorkDir 'work'
 $fa = Join-Path $work 'a folder'; $fb = Join-Path $work "it's b"; $fc = Join-Path $work 'c'; $fo = Join-Path $work 'open'
 $fg = Join-Path $work 'gone'
-New-Item -ItemType Directory -Force -Path $fa, $fb, $fc, $fo | Out-Null
+# Folders with no chat in them, for open: a project by name, and one by its path.
+$fn = Join-Path $work 'fresh'; $fq = Join-Path $work "it's new"
+New-Item -ItemType Directory -Force -Path $fa, $fb, $fc, $fo, $fn, $fq | Out-Null
 Write-Text (Join-Path $menuDir 'agents.yaml') (@(
+    "projects_root: $work",
     "claude:", "  args: --fixture-flag", "  new: claude {args}", "  resume: & '$probe' '$probeLog' claude {args} --resume",
     "claude-alt:", "  new: alt-launcher", "  resume: & '$probe' '$probeLog' alt-launcher --resume",
     "  mode: default", "  mode: alt.example/v1", "  alt.example/v1.resume: & '$probe' '$probeLog' alt-mode-launcher {args} --resume",
+    "  alt.example/v1.new: alt-mode-launcher {args}",
     "  alt.example/v1.sessions: $altStore",
     "codex:", "  resume: & '$probe' '$probeLog' codex resume {args}"
 ) -join "`n")
@@ -398,7 +409,7 @@ $r = Invoke-Chats @('restore')
 Report "restore-nothing-due" (($r.Code -eq 0) -and (($r.Out -join '|') -ceq 'chats: no chats are due back') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
 $env:AGENT_MENU_DIR = $menuDir
 $r = Invoke-Chats @('help')
-Report "cli-help" (($r.Code -eq 0) -and ($r.Out.Count -eq 3) -and ($r.Out[0] -ceq 'usage: chats.ps1 list')) ($r.Out -join ' | ')
+Report "cli-help" (($r.Code -eq 0) -and ($r.Out.Count -eq 4) -and ($r.Out[0] -ceq 'usage: chats.ps1 list')) ($r.Out -join ' | ')
 $r = Invoke-Chats @()
 Report "cli-no-command" (($r.Code -eq 2) -and ($r.Err[0] -ceq 'usage: chats.ps1 list')) ($r.Err -join ' | ')
 $r = Invoke-Chats @('frobnicate')
@@ -416,6 +427,129 @@ Report "cli-restore-powershell-switch" (($r.Code -eq 0) -and (($r.Out -join ' ')
 # Called in process from PowerShell, the lines come back as strings.
 $inproc = @(& $chats list)
 Report "cli-in-process" (($inproc.Count -eq 11) -and ($inproc[4] -ceq "open`tclaude`tc-open`t$fo`tFix the login redirect")) ($inproc -join ' | ')
+
+# --- 7. open: a new chat of the caller's harness, with its entry and mode, in a folder named
+# by a path or a project name, through the new-warp-chat launcher. Each tab config written is
+# run as a Warp tab runs it, with functions standing in for the CLIs.
+function Write-OpenProbe([string]$Name, $Rest) {
+    $line = ((Get-Location).ProviderPath + '|' + [string]$env:AGENT_MENU_ENTRY + '|' + [string]$env:AGENT_MENU_MODE + '|' + (@($Name) + @($Rest) -join ' '))
+    [IO.File]::AppendAllText($probeLog, $line + "`n")
+}
+function claude { Write-OpenProbe 'claude' $args }
+function codex { Write-OpenProbe 'codex' $args }
+function alt-launcher { Write-OpenProbe 'alt-launcher' $args }
+function alt-mode-launcher { Write-OpenProbe 'alt-mode-launcher' $args }
+function Q([string]$s) { return '"' + $s.Replace('"', '\"') + '"' }
+$openCfg = Join-Path $env:WARP_TAB_CONFIGS_DIR 'chats-open.toml'
+# Runs the open tab's command (when its config was written) and returns what the probe saw.
+function Invoke-OpenTab {
+    if (-not (Test-Path -LiteralPath $openCfg)) { return '<no config>' }
+    $cmd = Get-TomlValue ([IO.File]::ReadAllText($openCfg)) 'commands'
+    Push-Location
+    try { Invoke-Expression $cmd } finally { Pop-Location; Remove-Item Env:\AGENT_MENU_ENTRY, Env:\AGENT_MENU_MODE -ErrorAction SilentlyContinue }
+    return ((Get-Lines $probeLog) -join ' | ')
+}
+$openOk = "warp://tab_config/chats-open|True||kept"
+Set-Ancestry $W2
+
+# By project name, with a prompt; the caller is c-self, a Claude Code chat with no entry in its
+# environment, so the claude block's `new` line runs. Its CLAUDE* variables stay out of the link.
+Clear-Run
+$env:CLAUDE_CODE_CHILD_SESSION = '1'; $env:ANTHROPIC_FIXTURE_VALUE = 'x'
+$r = Invoke-Chats @('open', 'fresh', (Q "it's `$5 & more"))
+Remove-Item Env:\CLAUDE_CODE_CHILD_SESSION, Env:\ANTHROPIC_FIXTURE_VALUE
+$links = (Get-Lines $linkLog) -join ' | '
+Report "open-project-name" (($r.Code -eq 0) -and ($r.Out[-1] -ceq "chats: opened a new claude chat in a new tab, in $fn") -and ($links -ceq $openOk)) (($r.Out + $r.Err + $links) -join ' | ')
+Report "open-prompt-and-default-entry" ((Invoke-OpenTab) -ceq "$fn|claude||claude --fixture-flag it's `$5 & more") ((Get-Lines $probeLog) -join ' | ')
+Report "open-config-gone-after-run" (-not (Test-Path -LiteralPath $openCfg)) ""
+# A project name in another case, and no prompt.
+Clear-Run
+$r = Invoke-Chats @('open', 'FRESH')
+Report "open-project-name-any-case" (($r.Code -eq 0) -and ((Invoke-OpenTab) -ceq "$fn|claude||claude --fixture-flag")) (($r.Out + $r.Err + (Get-Lines $probeLog)) -join ' | ')
+# By path: spaces and an apostrophe; and a relative one from the current folder.
+Clear-Run
+$r = Invoke-Chats @('open', (Q $fq), (Q 'say "hi"'))
+$cfgText = if (Test-Path -LiteralPath $openCfg) { Get-TomlValue ([IO.File]::ReadAllText($openCfg)) 'commands' } else { '' }
+Report "open-path" (($r.Code -eq 0) -and ($r.Out[-1] -ceq "chats: opened a new claude chat in a new tab, in $fq") -and ($cfgText -clike "*; claude --fixture-flag 'say \`"hi\`"'")) (($r.Out + $r.Err + $cfgText) -join ' | ')
+Report "open-path-runs-there" ((Invoke-OpenTab) -like "$fq|claude||claude --fixture-flag say *hi*") ((Get-Lines $probeLog) -join ' | ')
+Clear-Run
+Push-Location $work
+try { $r = Invoke-Chats @('open', (Q ".\it's new")) } finally { Pop-Location }
+Report "open-relative-path" (($r.Code -eq 0) -and ($r.Out[-1] -ceq "chats: opened a new claude chat in a new tab, in $fq")) (($r.Out + $r.Err) -join ' | ')
+# A folder that does not exist, and a name that is no project.
+Clear-Run
+$r = Invoke-Chats @('open', (Q (Join-Path $work 'no such folder')))
+Report "open-missing-folder" (($r.Code -eq 1) -and (($r.Err -join ' ') -match 'there is no folder') -and ((Get-Lines $linkLog).Count -eq 0) -and -not (Test-Path -LiteralPath $openCfg)) (($r.Out + $r.Err) -join ' | ')
+$r = Invoke-Chats @('open', 'fres')
+Report "open-unknown-project" (($r.Code -eq 1) -and (($r.Err -join ' ') -match "no project is named 'fres' under the projects root") -and (($r.Err -join ' ') -match 'projects with that in their name: fresh') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
+
+# The caller's entry and mode: the entry's `new` line (the mode's own), and the tab records both.
+Clear-Run
+$env:AGENT_MENU_ENTRY = 'claude-alt'; $env:AGENT_MENU_MODE = 'alt.example/v1'
+$r = Invoke-Chats @('open', 'fresh', 'go')
+Remove-Item Env:\AGENT_MENU_ENTRY, Env:\AGENT_MENU_MODE
+Report "open-entry-and-mode" (($r.Code -eq 0) -and ((Invoke-OpenTab) -ceq "$fn|claude-alt|alt.example/v1|alt-mode-launcher go")) (($r.Out + $r.Err + (Get-Lines $probeLog)) -join ' | ')
+Clear-Run
+$env:AGENT_MENU_ENTRY = 'claude-alt'
+$r = Invoke-Chats @('open', 'fresh')
+Remove-Item Env:\AGENT_MENU_ENTRY
+Report "open-entry-without-mode" (($r.Code -eq 0) -and ((Invoke-OpenTab) -ceq "$fn|claude-alt||alt-launcher")) (($r.Out + $r.Err + (Get-Lines $probeLog)) -join ' | ')
+Clear-Run
+$env:AGENT_MENU_ENTRY = 'gone-entry'
+$r = Invoke-Chats @('open', 'fresh')
+Remove-Item Env:\AGENT_MENU_ENTRY
+Report "open-entry-gone-falls-back" (($r.Code -eq 0) -and (($r.Err -join ' ') -match "no 'gone-entry' block") -and ((Invoke-OpenTab) -ceq "$fn|claude||claude --fixture-flag")) (($r.Out + $r.Err + (Get-Lines $probeLog)) -join ' | ')
+
+# The harness of a caller the record does not have: Warp's AI_AGENT, else refused.
+$codexAnc = (@(("8100`tbash.exe`t" + (t '10:45:00.000')), ("7990`tcodex.exe`t" + (t '10:44:00.000')),
+    ("8020`tpowershell.exe`t" + (t '10:43:00.000')), "$($W2.Pid)`twarp.exe`t$($W2.Start)", ("8001`texplorer.exe`t" + (t '05:00:00.000'))) -join "`n") + "`n"
+Write-Text $anc $codexAnc
+Clear-Run
+$env:AI_AGENT = 'codex'
+$r = Invoke-Chats @('open', 'fresh')
+Remove-Item Env:\AI_AGENT
+Report "open-codex-harness" (($r.Code -eq 0) -and ($r.Out[-1] -ceq "chats: opened a new codex chat in a new tab, in $fn") -and ((Invoke-OpenTab) -ceq "$fn|codex||codex")) (($r.Out + $r.Err + (Get-Lines $probeLog)) -join ' | ')
+Clear-Run
+$r = Invoke-Chats @('open', 'fresh')
+Report "open-harness-unknown" (($r.Code -eq 1) -and (($r.Err -join ' ') -match 'cannot tell whether this runs in Claude Code or Codex') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
+Set-Ancestry $W2
+
+# A chat already open in the folder: its list line, the --anyway hint, exit 3, nothing opened.
+Clear-Run
+$r = Invoke-Chats @('open', 'c', 'go')
+Report "open-already-open" (($r.Code -eq 3) -and (($r.Out -join '|') -ceq "open`tcodex`tr-codex`t$fc`t(record not updated) (no title)") -and
+    (($r.Err -join ' ') -match '--anyway') -and ((Get-Lines $linkLog).Count -eq 0) -and -not (Test-Path -LiteralPath $openCfg)) (($r.Out + $r.Err) -join ' | ')
+$r = Invoke-Chats @('open', (Q "$fo/"))
+Report "open-already-open-this-chat" (($r.Code -eq 3) -and (($r.Out -join '|') -ceq "open`tclaude`tc-open`t$fo`tFix the login redirect|open`tclaude`tc-self`t$fo`t(this chat) Build the chats skill") -and
+    (($r.Err -join ' ') -match '2 chats are open') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
+$r = Invoke-Chats @('open', 'c', 'go', '--anyway')
+Report "open-anyway" (($r.Code -eq 0) -and (((Get-Lines $linkLog) -join '|') -ceq $openOk) -and ((Invoke-OpenTab) -ceq "$fc|claude||claude --fixture-flag go")) (($r.Out + $r.Err + (Get-Lines $probeLog)) -join ' | ')
+
+# The Warp guard: outside a Warp tab, and a link that would not reach this Warp.
+Clear-Run
+Set-Ancestry $null
+$r = Invoke-Chats @('open', 'fresh')
+Report "open-outside-warp" (($r.Code -eq 1) -and (($r.Err -join ' ') -match 'not running in a Warp tab') -and ((Get-Lines $linkLog).Count -eq 0)) (($r.Out + $r.Err) -join ' | ')
+Set-Ancestry $W2
+$env:CHATS_WARP_LOCK = "Local\chats-test-" + [guid]::NewGuid().ToString('N')
+$r = Invoke-Chats @('open', 'fresh')
+Report "open-link-check-refuses" (($r.Code -eq 1) -and (($r.Err -join ' ') -match 'single-instance lock') -and (($r.Err -join ' ') -match 'allow-new-window') -and
+    ((Get-Lines $linkLog).Count -eq 0) -and -not (Test-Path -LiteralPath $openCfg)) (($r.Out + $r.Err) -join ' | ')
+$r = Invoke-Chats @('open', 'fresh', '--allow-new-window')
+Report "open-link-check-allow-new-window" (($r.Code -eq 0) -and (((Get-Lines $linkLog) -join '|') -ceq $openOk)) (($r.Out + $r.Err) -join ' | ')
+Remove-Item Env:\CHATS_WARP_LOCK
+
+# The command line.
+Clear-Run
+$r = Invoke-Chats @('open')
+Report "cli-open-needs-folder" ($r.Code -eq 2) ($r.Err -join ' | ')
+$r = Invoke-Chats @('open', 'fresh', 'one', 'two')
+Report "cli-open-one-prompt" (($r.Code -eq 2) -and ((Get-Lines $linkLog).Count -eq 0)) ($r.Err -join ' | ')
+$r = Invoke-Chats @('open', '--bogus', 'fresh')
+Report "cli-open-unknown-option" (($r.Code -eq 2) -and ($r.Err[0] -ceq 'chats: unknown option --bogus')) ($r.Err -join ' | ')
+$r = Invoke-Chats @('open', 'fresh', (Q '-v fails'))
+Report "cli-open-prompt-with-dash" (($r.Code -eq 0) -and ((Invoke-OpenTab) -ceq "$fn|claude||claude --fixture-flag -v fails")) (($r.Out + $r.Err + (Get-Lines $probeLog)) -join ' | ')
+Clear-Run
 
 foreach ($k in $envKeys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
 Remove-Item -Recurse -Force -LiteralPath $WorkDir -ErrorAction SilentlyContinue

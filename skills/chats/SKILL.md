@@ -2,13 +2,16 @@
 name: chats
 description: >-
   List the Claude Code and Codex chats open in Warp tabs now and the ones due back
-  since Warp last closed, and reopen them in new tabs of the running Warp window,
-  leaving the current chat as it is. Use when the user asks which chats are open,
-  wants back the chats that were open before Warp closed, crashed or restarted, or
-  wants one past chat reopened in a new tab ("list my chats", "which chats are
-  open", "restore my chats", "bring back my chats from before the restart",
-  "reopen chat <id> in a new tab"). Not for a fresh chat (breakout), not for
-  resuming a chat in the current tab, and not on terminals other than Warp.
+  since Warp last closed, reopen them in new tabs of the running Warp window, and
+  start a new chat in a project or folder in a new tab, leaving the current chat as
+  it is. Use when the user asks which chats are open, wants back the chats that were
+  open before Warp closed, crashed or restarted, wants one past chat reopened in a
+  new tab, or wants a new chat started in a project ("list my chats", "which chats
+  are open", "restore my chats", "bring back my chats from before the restart",
+  "reopen chat <id> in a new tab", "open a new chat in <project>", "start a chat in
+  <folder>"). Not for continuing this chat in a fresh context with a handoff prompt
+  (breakout), not for resuming a chat in the current tab, and not on terminals other
+  than Warp.
 ---
 
 # Chats
@@ -16,8 +19,9 @@ description: >-
 The agent menu keeps an open-chat record: one small file per chat that runs in a
 Warp tab, written by the chat's start and end hooks (see the sibling `agent-menu`
 skill). This skill reads that record to tell which chats are **open** now and
-which are **due** back, and reopens chats in **new tabs** of the running Warp
-window. The chat you run in is never touched, and nothing runs in its tab.
+which are **due** back, reopens chats in **new tabs** of the running Warp
+window, and starts new chats there. The chat you run in is never touched, and
+nothing runs in its tab.
 
 ## Running it
 
@@ -34,11 +38,13 @@ skill's folder plus `scripts/...`):
 | `list` | One line per chat: the open ones, then the due ones. |
 | `restore` | Reopens every due chat that is not open, each in a new tab. |
 | `restore <session id>` | Reopens that one chat in a new tab, from any record, a closed one too. |
+| `open <folder or project> [<first prompt>]` | Starts a new chat in that folder in a new tab. |
 | `help` | Prints the usage. |
 
-`restore` takes `--dry-run` (print what it would open, change nothing) and, on
-Windows, `--allow-new-window` (below). Exit codes: 0 done, 1 refused (the reason
-is on stderr), 2 bad arguments.
+`restore` takes `--dry-run` (print what it would open, change nothing); `open`
+takes `--anyway` (below); both take, on Windows, `--allow-new-window` (below).
+Exit codes: 0 done, 1 refused (the reason is on stderr), 2 bad arguments, 3 (only
+`open`) a chat is already open in that folder.
 
 ## list
 
@@ -78,16 +84,38 @@ and a second copy would write to the same transcript. Tell the user which tab it
 is in (the folder and title from `list`) instead of working around it. The record
 is left as it is: the agent menu's restore at the next fresh Warp start tidies it.
 
+## open
+
+When the user wants a new chat in a project or folder, run
+`open <folder or project> [<first prompt>]`.
+
+1. The folder is a path, or a project name: a folder directly under the agent
+   menu's projects root, as its Project list shows them (exact name, else any
+   case). Pass the user's first prompt, if any, as **one quoted argument**.
+2. The new chat is a chat of the harness you run in (Claude Code or Codex), with
+   your own agent-menu entry and mode, so it starts the way your chat did. It
+   opens in a new tab of this Warp window. Relay what it printed: the launch
+   line it used and where that came from, then the `opened` line.
+3. **A chat already open in that folder stops it** (exit 3): it prints that
+   chat's line (state, harness, session id, folder, title) and opens nothing.
+   Show the user the open chat (its title and folder) and ask whether they want
+   a second chat there. Only on their yes, run the same command again with
+   `--anyway`. Never add `--anyway` on your own.
+4. A folder or project that does not exist is refused (exit 1) with the reason,
+   and with the project names that contain the name given: offer those.
+5. You cannot see the tab: ask the user what opened.
+
 ## When a tab opens in a new Warp window (Windows)
 
 A `warp://` link starts a new `warp.exe`, which hands the link to the running Warp
 only when that Warp holds Warp's single-instance lock. A Warp that started while
 the previous one was still closing never gets the lock, and the first link then
-starts a second Warp with its own window. Before the first tab, `restore` checks
-for that, and for a second Warp program running beside this one, and refuses if
-either is found. Tell the user: quit Warp fully, wait until no Warp process is
-left, start it again, then restore. Opening the tabs anyway in whatever window they
-land in is `--allow-new-window`, only when the user says so. macOS hands a link to
+starts a second Warp with its own window. Before the first tab, `restore` and
+`open` check for that, and for a second Warp program running beside this one, and
+refuse if either is found. Tell the user: quit Warp fully, wait until no Warp
+process is left, start it again, then run the command again. Opening the tabs
+anyway in whatever window they land in is `--allow-new-window`, only when the
+user says so. macOS hands a link to
 the running app and has no such check. Linux forwards links much like Windows
 does; the script does not check there.
 

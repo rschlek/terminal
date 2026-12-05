@@ -16,7 +16,7 @@ it.
 | `warp-setup` | Applies the plugin's default Warp look (theme, font sizes, zoom, vertical tabs, Warp AI and Warp Drive off) by merging it into `settings.toml`, sets up the agent tabs through `agent-menu`, and makes the `claude` tab the default new tab; on Windows it also turns off Warp's own Git prompt probes. The look is a default the user can change. | Warp installed and onboarded. |
 | `wezterm-setup` | Installs WezTerm if needed, reconciles a minimal managed block into the user's WezTerm config, and verifies `shared-pane` can drive a WezTerm window. | A desktop session; admin rights for the native package (Linux has a no-admin route). |
 | `agent-menu` | Sets up one standing Warp tab per agent CLI that opens a menu: a fresh session in the home folder, a resume list (for Claude Code, past chats from every folder, reopened where they started or in another project), or a fresh or resumed session in a project. Each agent's launch lines live in one per-user config file; the installed menu refreshes itself when the plugin is updated. | Warp installed; on Windows, an execution policy that allows local scripts. |
-| `chats` | Lists the chats open in Warp tabs now and the ones due back since Warp last closed, and reopens them in new tabs of the running Warp window, leaving the current chat as it is. | Warp installed and running; the agent menu and its open-chat record set up. |
+| `chats` | Lists the chats open in Warp tabs now and the ones due back since Warp last closed, reopens them in new tabs of the running Warp window, and starts a new chat in a project or folder, leaving the current chat as it is. | Warp installed and running; the agent menu and its open-chat record set up. |
 
 ## Launch flags
 

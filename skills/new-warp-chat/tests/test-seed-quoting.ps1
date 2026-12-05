@@ -11,6 +11,10 @@
   fourth covers -StartIn: the tab changes to the folder (spaces, quotes, $,
   backtick, brackets, a curly apostrophe) before the command runs. The fifth
   covers the open-chat record's marker (AGENT_MENU_ENTRY, AGENT_MENU_MODE).
+  The sixth covers -Entry and -Mode (the block's line used whole, the mode's own
+  line, an unlisted mode dropped, a missing block falling back). The last
+  launches once against a stub opener (AGENT_MENU_OPEN_LINK): no CLAUDE* or
+  ANTHROPIC* variable reaches the link, and the caller's are back afterwards.
 
 .DESCRIPTION
   For each edge-case seed, the harness runs the launcher with -NoLaunch, decodes
@@ -433,6 +437,90 @@ $i++; $outFile = Join-Path $WorkDir "out$i.txt"
 Remove-Item -LiteralPath $agentsYaml -ErrorAction SilentlyContinue
 $r = Invoke-MarkerTab @{ LaunchArgs = "-NoProfile -ExecutionPolicy Bypass -File $probeEnv $outFile" } $outFile
 Report "marker-cleared-without-config" ($r.Got -ceq "ENTRY=|MODE=") ("got: " + $r.Got + "`n      cmd: " + $r.Cmd)
+
+# ---------------------------------------------------------------------------
+# -Entry and -Mode: the named block's line (the mode's own line when it sets one) is used
+# whole, its command included, and the tab records that entry and mode. A mode the block
+# does not list is dropped; a missing block falls back to <LaunchCmd>. Executed: the block's
+# lines run the env probe in-process (`& '<probe>' '<out>'`), so the command is not the
+# -LaunchCmd at all.
+# ---------------------------------------------------------------------------
+$outDefault = Join-Path $WorkDir "entry-default.txt"; $outPlan = Join-Path $WorkDir "entry-plan.txt"
+Write-AgentsYaml (@(
+    "work-acct:", "  new: & '$probeEnv' '$outDefault'", "  mode: default", "  mode: plan mode", "  plan mode.new: & '$probeEnv' '$outPlan'",
+    "powershell:", "  new: powershell -NoProfile -ExecutionPolicy Bypass -File $probeEnv $outDefault"
+) -join "`n")
+function Invoke-EntryTab([hashtable]$launcherArgs) {
+    Remove-Item -LiteralPath $outDefault, $outPlan -ErrorAction SilentlyContinue
+    $p = @{ TabName = "nwc-test"; LaunchCmd = "claude"; TabConfigsDir = $cfgDir; NoLaunch = $true }
+    foreach ($k in $launcherArgs.Keys) { $p[$k] = $launcherArgs[$k] }
+    $msg = & $launcher @p 3>&1
+    $cmd = Decode-TomlCommand (Join-Path $cfgDir "nwc-test.toml")
+    $env:AGENT_MENU_ENTRY = "leaked"; $env:AGENT_MENU_MODE = "leaked-mode"
+    Invoke-Expression $cmd
+    $read = { param($p) if (Test-Path -LiteralPath $p) { [System.IO.File]::ReadAllText($p) } else { '<none>' } }
+    return @{ Cmd = $cmd; Msg = (@($msg | ForEach-Object { "$_" }) -join "`n"); Default = (& $read $outDefault); Plan = (& $read $outPlan) }
+}
+$r = Invoke-EntryTab @{ Entry = "work-acct"; Mode = "plan mode" }
+Report "entry-mode-line-whole" (($r.Plan -ceq "ENTRY=work-acct|MODE=plan mode") -and ($r.Default -ceq '<none>') -and
+    ($r.Cmd -clike "`$env:AGENT_MENU_ENTRY = 'work-acct'; `$env:AGENT_MENU_MODE = 'plan mode'; Remove-Item *; & '$probeEnv' '$outPlan'") -and
+    ($r.Msg -like "*('work-acct' block, mode 'plan mode', 'new' line, which runs '&')*")) ("plan: " + $r.Plan + "`n      cmd: " + $r.Cmd + "`n      msg: " + $r.Msg)
+$r = Invoke-EntryTab @{ Entry = "work-acct" }
+Report "entry-without-mode" (($r.Default -ceq "ENTRY=work-acct|MODE=") -and ($r.Plan -ceq '<none>')) ("default: " + $r.Default + "`n      cmd: " + $r.Cmd)
+# The line is used verbatim: a run of spaces inside a quoted argument survives.
+Write-AgentsYaml "spaced:`n  new: & '$probeEnv' '$outDefault'  --two  spaces"
+& $launcher -TabName "nwc-test" -LaunchCmd claude -Entry "spaced" -ExtraArgs "--extra" -TabConfigsDir $cfgDir -NoLaunch | Out-Null
+$cmd = Decode-TomlCommand (Join-Path $cfgDir "nwc-test.toml")
+Report "entry-line-verbatim" ($cmd -clike "*; & '$probeEnv' '$outDefault'  --two  spaces --extra") ("cmd: $cmd")
+Write-AgentsYaml (@(
+    "work-acct:", "  new: & '$probeEnv' '$outDefault'", "  mode: default", "  mode: plan mode", "  plan mode.new: & '$probeEnv' '$outPlan'",
+    "powershell:", "  new: powershell -NoProfile -ExecutionPolicy Bypass -File $probeEnv $outDefault"
+) -join "`n")
+$r = Invoke-EntryTab @{ Entry = "work-acct"; Mode = "PLAN MODE" }
+Report "entry-mode-any-case" ($r.Plan -ceq "ENTRY=work-acct|MODE=plan mode") ("plan: " + $r.Plan)
+$r = Invoke-EntryTab @{ Entry = "work-acct"; Mode = "no-such-mode" }
+Report "entry-unknown-mode-dropped" (($r.Default -ceq "ENTRY=work-acct|MODE=") -and ($r.Msg -like "*lists no mode 'no-such-mode'*")) ("default: " + $r.Default + "`n      msg: " + $r.Msg)
+$r = Invoke-EntryTab @{ Entry = "gone-entry"; LaunchCmd = "powershell" }
+Report "entry-missing-falls-back" (($r.Default -ceq "ENTRY=powershell|MODE=") -and ($r.Msg -like "*no 'gone-entry' block*") -and
+    ($r.Msg -like "*('powershell' block, 'new' line)*")) ("default: " + $r.Default + "`n      msg: " + $r.Msg)
+$seedFile = Join-Path $WorkDir "seed-entry.txt"
+[System.IO.File]::WriteAllText($seedFile, "it's `$5", (New-Object System.Text.UTF8Encoding($false)))
+& $launcher -TabName "nwc-test" -LaunchCmd claude -Entry "work-acct" -SeedFile $seedFile -TabConfigsDir $cfgDir -NoLaunch | Out-Null
+$cmd = Decode-TomlCommand (Join-Path $cfgDir "nwc-test.toml")
+Report "entry-seed-appended" ($cmd -clike "*; & '$probeEnv' '$outDefault' 'it''s `$5'") ("cmd: $cmd")
+$r = Invoke-EntryTab @{ Entry = "work-acct"; LaunchCmd = "powershell"; LaunchArgs = "-NoProfile -ExecutionPolicy Bypass -File $probeEnv $outDefault" }
+Report "entry-explicit-args-win" ($r.Default -ceq "ENTRY=powershell|MODE=") ("default: " + $r.Default + "`n      cmd: " + $r.Cmd)
+Remove-Item -LiteralPath (Join-Path $cfgDir "nwc-test.toml") -ErrorAction SilentlyContinue
+
+# ---------------------------------------------------------------------------
+# The launch: the link goes out with no CLAUDE* or ANTHROPIC* variable in the process, other
+# variables untouched, and every caller variable (this test's own included, when it runs
+# under a chat) is back afterwards. A stub opener (AGENT_MENU_OPEN_LINK) stands in for
+# Start-Process, so no Warp tab opens.
+# ---------------------------------------------------------------------------
+$opener = Join-Path $WorkDir "opener.ps1"
+$linkLog = Join-Path $WorkDir "links.log"
+@'
+$cfg = Join-Path $env:WARP_TAB_CONFIGS_DIR (($args[0] -replace '^warp://tab_config/', '') + '.toml')
+$leak = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC)' } | ForEach-Object { $_.Name }) -join ','
+[System.IO.File]::AppendAllText($env:NWC_TEST_LINK_LOG, ($args[0] + '|' + [System.IO.File]::Exists($cfg) + '|' + $leak + '|' + [string]$env:NWC_TEST_KEEP) + "`n")
+'@ | Set-Content -Path $opener -Encoding Ascii
+$agentEnv = { (@(Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC)' } | Sort-Object Name | ForEach-Object { $_.Name + '=' + $_.Value })) -join "`n" }
+$env:CLAUDE_NWC_FIXTURE = 'claude value'; $env:ANTHROPIC_NWC_FIXTURE = 'anthropic value'
+$env:NWC_TEST_KEEP = 'kept'; $env:NWC_TEST_LINK_LOG = $linkLog
+$env:AGENT_MENU_OPEN_LINK = $opener; $env:WARP_TAB_CONFIGS_DIR = $cfgDir
+$before = & $agentEnv
+try {
+    $msg = (& $launcher -TabName "nwc-test" -LaunchCmd claude -LaunchArgs "") -join "`n"
+} finally {
+    $after = & $agentEnv
+    Remove-Item Env:\AGENT_MENU_OPEN_LINK, Env:\WARP_TAB_CONFIGS_DIR, Env:\CLAUDE_NWC_FIXTURE, Env:\ANTHROPIC_NWC_FIXTURE, Env:\NWC_TEST_KEEP, Env:\NWC_TEST_LINK_LOG -ErrorAction SilentlyContinue
+}
+$links = if (Test-Path -LiteralPath $linkLog) { [System.IO.File]::ReadAllText($linkLog).TrimEnd("`n") } else { '<no link>' }
+Report "launch-strips-agent-env" ($links -ceq "warp://tab_config/nwc-test|True||kept") ("link: $links")
+Report "launch-restores-agent-env" (($after -ceq $before) -and ($before -like "*CLAUDE_NWC_FIXTURE=claude value*") -and ($before -like "*ANTHROPIC_NWC_FIXTURE=anthropic value*")) ("before: $before`n      after: $after")
+Report "launch-reports-tab" ($msg -like "*opened a new Warp tab 'nwc-test'*") ("msg: $msg")
+Remove-Item -LiteralPath (Join-Path $cfgDir "nwc-test.toml") -ErrorAction SilentlyContinue
 
 foreach ($name in 'AGENT_MENU_ENTRY', 'AGENT_MENU_MODE') {
     if ($null -ne $savedMarkers[$name]) { [Environment]::SetEnvironmentVariable($name, $savedMarkers[$name]) }
