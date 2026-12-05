@@ -99,15 +99,24 @@ overwritten.
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
   "<menu folder>\restore-record.ps1" codex` (a TOML literal string, `'...'`) on
   Windows, `bash '<menu folder>/restore-record.sh' codex` on macOS and Linux;
-  timeouts 10 (SessionStart) and 3 (SessionEnd, Codex's maximum there), and an
-  installed Codex hook's timeout is never changed: Codex sends SessionStart with
-  a chat's first prompt, so restored chats do not run it together, and the
-  timeout is part of the hash its trust is tied to. An
+  timeouts 30 (SessionStart, which Codex does not cap; its default is 600) and
+  3 (SessionEnd, Codex's maximum there). An
   event counts as done when a `command`, `command_windows` or `commandWindows`
   string under it, in either file, names a `restore-record.` script and ends
-  in ` codex`. Codex runs a new or changed hook only once the user trusts it in
-  `/hooks`, and the trust is tied to the hook's hash, so after adding hooks
-  setup prints an `ACTION:` line asking for that (`-Check` says so too).
+  in ` codex`. When that SessionStart hook has a numeric `timeout` below 30
+  (setup wrote 10 before), that number alone is raised to 30, in whichever of
+  the two files holds it: in `config.toml` the `timeout = ...` line of its
+  `[[hooks.SessionStart.hooks]]` table, keeping the line's spacing, a trailing
+  comment and its line end (`Set-TomlHookTimeout`, `toml_raise_hook_timeout`);
+  in `hooks.json` as for Claude Code. A Codex chat can start while Claude Code
+  chats are starting, and each of their hooks runs PowerShell (or bash) plus a
+  process query, so a run that takes about a second on its own can pass 10 s.
+  SessionEnd keeps 3. Codex runs a new or changed hook only once the user
+  trusts it in `/hooks`, and the trust is tied to the hook's hash, which covers
+  its timeout (the `trusted_hash` under `[hooks.state."..."]` in
+  `config.toml`), so after adding hooks, or raising a timeout, setup prints an
+  `ACTION:` line asking for that (`-Check` says so too); until then Codex skips
+  the changed hook.
 - **Warp's own session restore off**: `restore_session = false` under
   `[general]` in `settings.toml` (`%LOCALAPPDATA%\warp\Warp\config`, `~/.warp`,
   `${XDG_CONFIG_HOME:-~/.config}/warp-terminal`; `WARP_SETTINGS_FILE` or
@@ -125,7 +134,10 @@ already in <file>` (the same for `Codex`, which adds `ACTION: in Codex, run
 /hooks and trust the open-chat record's hooks (SessionStart, SessionEnd);
 Codex skips a new or changed hook until it is trusted`), `saved the previous
 <file> as <file>.bak-agent-menu`, `raised the open-chat record's Claude Code
-SessionStart hook timeout from 10 to 30 s in <file>`, and
+SessionStart hook timeout from 10 to 30 s in <file>` (the same for `Codex`,
+which adds `ACTION: in Codex, run /hooks and trust the open-chat record's
+hooks (SessionStart) again; a raised timeout changes a hook's hash, and Codex
+skips a changed hook until it is trusted`), and
 `turned off Warp's own session restore (restore_session under [general]) in
 <file>; restart Warp if it does not pick the change up` or `... is already off
 in <file>`.
@@ -713,7 +725,11 @@ Codex cases (no folder; no `hooks.json`, with a `config.toml` holding only
 trust state; a `hooks.json` with other hooks; a `config.toml` with inline hooks,
 trust tables and tables after them; each followed by a second run; hooks there
 by hand in other spellings, one event there, the hooks in the other file, an
-event declared as a plain key; CRLF and indents; the `ACTION:` line), and the
+event declared as a plain key; CRLF and indents; the `ACTION:` line; a fresh
+SessionStart timeout of 30 in each file; an earlier setup's 10 raised to 30 in
+`hooks.json`, in a CRLF `config.toml` with trust tables, and in the other file,
+with its own `ACTION:` line, then a second run; a higher one, or none, kept, and
+a trailing comment kept), and the
 Warp cases (true, false, a missing key or table, a dotted key, CRLF, a comment,
 no file, an empty file).
 

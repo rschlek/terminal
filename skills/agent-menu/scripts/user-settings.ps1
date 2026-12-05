@@ -13,8 +13,9 @@
     else in its hooks.json (Add-JsonHookGroup, Add-TomlHookBlock). A hook counts as present
     when a string in that event's hooks holds the script path (Claude Code) or names a
     restore-record script with the argument codex (Codex), compared without regard to
-    slash direction or case. An installed Claude Code SessionStart hook whose timeout is
-    below the one setup writes has just that number raised (Set-JsonHookTimeout).
+    slash direction or case. An installed SessionStart hook whose timeout is below the one
+    setup writes has just that number raised, in whichever of the harness's files holds it
+    (Set-JsonHookTimeout, Set-TomlHookTimeout).
 
   All edits are splices: the rest of the file is kept byte for byte (key order,
   formatting, line ends, a BOM). A file is only written when something changes, through
@@ -458,6 +459,40 @@ function Add-TomlHookBlock([string]$Text, [string]$Event, [string[]]$Block, [str
     return @{ Status = 'added'; Text = ($lines -join '') }
 }
 
+# Set-TomlHookTimeout: @{ Status; Text; From } for raising, in a config.toml text, the
+# timeout of each [[hooks.<Event>.hooks]] table whose command, command_windows or
+# commandWindows string passes Test-HookString with Needle or Pattern, where it is a number
+# below Timeout. Status raised: only those numbers change (the line's spacing, a trailing
+# comment and its line end are kept), From holds what they were. Status kept, with Text
+# unchanged: no such table, or none with a timeout below Timeout (a table with no timeout
+# has the harness's default).
+function Set-TomlHookTimeout([string]$Text, [string]$Event, [string]$Needle, [string]$Pattern, [int]$Timeout) {
+    $lines = Split-TextLines $Text
+    $low = @(); $handler = $false; $ours = $false; $times = @()
+    for ($i = 0; $i -le $lines.Count; $i++) {
+        $c = ''; $h = $null
+        if ($i -lt $lines.Count) { $c = $lines[$i].TrimEnd("`r", "`n"); $h = Read-TomlHeader $c }
+        if ($i -eq $lines.Count -or $null -ne $h) {
+            if ($handler -and $ours) { $low += $times }
+            if ($null -eq $h) { break }
+            $p = $h.Parts
+            $handler = $h.Array -and $p.Count -eq 3 -and $p[0] -ceq 'hooks' -and $p[1] -ceq $Event -and $p[2] -ceq 'hooks'
+            $ours = $false; $times = @()
+            continue
+        }
+        if (-not $handler) { continue }
+        if ($c -cmatch '^\s*(command|command_windows|commandWindows)\s*=\s*(.*)$' -and (Test-HookString (ConvertFrom-TomlString $Matches[2]) $Needle $Pattern)) { $ours = $true }
+        $m = [regex]::Match($c, '^([ \t]*timeout[ \t]*=[ \t]*)([-+]?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)([ \t]*(?:#.*)?)$')
+        $n = 0.0
+        if ($m.Success -and [double]::TryParse($m.Groups[2].Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and $n -lt $Timeout) {
+            $times += @{ Line = $i; Pre = $m.Groups[1].Value; Value = $m.Groups[2].Value; Post = $m.Groups[3].Value + $lines[$i].Substring($c.Length) }
+        }
+    }
+    if ($low.Count -eq 0) { return @{ Status = 'kept'; Text = $Text; From = @() } }
+    foreach ($l in $low) { $lines[$l.Line] = $l.Pre + [string]$Timeout + $l.Post }
+    return @{ Status = 'raised'; Text = ($lines -join ''); From = @($low | ForEach-Object { $_.Value }) }
+}
+
 # --- The open-chat record's hooks: which harnesses, which files, which events.
 
 # Get-RecordHookTargets: one entry per harness whose own settings get the hooks - the
@@ -466,13 +501,13 @@ function Add-TomlHookBlock([string]$Text, [string]$Event, [string[]]$Block, [str
 # already declares some, so the harness keeps one source of hooks), how an installed hook
 # is recognised (Needle: a string holding the script path; Pattern: a string matching),
 # whether the harness asks the user to trust new hooks, and each event with its timeout in
-# seconds (Raise: an installed hook's lower timeout is raised to it, in the JSON file).
+# seconds (Raise: an installed hook's lower timeout is raised to it, in either file).
 # Another harness is one more entry here, plus its hook shape in Get-RecordHookCommand.
-# Claude Code's SessionStart gets 30 seconds: several chats starting at once (a restore after
-# Warp starts) can each take many times the hook's usual second. Codex's stay at 10 and 3
-# (3 is its SessionEnd maximum): Codex sends SessionStart with a chat's first prompt, so
-# restored chats do not start their hooks together, and a changed timeout changes the hook's
-# trust hash, so Codex would skip an installed hook until the user trusted it again.
+# SessionStart gets 30 seconds in both harnesses: when several chats start at once (a restore
+# after Warp starts, or Claude Code and Codex chats started together) each hook run can take
+# many times its usual second. Codex's SessionEnd stays at 3, its maximum there. Codex ties a
+# hook's trust to a hash that covers its timeout, so a raised Codex hook is skipped until the
+# user trusts it again in /hooks; setup says so.
 function Get-RecordHookTargets([string]$MenuDir) {
     $script = Join-Path $MenuDir 'restore-record.ps1'
     $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
@@ -483,7 +518,7 @@ function Get-RecordHookTargets([string]$MenuDir) {
            Events = @(@{ Name = 'SessionStart'; Timeout = 30; Raise = $true }, @{ Name = 'SessionEnd'; Timeout = 5 }) },
         @{ Harness = 'codex'; Label = 'Codex'; Dir = $codexDir; Json = (Join-Path $codexDir 'hooks.json'); Toml = (Join-Path $codexDir 'config.toml')
            Needle = ''; Pattern = 'restore-record\..* codex$'; Trust = $true
-           Events = @(@{ Name = 'SessionStart'; Timeout = 10 }, @{ Name = 'SessionEnd'; Timeout = 3 }) }
+           Events = @(@{ Name = 'SessionStart'; Timeout = 30; Raise = $true }, @{ Name = 'SessionEnd'; Timeout = 3 }) }
     )
 }
 
@@ -521,8 +556,9 @@ function Get-RecordHookTomlBlock([string]$Harness, [string]$ScriptPath, [string]
 # Update-RecordHooks: adds the record's hooks for every harness in Get-RecordHookTargets,
 # pointing at restore-record.ps1 in MenuDir. An event counts as done when either of the
 # harness's files has its hook; an event marked Raise then has a lower timeout of its hook
-# in the JSON file raised, reported on its own line. A harness whose folder does not exist
-# is skipped with a note; a file setup cannot add to safely is left alone with a warning.
+# raised in whichever file holds it, reported on its own line (with an ACTION line when the
+# harness asks the user to trust changed hooks). A harness whose folder does not exist is
+# skipped with a note; a file setup cannot add to safely is left alone with a warning.
 function Update-RecordHooks([string]$MenuDir, [switch]$Check) {
     $msgs = @()
     $script = Join-Path $MenuDir 'restore-record.ps1'
@@ -555,12 +591,22 @@ function Update-RecordHooks([string]$MenuDir, [switch]$Check) {
             $msgs += "WARNING: $file $why; $what were not added - fix the file and run setup again"
             continue
         }
-        $raised = @()
-        if (-not $inToml) {
-            foreach ($e in $t.Events) {
-                if (-not $e.Raise) { continue }
-                $r = Set-JsonHookTimeout $text $e.Name $t.Needle $t.Pattern $e.Timeout
-                if ($r.Status -eq 'raised') { $text = $r.Text; $raised += "the open-chat record's $($t.Label) $($e.Name) hook timeout from $(@($r.From | Select-Object -Unique) -join ', ') to $($e.Timeout) s in $file" }
+        # Raise a lower timeout where the hook is: the file setup adds to, or the other one.
+        $otherFile = if ($inToml) { $t.Json } else { $t.Toml }
+        $other = if ($inToml) { $json } else { $toml }
+        $otherText = $other.Text
+        $raised = @(); $raisedEvents = @()
+        foreach ($e in $t.Events) {
+            if (-not $e.Raise) { continue }
+            foreach ($side in @('file', 'other')) {
+                if ($side -eq 'other' -and -not $other.Exists) { continue }
+                $isToml = ($side -eq 'file') -eq $inToml
+                $src = if ($side -eq 'file') { $text } else { $otherText }
+                $r = if ($isToml) { Set-TomlHookTimeout $src $e.Name $t.Needle $t.Pattern $e.Timeout } else { Set-JsonHookTimeout $src $e.Name $t.Needle $t.Pattern $e.Timeout }
+                if ($r.Status -ne 'raised') { continue }
+                if ($side -eq 'file') { $text = $r.Text; $where = $file } else { $otherText = $r.Text; $where = $otherFile }
+                $raised += "the open-chat record's $($t.Label) $($e.Name) hook timeout from $(@($r.From | Select-Object -Unique) -join ', ') to $($e.Timeout) s in $where"
+                if ($raisedEvents -notcontains $e.Name) { $raisedEvents += $e.Name }
             }
         }
         if ($added.Count -eq 0) { $msgs += "$what ($($present -join ', ')) are already in $((@($file, $t.Json, $t.Toml) | Where-Object { $presentIn -contains $_ } | Select-Object -Unique) -join ' and ')" }
@@ -572,15 +618,23 @@ function Update-RecordHooks([string]$MenuDir, [switch]$Check) {
                 if ($t.Trust) { $msgs += "  $($t.Label) runs them only after the user trusts them in /hooks" }
             }
             foreach ($line in $raised) { $msgs += "would raise $line" }
+            if ($raised.Count -gt 0 -and $t.Trust) { $msgs += "  $($t.Label) runs a raised hook only after the user trusts it again in /hooks" }
             continue
         }
-        $bak = Write-SettingsText $file $text $read.Bom "$file.bak-agent-menu"
-        if ($bak) { $msgs += "saved the previous $file as $bak" }
+        if ($text -cne $read.Text) {
+            $bak = Write-SettingsText $file $text $read.Bom "$file.bak-agent-menu"
+            if ($bak) { $msgs += "saved the previous $file as $bak" }
+        }
+        if ($otherText -cne $other.Text) {
+            $bak = Write-SettingsText $otherFile $otherText $other.Bom "$otherFile.bak-agent-menu"
+            if ($bak) { $msgs += "saved the previous $otherFile as $bak" }
+        }
         if ($added.Count -gt 0) {
             $msgs += "added $what ($($added -join ', ')) to $file$also"
             if ($t.Trust) { $msgs += "ACTION: in $($t.Label), run /hooks and trust the open-chat record's hooks ($($added -join ', ')); $($t.Label) skips a new or changed hook until it is trusted" }
         }
         foreach ($line in $raised) { $msgs += "raised $line" }
+        if ($raised.Count -gt 0 -and $t.Trust) { $msgs += "ACTION: in $($t.Label), run /hooks and trust the open-chat record's hooks ($($raisedEvents -join ', ')) again; a raised timeout changes a hook's hash, and $($t.Label) skips a changed hook until it is trusted" }
     }
     return $msgs
 }

@@ -17,8 +17,10 @@
 # [general], a dotted key, CRLF, a comment, no file, an empty file), and Codex: no folder,
 # no hooks.json, a hooks.json with other hooks, a config.toml with inline hooks (then the
 # tables go there), each with a second run, hooks there by hand, one event there, the hooks
-# in the other file, an event as a plain key, CRLF, and the ACTION line asking the user to
-# trust the hooks in /hooks.
+# in the other file, an event as a plain key, CRLF, the ACTION line asking the user to
+# trust the hooks in /hooks, and an earlier setup's SessionStart timeout of 10 raised to 30
+# in hooks.json, in config.toml (CRLF, trust tables kept) and in the other file, with an
+# ACTION line asking to trust it again, and a higher one (60) left alone.
 #   bash test-setup.sh
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -481,7 +483,7 @@ codex_json_fresh='{
           {
             "type": "command",
             "command": "{cmd}",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -555,7 +557,7 @@ codex_others_after='{
           {
             "type": "command",
             "command": "{cmd}",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -667,7 +669,7 @@ timeout = 3
 [[hooks.SessionStart.hooks]]
 type = "command"
 command = "{cmd}"
-timeout = 10
+timeout = 30
 
 [mcp_servers.fixture]
 command = "fixture-server"
@@ -714,7 +716,7 @@ printf '%s' "$one_toml" > "$ctoml"
 msg="$(run_setup)"
 check codex-toml-one-adds-the-other "${one_toml}
 
-$(record_hook_toml_block codex "$hook" SessionStart 10)
+$(record_hook_toml_block codex "$hook" SessionStart 30)
 x yes yes" "$(cat "$ctoml"; printf x) $(ok has "$msg" "Codex hooks (SessionStart) to $ctoml (SessionEnd was there already)") $(ok has "$msg" "trust the open-chat record's hooks (SessionStart);")"
 
 use_codex codex-other-file
@@ -739,6 +741,146 @@ x no yes" "$(cat "$ctoml"; printf x) $(ok test -e "$cjson") $(ok has "$msg" "WAR
 printf '[[hooks.Stop]]\r\n  [[hooks.Stop.hooks]]\r\n  type = "command"\r\n  command = "echo stop"' > "$work/crlf.toml"
 st="$(toml_hooks "$work/crlf.toml" "$work/crlf2.toml" SessionStart "$(printf '%s\n' '[[hooks.SessionStart]]' '' '[[hooks.SessionStart.hooks]]' 'type = "command"' 'timeout = 10')" '' 'restore-record\..* codex$')"
 check codex-toml-crlf-indent "added $(printf '[[hooks.Stop]]\r\n  [[hooks.Stop.hooks]]\r\n  type = "command"\r\n  command = "echo stop"\r\n\r\n[[hooks.SessionStart]]\r\n\r\n[[hooks.SessionStart.hooks]]\r\n  type = "command"\r\n  timeout = 10\r\n' | od -An -tx1 | tr -d ' \n')" "$st $(bytes "$work/crlf2.toml")"
+
+# --- 10. Codex hooks from an earlier setup, SessionStart at 10 seconds: setup writes 30 on a
+# fresh install and raises just that number to 30 in whichever file holds the hook, keeping
+# every other byte (SessionEnd's 3, another hook's 10, the trust tables); Codex's trust is
+# tied to a hash that covers the timeout, so setup asks the user to trust the hook again.
+codex_raise="ACTION: in Codex, run /hooks and trust the open-chat record's hooks (SessionStart) again; a raised timeout changes a hook's hash, and Codex skips a changed hook until it is trusted"
+use_codex codex-fresh-30
+msg="$(run_setup)"
+check codex-fresh-json-start-30 "1 1" "$(grep -c '"timeout": 30' "$cjson" 2>/dev/null) $(grep -c '"timeout": 3$' "$cjson" 2>/dev/null)"
+use_codex codex-fresh-toml-30
+printf '%s' "$stop_toml" > "$ctoml"
+msg="$(run_setup)"
+cfill '[[hooks.SessionStart.hooks]]
+type = "command"
+command = "{cmd}"
+timeout = 30
+'; block="$REPLY"
+check codex-fresh-toml-start-30 "yes yes" "$(ok has "$(cat "$ctoml")" "$block") $(ok has "$(cat "$ctoml")" "command = \"$cmd\"
+timeout = 3")"
+
+codex_json_old='{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "echo start", "timeout": 10 }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": {t}
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
+'
+use_codex codex-json-old-timeout
+cfill "$codex_json_old"; old="${REPLY//\{t\}/10}"; new="${REPLY//\{t\}/30}"
+printf '%s' "$old" > "$cjson"
+msg="$(run_setup --check)"
+check codex-json-old-timeout-check "${old}x yes yes no" "$(cat "$cjson"; printf x) $(ok has "$msg" "would raise the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $cjson") $(ok has "$msg" "  Codex runs a raised hook only after the user trusts it again in /hooks") $(ok has "$msg" ACTION)"
+msg="$(run_setup)"
+check codex-json-old-timeout-raised "${new}x" "$(cat "$cjson"; printf x)"
+check codex-json-old-timeout-backup "${old}x" "$(cat "$cjson.bak-agent-menu" 2>/dev/null; printf x)"
+check codex-json-old-timeout-reports "yes yes yes no" "$(ok has "$msg" "the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $cjson") $(ok has "$msg" "raised the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $cjson") $(ok has "$msg" "$codex_raise") $(ok has "$msg" "added the open-chat record's Codex")"
+before="$(bytes "$cjson")"; bi="$(inode "$cjson")"
+msg="$(run_setup)"
+check codex-json-old-timeout-rerun-unchanged "$before $bi no no" "$(bytes "$cjson") $(inode "$cjson") $(ok has "$msg" raise) $(ok has "$msg" ACTION)"
+
+codex_toml_old='model = "gpt-fixture"
+
+[hooks.state."config.toml:session_start[1]:hooks[0]"]
+trusted_hash = "sha256:cccc"
+
+[[hooks.SessionStart]]
+matcher = "startup"
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "echo start"
+timeout = 10
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "{cmd}"
+timeout = {t}
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "{cmd}"
+timeout = 3'
+use_codex codex-toml-old-timeout
+cfill "$codex_toml_old"
+printf '%s\n' "${REPLY//\{t\}/10}" | sed 's/$/\r/' > "$ctoml"; old_bytes="$(bytes "$ctoml")"
+printf '%s\n' "${REPLY//\{t\}/30}" | sed 's/$/\r/' > "$work/codex-toml-old-want.toml"; want_bytes="$(bytes "$work/codex-toml-old-want.toml")"
+msg="$(run_setup --check)"
+check codex-toml-old-timeout-check "$old_bytes yes yes no" "$(bytes "$ctoml") $(ok has "$msg" "would raise the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $ctoml") $(ok has "$msg" "  Codex runs a raised hook only after the user trusts it again in /hooks") $(ok has "$msg" ACTION)"
+msg="$(run_setup)"
+check codex-toml-old-timeout-raised "$want_bytes" "$(bytes "$ctoml")"
+check codex-toml-old-timeout-backup "$old_bytes no" "$(bytes "$ctoml.bak-agent-menu") $(ok test -e "$cjson")"
+check codex-toml-old-timeout-reports "yes yes yes no" "$(ok has "$msg" "the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $ctoml") $(ok has "$msg" "raised the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $ctoml") $(ok has "$msg" "$codex_raise") $(ok has "$msg" "added the open-chat record's Codex")"
+before="$(bytes "$ctoml")"; bi="$(inode "$ctoml")"
+msg="$(run_setup)"
+check codex-toml-old-timeout-rerun-unchanged "$before $bi no no 0" "$(bytes "$ctoml") $(inode "$ctoml") $(ok has "$msg" raise) $(ok has "$msg" ACTION) $(find "$CODEX_HOME" -name '*-agent-menu*' ! -name '*.bak-agent-menu' | wc -l | tr -d ' ')"
+
+# A higher timeout (60, set by hand) is left alone in either file: --check finds nothing to
+# raise, and a run writes no byte, makes no backup and asks for no trust.
+for kind in json toml; do
+  use_codex "codex-$kind-high-timeout"
+  if [ "$kind" = json ]; then f="$cjson"; cfill "$codex_json_old"; else f="$ctoml"; cfill "$codex_toml_old"; fi
+  printf '%s' "${REPLY//\{t\}/60}" > "$f"
+  before="$(bytes "$f")"; bi="$(inode "$f")"
+  msg="$(run_setup --check)"
+  check "codex-$kind-high-timeout-check" "yes no no no" "$(ok has "$msg" "the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $f") $(ok has "$msg" "would raise") $(ok has "$msg" "would add the open-chat record's Codex") $(ok has "$msg" "trusts it again")"
+  msg="$(run_setup)"
+  check "codex-$kind-high-timeout-kept" "$before $bi no no no 0" "$(bytes "$f") $(inode "$f") $(ok test -e "$f.bak-agent-menu") $(ok has "$msg" raise) $(ok has "$msg" "ACTION: in Codex") $(find "$CODEX_HOME" -name '*-agent-menu*' ! -name '*.bak-agent-menu' | wc -l | tr -d ' ')"
+done
+
+# The hook in the other file: config.toml declares other hooks inline, hooks.json holds the
+# record's at 10; hooks.json is raised and config.toml left as it is.
+use_codex codex-other-file-old-timeout
+printf '%s' "$stop_toml" > "$ctoml"
+cfill "$codex_json_fresh"; fresh="$REPLY"; t30='"timeout": 30'; t10='"timeout": 10'; old="${REPLY//"$t30"/$t10}"
+printf '%s' "$old" > "$cjson"
+msg="$(run_setup)"
+check codex-other-file-old-timeout-raised "${fresh}x ${stop_toml}x no ${old}x" "$(cat "$cjson"; printf x) $(cat "$ctoml"; printf x) $(ok test -e "$ctoml.bak-agent-menu") $(cat "$cjson.bak-agent-menu" 2>/dev/null; printf x)"
+check codex-other-file-old-timeout-reports "yes yes yes yes" "$(ok has "$msg" "Codex hooks (SessionStart, SessionEnd) are already in $cjson") $(ok has "$msg" "saved the previous $cjson as $cjson.bak-agent-menu") $(ok has "$msg" "raised the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $cjson") $(ok has "$msg" "$codex_raise")"
+
+# toml_raise_hook_timeout: a timeout at or above 30, or none, is kept; one before the command,
+# a fraction, and a trailing comment are handled; another event's table is not touched.
+pat='restore-record\..* codex$'
+tone() { printf '[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\n%scommand = '"'"'bash /fixture/restore-record.sh codex'"'"'\n%s' "$1" "$2"; }
+tone '' 'timeout = 45
+' > "$work/tt45.toml"; tone '' '' > "$work/ttnone.toml"; tone '' 'timeout = 10
+' > "$work/tt10.toml"
+tone '  timeout =  9.5   # seconds
+' '' > "$work/tt95.toml"; tone '  timeout =  30   # seconds
+' '' > "$work/tt30.toml"
+check codex-toml-timeout-high-or-missing-kept "kept kept kept no" "$(toml_raise_hook_timeout "$work/tt45.toml" "$work/tt45b.toml" SessionStart 30 '' "$pat") $(toml_raise_hook_timeout "$work/ttnone.toml" "$work/ttnoneb.toml" SessionStart 30 '' "$pat") $(toml_raise_hook_timeout "$work/tt10.toml" "$work/tt10b.toml" SessionEnd 30 '' "$pat") $(ok test -e "$work/tt45b.toml")"
+check codex-toml-timeout-comment-kept "raised 9.5 $(bytes "$work/tt30.toml")" "$(toml_raise_hook_timeout "$work/tt95.toml" "$work/tt95b.toml" SessionStart 30 '' "$pat") $(bytes "$work/tt95b.toml")"
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."

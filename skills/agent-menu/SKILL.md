@@ -32,9 +32,9 @@ the user's own Claude Code and Codex settings and sets `restore_session =
 false` under `[general]` in Warp's settings, so Warp's own restore stays out
 of the menu's. These are line edits that a second run leaves alone; tell the
 user Warp may need a restart. When setup prints an `ACTION:` line for Codex,
-pass it on: Codex runs the new hooks only after the user runs `/hooks` in
-Codex and trusts both. What changes and how to undo it are in the details
-reference linked below.
+pass it on: Codex runs new hooks, and a hook whose timeout setup raised, only
+after the user runs `/hooks` in Codex and trusts them. What changes and how to
+undo it are in the details reference linked below.
 
 To change flags, a model, or the projects root later, edit the config file;
 nothing else needs to change. An optional `new_project` line in an agent's block

@@ -19,8 +19,11 @@
   missing key, no [general], a dotted key, CRLF, a comment, no file, an empty file), and
   Codex: no folder, no hooks.json, a hooks.json with other hooks, a config.toml with
   inline hooks (then the tables go there), each with a second run, hooks there by hand,
-  one event there, the hooks in the other file, an event as a plain key, CRLF, and the
-  ACTION line asking the user to trust the hooks in /hooks.
+  one event there, the hooks in the other file, an event as a plain key, CRLF, the
+  ACTION line asking the user to trust the hooks in /hooks, and an earlier setup's
+  SessionStart timeout of 10 raised to 30 in hooks.json, in config.toml (CRLF, trust
+  tables kept) and in the other file, with an ACTION line asking to trust it again, and
+  a higher one (60) left alone.
   Run under Windows PowerShell 5.1: powershell -NoProfile -File test-setup.ps1
 #>
 [CmdletBinding()]
@@ -521,7 +524,7 @@ $codexJsonFresh = LF @'
           {
             "type": "command",
             "command": "{cmd}",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -545,7 +548,7 @@ $msg = Invoke-Setup
 $got = if (Test-Path $cjson) { Read-Text $cjson } else { '<none>' }
 Report "codex-hooks-json-created-exact" ($got -ceq $codexJsonFresh.Replace('{cmd}', $codexCmdJson)) $got
 $p = $got | ConvertFrom-Json
-Report "codex-hooks-json-parses" ((@($p.PSObject.Properties).Count -eq 1) -and ($p.hooks.SessionStart[0].hooks[0].command -ceq $codexCmd) -and ($p.hooks.SessionStart[0].hooks[0].timeout -eq 10) -and ($p.hooks.SessionEnd[0].hooks[0].timeout -eq 3)) ""
+Report "codex-hooks-json-parses" ((@($p.PSObject.Properties).Count -eq 1) -and ($p.hooks.SessionStart[0].hooks[0].command -ceq $codexCmd) -and ($p.hooks.SessionStart[0].hooks[0].timeout -eq 30) -and ($p.hooks.SessionEnd[0].hooks[0].timeout -eq 3)) ""
 Report "codex-config-without-inline-hooks-untouched" (((Read-Text $ctoml) -ceq $stateOnly) -and (-not (Test-Path "$ctoml.bak-agent-menu")) -and (-not (Test-Path "$cjson.bak-agent-menu"))) ""
 Report "codex-first-run-reports" (($msg -like "*added the open-chat record's Codex hooks (SessionStart, SessionEnd) to $cjson*") -and ($msg -like "*$codexAction*")) $msg
 $before = Read-Bytes $cjson; $t0 = (Get-Item $cjson).LastWriteTimeUtc
@@ -602,7 +605,7 @@ $codexOthersAfter = (LF @'
           {
             "type": "command",
             "command": "{cmd}",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -717,7 +720,7 @@ timeout = 3
 [[hooks.SessionStart.hooks]]
 type = "command"
 command = '{cmd}'
-timeout = 10
+timeout = 30
 
 [mcp_servers.fixture]
 command = "fixture-server"
@@ -765,7 +768,7 @@ command = 'powershell.exe -File "C:\fixture\restore-record.ps1" codex'
 '@
 Write-Text $ctoml $oneToml
 $msg = Invoke-Setup
-Report "codex-toml-one-adds-the-other" (((Read-Text $ctoml) -ceq ($oneToml + "`n`n" + (@(Get-RecordHookTomlBlock 'codex' (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') 'SessionStart' 10) -join "`n") + "`n")) -and ($msg -like "*Codex hooks (SessionStart) to $ctoml (SessionEnd was there already)*") -and ($msg -like '*trust the open-chat record''s hooks (SessionStart);*')) ((Read-Text $ctoml) + " | " + $msg)
+Report "codex-toml-one-adds-the-other" (((Read-Text $ctoml) -ceq ($oneToml + "`n`n" + (@(Get-RecordHookTomlBlock 'codex' (Join-Path $env:AGENT_MENU_DIR 'restore-record.ps1') 'SessionStart' 30) -join "`n") + "`n")) -and ($msg -like "*Codex hooks (SessionStart) to $ctoml (SessionEnd was there already)*") -and ($msg -like '*trust the open-chat record''s hooks (SessionStart);*')) ((Read-Text $ctoml) + " | " + $msg)
 
 Use-Codex 'codex-other-file'
 $stopToml = LF @'
@@ -789,6 +792,146 @@ Report "codex-toml-static-left-alone" (((Read-Text $ctoml) -ceq $staticToml) -an
 $crlf = "[[hooks.Stop]]`r`n  [[hooks.Stop.hooks]]`r`n  type = `"command`"`r`n  command = `"echo stop`""
 $r = Add-TomlHookBlock $crlf 'SessionStart' @('[[hooks.SessionStart]]', '', '[[hooks.SessionStart.hooks]]', 'type = "command"', 'timeout = 10') '' 'restore-record\..* codex$'
 Report "codex-toml-crlf-indent" (($r.Status -eq 'added') -and ($r.Text -ceq ($crlf + "`r`n`r`n[[hooks.SessionStart]]`r`n`r`n[[hooks.SessionStart.hooks]]`r`n  type = `"command`"`r`n  timeout = 10`r`n"))) ($r.Text -replace "`r", '<CR>' -replace "`n", '<LF>')
+
+# --- 10. Codex hooks from an earlier setup, SessionStart at 10 seconds: setup writes 30 on a
+# fresh install and raises just that number to 30 in whichever file holds the hook, keeping
+# every other byte (SessionEnd's 3, another hook's 10, the trust tables); Codex's trust is
+# tied to a hash that covers the timeout, so setup asks the user to trust the hook again.
+$codexRaise = "ACTION: in Codex, run /hooks and trust the open-chat record's hooks (SessionStart) again; a raised timeout changes a hook's hash, and Codex skips a changed hook until it is trusted"
+$codexBlock = "[[hooks.SessionStart.hooks]]`ntype = `"command`"`ncommand = '{cmd}'`ntimeout = 30`n"
+Use-Codex 'codex-fresh-30'
+$msg = Invoke-Setup
+$p = if (Test-Path $cjson) { Read-Text $cjson | ConvertFrom-Json } else { $null }
+Report "codex-fresh-json-start-30" (($null -ne $p) -and ($p.hooks.SessionStart[0].hooks[0].timeout -eq 30) -and ($p.hooks.SessionEnd[0].hooks[0].timeout -eq 3)) $msg
+Use-Codex 'codex-fresh-toml-30'
+Write-Text $ctoml $stopToml
+$msg = Invoke-Setup
+Report "codex-fresh-toml-start-30" ((Read-Text $ctoml).Contains($codexBlock.Replace('{cmd}', $codexCmd)) -and (Read-Text $ctoml).Contains("command = '$codexCmd'`ntimeout = 3`n")) (Read-Text $ctoml)
+
+$codexJsonOld = LF @'
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "echo start", "timeout": 10 }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": {t}
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{cmd}",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
+
+'@
+Use-Codex 'codex-json-old-timeout'
+$oldText = $codexJsonOld.Replace('{cmd}', $codexCmdJson).Replace('{t}', '10')
+$newText = $codexJsonOld.Replace('{cmd}', $codexCmdJson).Replace('{t}', '30')
+Write-Text $cjson $oldText
+$msg = Invoke-SetupCheck
+Report "codex-json-old-timeout-check" (((Read-Text $cjson) -ceq $oldText) -and ($msg -like "*would raise the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $cjson*") -and ($msg -like '*  Codex runs a raised hook only after the user trusts it again in /hooks*') -and ($msg -notlike '*ACTION*')) $msg
+$msg = Invoke-Setup
+Report "codex-json-old-timeout-raised" ((Read-Text $cjson) -ceq $newText) (Read-Text $cjson)
+Report "codex-json-old-timeout-backup" ((Read-Text "$cjson.bak-agent-menu") -ceq $oldText) ""
+Report "codex-json-old-timeout-reports" (($msg -like "*the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $cjson*") -and ($msg -like "*raised the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $cjson*") -and ($msg -like "*$codexRaise*") -and ($msg -notlike "*added the open-chat record's Codex*")) $msg
+$before = Read-Bytes $cjson; $t0 = (Get-Item $cjson).LastWriteTimeUtc
+$msg = Invoke-Setup
+Report "codex-json-old-timeout-rerun-unchanged" (((Read-Bytes $cjson) -ceq $before) -and ((Get-Item $cjson).LastWriteTimeUtc -eq $t0) -and ($msg -notlike '*raise*') -and ($msg -notlike '*ACTION*')) $msg
+
+$codexTomlOld = LF @'
+model = "gpt-fixture"
+
+[hooks.state."config.toml:session_start[1]:hooks[0]"]
+trusted_hash = "sha256:cccc"
+
+[[hooks.SessionStart]]
+matcher = "startup"
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "echo start"
+timeout = 10
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = '{cmd}'
+timeout = {t}
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = '{cmd}'
+timeout = 3
+'@
+Use-Codex 'codex-toml-old-timeout'
+$oldText = $codexTomlOld.Replace('{cmd}', $codexCmd).Replace('{t}', '10').Replace("`n", "`r`n")
+$newText = $codexTomlOld.Replace('{cmd}', $codexCmd).Replace('{t}', '30').Replace("`n", "`r`n")
+Write-Text $ctoml $oldText
+$msg = Invoke-SetupCheck
+Report "codex-toml-old-timeout-check" (((Read-Text $ctoml) -ceq $oldText) -and ($msg -like "*would raise the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $ctoml*") -and ($msg -like '*  Codex runs a raised hook only after the user trusts it again in /hooks*') -and ($msg -notlike '*ACTION*')) $msg
+$msg = Invoke-Setup
+Report "codex-toml-old-timeout-raised" ((Read-Text $ctoml) -ceq $newText) ((Read-Text $ctoml) -replace "`r", '<CR>')
+Report "codex-toml-old-timeout-backup" (((Read-Text "$ctoml.bak-agent-menu") -ceq $oldText) -and (-not (Test-Path $cjson))) ""
+Report "codex-toml-old-timeout-reports" (($msg -like "*the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $ctoml*") -and ($msg -like "*raised the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $ctoml*") -and ($msg -like "*$codexRaise*") -and ($msg -notlike "*added the open-chat record's Codex*")) $msg
+$before = Read-Bytes $ctoml; $t0 = (Get-Item $ctoml).LastWriteTimeUtc
+$msg = Invoke-Setup
+Report "codex-toml-old-timeout-rerun-unchanged" (((Read-Bytes $ctoml) -ceq $before) -and ((Get-Item $ctoml).LastWriteTimeUtc -eq $t0) -and ($msg -notlike '*raise*') -and ($msg -notlike '*ACTION*')) $msg
+
+# A higher timeout (60, set by hand) is left alone in either file: -Check finds nothing to
+# raise, and a run writes no byte, makes no backup and asks for no trust.
+foreach ($hc in @(@{ Name = 'json'; File = 'hooks.json'; Text = $codexJsonOld.Replace('{cmd}', $codexCmdJson).Replace('{t}', '60') },
+                 @{ Name = 'toml'; File = 'config.toml'; Text = $codexTomlOld.Replace('{cmd}', $codexCmd).Replace('{t}', '60') })) {
+    Use-Codex "codex-$($hc.Name)-high-timeout"
+    $f = Join-Path $env:CODEX_HOME $hc.File
+    Write-Text $f $hc.Text
+    $before = Read-Bytes $f; $t0 = (Get-Item $f).LastWriteTimeUtc
+    $msg = Invoke-SetupCheck
+    Report "codex-$($hc.Name)-high-timeout-check" (($msg -like "*the open-chat record's Codex hooks (SessionStart, SessionEnd) are already in $f*") -and ($msg -notlike '*would raise*') -and ($msg -notlike "*would add the open-chat record's Codex*") -and ($msg -notlike '*trusts it again*')) $msg
+    $msg = Invoke-Setup
+    Report "codex-$($hc.Name)-high-timeout-kept" (((Read-Bytes $f) -ceq $before) -and ((Get-Item $f).LastWriteTimeUtc -eq $t0) -and (-not (Test-Path "$f.bak-agent-menu")) -and ($msg -notlike '*raise*') -and ($msg -notlike "*ACTION: in Codex*")) $msg
+}
+
+# The hook in the other file: config.toml declares other hooks inline, hooks.json holds the
+# record's at 10; hooks.json is raised and config.toml left as it is.
+Use-Codex 'codex-other-file-old-timeout'
+Write-Text $ctoml $stopToml
+$oldText = $codexJsonFresh.Replace('{cmd}', $codexCmdJson).Replace('"timeout": 30', '"timeout": 10')
+Write-Text $cjson $oldText
+$msg = Invoke-Setup
+Report "codex-other-file-old-timeout-raised" (((Read-Text $cjson) -ceq $codexJsonFresh.Replace('{cmd}', $codexCmdJson)) -and ((Read-Text $ctoml) -ceq $stopToml) -and (-not (Test-Path "$ctoml.bak-agent-menu")) -and ((Read-Text "$cjson.bak-agent-menu") -ceq $oldText)) (Read-Text $cjson)
+Report "codex-other-file-old-timeout-reports" (($msg -like "*Codex hooks (SessionStart, SessionEnd) are already in $cjson*") -and ($msg -like "*saved the previous $cjson as $cjson.bak-agent-menu*") -and ($msg -like "*raised the open-chat record's Codex SessionStart hook timeout from 10 to 30 s in $cjson*") -and ($msg -like "*$codexRaise*")) $msg
+
+# Set-TomlHookTimeout: a timeout at or above 30, or none, is kept; one before the command, a
+# fraction, and a trailing comment are handled; another event's table is not touched.
+$pat = 'restore-record\..* codex$'
+$one = "[[hooks.SessionStart]]`n[[hooks.SessionStart.hooks]]`n{a}command = 'bash /fixture/restore-record.sh codex'`n{b}"
+$r1 = Set-TomlHookTimeout $one.Replace('{a}', '').Replace('{b}', "timeout = 45`n") 'SessionStart' '' $pat 30
+$r2 = Set-TomlHookTimeout $one.Replace('{a}', '').Replace('{b}', '') 'SessionStart' '' $pat 30
+$r3 = Set-TomlHookTimeout $one.Replace('{a}', "  timeout =  9.5   # seconds`n").Replace('{b}', '') 'SessionStart' '' $pat 30
+$r4 = Set-TomlHookTimeout $one.Replace('{a}', '').Replace('{b}', "timeout = 10`n") 'SessionEnd' '' $pat 30
+Report "codex-toml-timeout-high-or-missing-kept" (($r1.Status -eq 'kept') -and ($r2.Status -eq 'kept') -and ($r4.Status -eq 'kept')) "$($r1.Status) $($r2.Status) $($r4.Status)"
+Report "codex-toml-timeout-comment-kept" (($r3.Status -eq 'raised') -and ($r3.Text -ceq $one.Replace('{a}', "  timeout =  30   # seconds`n").Replace('{b}', '')) -and ($r3.From -ceq '9.5')) "$($r3.Status) $($r3.Text)"
 
 foreach ($k in $saved.Keys) {
     if ($null -ne $saved[$k]) { Set-Item -Path "Env:\$k" -Value $saved[$k] } else { Remove-Item -Path "Env:\$k" -ErrorAction SilentlyContinue }
