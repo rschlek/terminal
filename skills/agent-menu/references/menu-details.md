@@ -633,8 +633,11 @@ opened after Warp starts.
   chat, run in the menu's tab, would be left alone in a window hidden behind the new one.
   The chats skill's `references/chats-details.md` has Warp's source for this. So before
   the first link the restore probes the lock: `Test-WarpLinkLock` on Windows (the probe the
-  chats skill's link check uses, `Mutex.TryOpenExisting` on each channel's name), and
-  `ro_link_lock` on Linux (`NameHasOwner` through `busctl`, `gdbus` or `dbus-send`). While
+  chats skill's link check uses, `Mutex.TryOpenExisting`), and `ro_link_lock` on Linux
+  (`NameHasOwner` through `busctl`, `gdbus` or `dbus-send`). Each channel has its own lock
+  and its own link scheme, and the restore's links are always `warp://`, the Stable build's
+  scheme, so the restore probes only Stable's lock (`Local\WarpStable_SingleInstance`,
+  `dev.warp.Warp`): a Preview or Dev Warp holding its own cannot take the link. While
   some Warp holds it, or when the probe cannot tell (macOS, where the system hands a link
   to the running app, so this cannot happen; no session bus or no D-Bus tool), the restore
   runs as above, unchanged. With no holder, every chat goes by link, the first one first,
@@ -646,8 +649,12 @@ opened after Warp starts.
   menu's own tab runs none of the chats: it says where they went and shows the normal menu.
   If the new Warp cannot be told apart, the chats still all go by link, and the state and
   stamps stay with the menu's Warp. If no Warp holds the lock 15 s after the first link,
-  the other chats are not sent and stay due. `-NoLaunch` on Windows reports the split and
-  changes nothing.
+  the first chat is not stamped (its link may have opened nothing), the others are not
+  sent, and every chat stays due; the message says so. Before each later link the lock is
+  probed again (no added wait), and when no Warp holds it any more the unsent chats are not
+  sent and stay due. Where it is uncertain whether a chat opened, it stays due: a chat that
+  does not come back is worse than a rare second copy. `-NoLaunch` on Windows reports the
+  split and changes nothing.
 - **The reopen stamp.** Each chat whose tab was opened (and the first chat) moves to the
   running Warp at once: its record gets that Warp's `warp_pid` and `warp_start`,
   `last_start` now and `last_start_source` `reopen`, and any end cleared, as its own
@@ -694,14 +701,15 @@ the `CLAUDE*` and `ANTHROPIC*` strip, the menu itself on a fresh start, the reop
 each reopened record, the restore log, the gone sweep at menu start, and a simulated split
 (no Warp holds the lock: every chat by link in order, the new Warp stored and stamped, a
 tab in it not restoring again, a new Warp that cannot be told apart, no Warp taking the
-lock, `-DryRun`, and the bash menu showing its home screen), plus the lock held, which
-keeps today's restore. Test-only variables stand in for the machine: on Windows
-`CHATS_WARP_LOCK` names a mutex to probe instead of Warp's (the test holds it, or a stub
-opener takes it on the first link) and `CHATS_WARP_PROCESSES` a file of
+lock, the new Warp letting it go partway, another channel's lock held, `-DryRun`, and the
+bash menu showing its home screen), plus the lock held, which keeps today's restore.
+Test-only variables stand in for the machine: on Windows `CHATS_WARP_LOCK` names a mutex
+to probe instead of Warp's, a `{channel}` in it standing for the channel (the test holds
+it, or a stub opener takes it on the first link), and `CHATS_WARP_PROCESSES` a file of
 `<pid><TAB><name><TAB><parent pid>[<TAB><start>]` lines standing in for the Warp
 processes; in bash `AGENT_MENU_WARP_LOCK` names a file that stands in for the bus name
 (some Warp owns it while the file exists, and its `<pid><TAB><start>` line names that
-Warp). With `AGENT_MENU_OPEN_LINK` set and these unset, the restore probes nothing and
+Warp; a `{channel}` in the path stands for Stable). With `AGENT_MENU_OPEN_LINK` set and these unset, the restore probes nothing and
 runs as when some Warp holds the lock. `AGENT_MENU_ANCESTRY` names a file of
 `<pid><TAB><name><TAB><start>` lines that replaces the process table (a process not
 listed is not running), `AGENT_MENU_OPEN_LINK` names a program run with each link
