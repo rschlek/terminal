@@ -50,7 +50,10 @@
 # own the name before it sends the next, takes that owner as the new Warp, stamps every chat
 # into it and stores it in restore-state.txt, so a menu tab opened there does not restore again.
 # This tab runs no chat: it says where the chats went and shows the menu. When no Warp owns the
-# name by then, the other chats are not sent (each would start yet another Warp); they stay due.
+# name by then, the first chat is not stamped (its link may have opened nothing) and the others
+# are not sent (each would start yet another Warp): every chat stays due. Before each later
+# link the name is asked about again; when no Warp owns it any more, the unsent chats stay due.
+# Only dev.warp.Warp is asked about: the restore's links are warp://, the Stable build's scheme.
 #
 # Functions:
 #   ro_read_state                RO_STATE_PID, RO_STATE_START, RO_STATE_MS; exit 1 when none
@@ -80,7 +83,8 @@
 #                          while it is set, ro_link_lock cannot tell unless
 #                          AGENT_MENU_WARP_LOCK is set
 #   AGENT_MENU_WARP_LOCK   a file standing in for the bus name: while it exists some Warp owns
-#                          the name, and its line `<pid><TAB><start>` names that Warp
+#                          the name, and its line `<pid><TAB><start>` names that Warp; a
+#                          {channel} in the path stands for Stable, the channel probed
 
 # The pause between two reopened tabs, as on Windows.
 RO_DELAY=1.5
@@ -288,9 +292,11 @@ ro_strip_agent_env() {
   done
 }
 
-# --- Where a link goes (Linux): whether some Warp owns one of Warp's well-known bus names
-# (Warp's app id per channel, as for the Windows lock).
-RO_WARP_BUS_NAMES="dev.warp.Warp dev.warp.WarpPreview dev.warp.WarpDev dev.warp.WarpLocal dev.warp.WarpOss"
+# --- Where a link goes (Linux): whether some Warp owns the well-known bus name a warp:// link
+# reaches. Each channel has its own name (Warp's app id) and its own link scheme; the restore's
+# links are always warp://, the Stable build's scheme, so only the Stable name is asked about:
+# a Preview or Dev Warp owning its own name cannot take a warp:// link.
+RO_WARP_BUS_NAMES="dev.warp.Warp"
 # After the first link of a split restore: up to RO_LOCK_TRIES probes, RO_LOCK_POLL s apart.
 RO_LOCK_TRIES=60
 RO_LOCK_POLL=0.25
@@ -311,11 +317,13 @@ ro_dbus() {
   [ -n "$REPLY" ]
 }
 ro_link_lock() {
-  local line="" n pid
+  local line="" n pid f
   RO_LOCK_PID=""; RO_LOCK_START=""
   if [ -n "${AGENT_MENU_WARP_LOCK:-}" ]; then
-    [ -e "$AGENT_MENU_WARP_LOCK" ] || return 1
-    IFS= read -r line < "$AGENT_MENU_WARP_LOCK" || true
+    # A {channel} in the stand-in's path stands for the channel the link reaches, Stable.
+    f="${AGENT_MENU_WARP_LOCK//\{channel\}/Stable}"
+    [ -e "$f" ] || return 1
+    IFS= read -r line < "$f" || true
     case "$line" in *"	"*) RO_LOCK_PID="${line%%	*}"; RO_LOCK_START="${line#*	}" ;; esac
     return 0
   fi
@@ -355,32 +363,46 @@ ro_wait_new_warp() {
 }
 # ro_split_restore <tab configs dir>: no Warp owns the name, so the first link starts a new
 # Warp. Every chat (RO_S_NAMES, RO_S_PATHS, RO_S_TEXTS, RO_S_IDS, the first chat first) goes by
-# link; after the first one the restore waits for the new Warp before the next. This tab runs
-# none of them.
+# link; after the first one the restore waits for the new Warp before the next, and asks again
+# before each later link. A chat is stamped only once a Warp owns the name after its link; when
+# none does, it and every unsent chat stay due (a chat that does not come back is worse than a
+# rare second copy). This tab runs none of them.
 ro_split_restore() {
-  local i=0 sent=0 waited=0 held=1 left
+  local i=0 sent=0 waited=0 held=1 left rc
+  RO_NEW_PID=""
   printf 'agent-menu: reopening %s chat(s) that were open when Warp closed, all in a new tab: no running Warp owns its bus name (this Warp most likely started while an earlier one was still closing), so the first warp:// link starts a new Warp in a window of its own\n' "${#RO_S_NAMES[@]}" >&3
   mkdir -p "$1" 2>/dev/null
   while [ "$i" -lt "${#RO_S_NAMES[@]}" ]; do
-    [ "$sent" -gt 0 ] && sleep "$RO_DELAY"
+    if [ "$sent" -gt 0 ]; then
+      sleep "$RO_DELAY"
+      # The Warp the chats went to must still own the name, or this link would start yet
+      # another Warp.
+      ro_link_lock; rc=$?
+      if [ "$rc" = 1 ]; then
+        printf 'agent-menu: the Warp the reopened chats went to no longer owns its bus name, so the other %s chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back\n' "$((${#RO_S_NAMES[@]} - i))" >&3
+        break
+      fi
+    fi
     if printf '%s' "${RO_S_TEXTS[i]}" > "${RO_S_PATHS[i]}" && ( ro_strip_agent_env; ro_open_link "warp://tab_config/${RO_S_NAMES[i]}" ); then
       sent=$((sent + 1))
       if [ "$waited" = 0 ]; then waited=1; ro_wait_new_warp || held=0; fi
+      if [ "$held" = 0 ]; then
+        # No Warp confirmed the first link: its chat may not have opened, so it is not
+        # stamped, and nothing more is sent. Every chat stays due.
+        left=$((${#RO_S_NAMES[@]} - i - 1))
+        printf 'agent-menu: the link for chat %s was sent, but no Warp took the bus name in time, so that chat may not have opened and the other %s chat(s) are not reopened now (each would start yet another Warp); all %s chat(s) stay due: quit Warp fully, start it again, and they come back\n' "${RO_S_IDS[i]}" "$left" "${#RO_S_NAMES[@]}" >&3
+        break
+      fi
       if [ -n "$RO_NEW_PID" ] && command -v rd_stamp_reopen > /dev/null 2>&1; then
         rd_stamp_reopen "${RO_S_IDS[i]}" "$RO_NEW_PID" "$RO_NEW_MS" > /dev/null 2>&1 || true
       else ro_stamp "${RO_S_IDS[i]}"; fi
-      if [ "$held" = 0 ]; then
-        left=$((${#RO_S_NAMES[@]} - i - 1))
-        [ "$left" -gt 0 ] && printf 'agent-menu: no Warp took the bus name after the first link, so the other %s chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back\n' "$left" >&3
-        break
-      fi
     else printf 'agent-menu: could not reopen chat %s\n' "${RO_S_IDS[i]}" >&3; fi
     i=$((i + 1))
   done
   if [ -n "$RO_NEW_PID" ]; then
     ro_write_state "$RO_NEW_PID" "$RO_NEW_START"
     printf 'agent-menu: the reopened chats are in the Warp window that started for them (Warp process %s); this tab runs none of them\n' "$RO_NEW_PID" >&3
-  elif [ "$sent" -gt 0 ]; then
+  elif [ "$sent" -gt 0 ] && [ "$held" = 1 ]; then
     printf 'agent-menu: the reopened chats are in another Warp window; this tab runs none of them\n' >&3
   fi
   return 0

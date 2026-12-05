@@ -710,29 +710,36 @@ Report "restore-two-tabs-one-restores" (($outs -ceq 'menu,zz-a') -and ((Get-Line
 # CHATS_WARP_PROCESSES stands in for the Warp processes (this tab's Warp 2000 and its
 # crash-recovery child). The split opener records each link as the stub does, and on the first
 # one plays the Warp that link started: it takes the test mutex (unless RESTORE_TEST_SPLIT is
-# no-lock) and, for new-warp, adds Warp 3000 (started now) and its own child to the processes.
+# no-lock) and, for new-warp and dies, adds Warp 3000 (started now) and its own child to the
+# processes; for dies, that Warp lets the lock go again at the second link. CHATS_WARP_LOCK has
+# a {channel} in it, so each channel has its own test mutex; the restore probes only Stable's.
 $splitOpener = Join-Path $rw 'split-opener.ps1'
 Write-Text $splitOpener @'
 & $env:RESTORE_TEST_STUB $args[0]
+$global:RestoreTestCalls++
 if ($null -eq $global:RestoreTestB) {
     $global:RestoreTestB = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
-    if ($env:RESTORE_TEST_SPLIT -ne 'no-lock') { $global:RestoreTestMutex = New-Object System.Threading.Mutex($false, $env:CHATS_WARP_LOCK) }
-    if ($env:RESTORE_TEST_SPLIT -eq 'new-warp') {
+    if ($env:RESTORE_TEST_SPLIT -ne 'no-lock') { $global:RestoreTestMutex = New-Object System.Threading.Mutex($false, $env:CHATS_WARP_LOCK.Replace('{channel}', 'Stable')) }
+    if ($env:RESTORE_TEST_SPLIT -eq 'new-warp' -or $env:RESTORE_TEST_SPLIT -eq 'dies') {
         [IO.File]::AppendAllText($env:CHATS_WARP_PROCESSES, "3000`twarp.exe`t8001`t$($global:RestoreTestB)`n3001`twarp.exe`t3000`t$($global:RestoreTestB)`n")
     }
+} elseif ($env:RESTORE_TEST_SPLIT -eq 'dies' -and $global:RestoreTestCalls -eq 2 -and $null -ne $global:RestoreTestMutex) {
+    $global:RestoreTestMutex.Dispose(); $global:RestoreTestMutex = $null
 }
 '@
 $warpProcs = Join-Path $rw 'warp-processes.tsv'
 function Reset-Split([string]$Mode) {
     if ($null -ne $global:RestoreTestMutex) { $global:RestoreTestMutex.Dispose(); $global:RestoreTestMutex = $null }
-    $global:RestoreTestB = $null
+    if ($null -ne $global:RestoreTestOther) { $global:RestoreTestOther.Dispose(); $global:RestoreTestOther = $null }
+    $global:RestoreTestB = $null; $global:RestoreTestCalls = 0
     $env:RESTORE_TEST_SPLIT = $Mode
     Write-Text $warpProcs ("2000`twarp.exe`t8001`t$($W2.Start)`n2001`twarp.exe`t2000`t$($W2.Start)`n")
     New-ThreeDue
 }
 $env:RESTORE_TEST_STUB = $opener
 $env:AGENT_MENU_OPEN_LINK = $splitOpener
-$env:CHATS_WARP_LOCK = "Local\agent-menu-test-lock-$PID-$([guid]::NewGuid().ToString('N'))"
+$env:CHATS_WARP_LOCK = "Local\agent-menu-test-lock-{channel}-$PID-$([guid]::NewGuid().ToString('N'))"
+$stableLock = $env:CHATS_WARP_LOCK.Replace('{channel}', 'Stable')
 $env:CHATS_WARP_PROCESSES = $warpProcs
 Set-Ancestry $W2
 function Get-Stamp([string]$Id) { $j = [IO.File]::ReadAllText((Join-Path $openChats "$Id.json")) | ConvertFrom-Json; return "$($Id):$($j.warp_pid):$($j.warp_start):$($j.last_start_source)" }
@@ -744,9 +751,9 @@ function Invoke-Captured([scriptblock]$Block) {
 
 # Some Warp holds the lock (the test mutex is held before the restore): today's restore.
 Reset-Split 'new-warp'
-$global:RestoreTestMutex = New-Object System.Threading.Mutex($false, $env:CHATS_WARP_LOCK)
+$global:RestoreTestMutex = New-Object System.Threading.Mutex($false, $stableLock)
 $global:RestoreTestB = 'held before'     # the opener plays no new Warp
-Report "restore-split-probe"(-not (Test-LinkStartsNewWarp)) ""
+Report "restore-split-probe" (-not (Test-LinkStartsNewWarp)) ""
 $first = Invoke-StartRestore $cfgR 6>$null
 Report "restore-lock-held-first-chat-here" (($first.Id -ceq 'zz-a') -and (((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-mm-b|True||kept|warp://tab_config/agent-menu-reopen-aa-c|True||kept') -and ((Read-RestoreState).Pid -eq 2000)) "$($first.Id) | $((Get-Lines $linkLog) -join ' | ')"
 
@@ -780,14 +787,31 @@ $first = Invoke-Captured { Invoke-StartRestore $cfgR }
 $stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { Get-Stamp $n })
 Report "restore-split-unknown-warp" (($null -eq $first) -and ((Get-Lines $linkLog).Count -eq 3) -and ((Read-RestoreState).Pid -eq 2000) -and (($stamps -join '|') -ceq ((@('zz-a', 'mm-b', 'aa-c') | ForEach-Object { "$($_):2000:$($W2.Start):reopen" }) -join '|')) -and (($capMsgs -join '|') -match 'another Warp window')) (($stamps + $capMsgs) -join ' | ')
 
-# No Warp takes the lock after the first link: the others are not sent (each would start yet
-# another Warp) and stay due.
+# No Warp takes the lock after the first link: the first chat is not stamped (its link may have
+# opened nothing), the others are not sent (each would start yet another Warp), and all stay due.
 Reset-Split 'no-lock'
 $first = Invoke-Captured { Invoke-StartRestore $cfgR }
 $script:NewWarpWaitMs = 15000
 $stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { Get-Stamp $n })
-$wantStamps = "zz-a:2000:$($W2.Start):reopen|mm-b:1000:$($W1.Start):startup|aa-c:1000:$($W1.Start):startup"
-Report "restore-split-no-lock-stops" (($null -eq $first) -and (((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-zz-a|True||kept') -and (($stamps -join '|') -ceq $wantStamps) -and ((Read-RestoreState).Pid -eq 2000) -and (($capMsgs -join '|') -match 'other 2 chat\(s\) are not reopened now')) (($stamps + $capMsgs + (Get-Lines $linkLog)) -join ' | ')
+$wantStamps = "zz-a:1000:$($W1.Start):startup|mm-b:1000:$($W1.Start):startup|aa-c:1000:$($W1.Start):startup"
+Report "restore-split-no-lock-stops" (($null -eq $first) -and (((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-zz-a|True||kept') -and (($stamps -join '|') -ceq $wantStamps) -and ((Read-RestoreState).Pid -eq 2000) -and (($capMsgs -join '|') -match 'chat zz-a was sent, but no Warp took') -and (($capMsgs -join '|') -match 'may not have opened') -and (($capMsgs -join '|') -match 'all 3 chat\(s\) stay due') -and -not (($capMsgs -join '|') -match 'this tab runs none')) (($stamps + $capMsgs + (Get-Lines $linkLog)) -join ' | ')
+
+# The new Warp lets the lock go partway (it died): the probe before the next link finds no
+# holder, so the unsent chat is not sent and stays due; the ones sent are stamped.
+Reset-Split 'dies'
+$first = Invoke-Captured { Invoke-StartRestore $cfgR }
+$bStart = ConvertTo-RestoreIso (ConvertTo-RestoreMs $global:RestoreTestB)
+$stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { Get-Stamp $n })
+$wantStamps = "zz-a:3000:$($bStart):reopen|mm-b:3000:$($bStart):reopen|aa-c:1000:$($W1.Start):startup"
+Report "restore-split-lock-lost-stops" (($null -eq $first) -and (((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-zz-a|True||kept|warp://tab_config/agent-menu-reopen-mm-b|True||kept') -and (($stamps -join '|') -ceq $wantStamps) -and (($capMsgs -join '|') -match 'no longer holds the single-instance lock, so the other 1 chat\(s\) are not reopened now')) (($stamps + $capMsgs + (Get-Lines $linkLog)) -join ' | ')
+
+# Another channel's Warp (Preview) holds its own lock and Stable's is free: a warp:// link
+# still starts a new Stable Warp, so the restore takes the split path.
+Reset-Split 'new-warp'
+$global:RestoreTestOther = New-Object System.Threading.Mutex($false, $env:CHATS_WARP_LOCK.Replace('{channel}', 'Preview'))
+$probeAll = Test-WarpLinkLock
+$first = Invoke-Captured { Invoke-StartRestore $cfgR }
+Report "restore-split-other-channel-held" ($probeAll -and ($null -eq $first) -and ((Get-Lines $linkLog).Count -eq 3) -and ((Get-Lines $linkLog)[0] -like 'warp://tab_config/agent-menu-reopen-zz-a|*') -and ((Read-RestoreState).Pid -eq 3000)) (($capMsgs + (Get-Lines $linkLog)) -join ' | ')
 
 # -DryRun (the menu's -NoLaunch) says every chat would go by link and changes nothing.
 Reset-Split 'new-warp'

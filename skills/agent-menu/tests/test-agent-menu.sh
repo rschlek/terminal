@@ -584,25 +584,31 @@ check restore-two-tabs-one-restores "menu,zz-a|2" "$(printf '%s\n' "$(cat "$rw/o
 # One window: a simulated split. AGENT_MENU_WARP_LOCK stands in for Warp's bus name (some Warp
 # owns it while the file exists; its line names that Warp). The split opener records each link
 # as the stub does, and on the first one plays the Warp that link started: for new-warp it
-# takes the name as Warp 3000, for lock-only it takes it without saying which Warp it is, and
-# for no-lock it never takes it.
+# takes the name as Warp 3000, for lock-only it takes it without saying which Warp it is, for
+# no-lock it never takes it, and for dies it takes it as Warp 3000 and lets it go again at the
+# second link. The stand-in's path has a {channel} in it, so each channel has its own file; the
+# restore asks only about Stable's.
 printf '%s\n' '#!/usr/bin/env bash' '"$RESTORE_TEST_STUB" "$1"' \
-  '[ -e "$RESTORE_TEST_SPLIT_DONE" ] && exit 0; : > "$RESTORE_TEST_SPLIT_DONE"' \
+  'if [ -e "$RESTORE_TEST_SPLIT_DONE" ]; then' \
+  '  if [ "$RESTORE_TEST_SPLIT" = dies ] && [ ! -e "$RESTORE_TEST_SPLIT_DONE.2" ]; then : > "$RESTORE_TEST_SPLIT_DONE.2"; rm -f "$RESTORE_TEST_STABLE_LOCK"; fi' \
+  '  exit 0' \
+  'fi' \
+  ': > "$RESTORE_TEST_SPLIT_DONE"' \
   'case "$RESTORE_TEST_SPLIT" in' \
-  '  new-warp) printf "3000\t%s\n" "$RESTORE_TEST_B_START" > "$AGENT_MENU_WARP_LOCK" ;;' \
-  '  lock-only) : > "$AGENT_MENU_WARP_LOCK" ;;' \
+  '  new-warp|dies) printf "3000\t%s\n" "$RESTORE_TEST_B_START" > "$RESTORE_TEST_STABLE_LOCK" ;;' \
+  '  lock-only) : > "$RESTORE_TEST_STABLE_LOCK" ;;' \
   'esac' > "$rw/split-opener.sh"
 chmod +x "$rw/split-opener.sh"
 bs="$(rt 10:30:00.000)"
-export RESTORE_TEST_STUB="$rw/opener.sh" AGENT_MENU_OPEN_LINK="$rw/split-opener.sh" AGENT_MENU_WARP_LOCK="$rw/warp-lock" \
-  RESTORE_TEST_SPLIT_DONE="$rw/split-done" RESTORE_TEST_B_START="$bs"
-reset_split() { rm -f "$AGENT_MENU_WARP_LOCK" "$RESTORE_TEST_SPLIT_DONE"; export RESTORE_TEST_SPLIT="$1"; new_three_due; : > "$rw/screen"; }
+export RESTORE_TEST_STUB="$rw/opener.sh" AGENT_MENU_OPEN_LINK="$rw/split-opener.sh" AGENT_MENU_WARP_LOCK="$rw/warp-lock-{channel}" \
+  RESTORE_TEST_STABLE_LOCK="$rw/warp-lock-Stable" RESTORE_TEST_SPLIT_DONE="$rw/split-done" RESTORE_TEST_B_START="$bs"
+reset_split() { rm -f "$rw"/warp-lock-* "$RESTORE_TEST_SPLIT_DONE" "$RESTORE_TEST_SPLIT_DONE.2"; export RESTORE_TEST_SPLIT="$1"; new_three_due; : > "$rw/screen"; }
 stamp_of() { printf '%s:%s:%s:%s' "$1" "$(rfield "$1" warp_pid)" "$(rfield "$1" warp_start)" "$(rfield "$1" last_start_source)"; }
 set_ancestry 2000 "$w2s"
 
 # Some Warp owns the name: today's restore.
 reset_split new-warp
-printf '2000\t%s\n' "$w2s" > "$AGENT_MENU_WARP_LOCK"; : > "$RESTORE_TEST_SPLIT_DONE"
+printf '2000\t%s\n' "$w2s" > "$RESTORE_TEST_STABLE_LOCK"; : > "$RESTORE_TEST_SPLIT_DONE"
 check restore-split-probe "0|2000" "$(ro_link_lock --owner; echo "$?|$RO_LOCK_PID")"
 ro_start_restore "$scripts"; rc=$?
 check restore-lock-held-first-chat-here "0|zz-a|warp://tab_config/agent-menu-reopen-mm-b|yes||kept,warp://tab_config/agent-menu-reopen-aa-c|yes||kept|2000	$w2s" \
@@ -636,19 +642,33 @@ ro_start_restore "$scripts"; rc=$?
 check restore-split-unknown-warp "1|3|2000	$w2s|zz-a:2000:\"$w2s\":\"reopen\"|aa-c:2000:\"$w2s\":\"reopen\"|yes" \
   "$rc|$(nlines "$links")|$(cat "$(ro_state_path)")|$(stamp_of zz-a)|$(stamp_of aa-c)|$(grep -qF 'the reopened chats are in another Warp window' "$rw/screen" && echo yes || echo no)"
 
-# No Warp takes the name after the first link: the others are not sent (each would start yet
-# another Warp) and stay due.
+# No Warp takes the name after the first link: the first chat is not stamped (its link may have
+# opened nothing), the others are not sent (each would start yet another Warp), and all stay due.
 reset_split no-lock
 ro_start_restore "$scripts"; rc=$?
-check restore-split-no-lock-stops "1|warp://tab_config/agent-menu-reopen-zz-a|yes||kept|zz-a:2000:\"$w2s\":\"reopen\"|mm-b:1000:\"$w1s\":\"startup\"|2000	$w2s|yes" \
-  "$rc|$(cat "$links")|$(stamp_of zz-a)|$(stamp_of mm-b)|$(cat "$(ro_state_path)")|$(grep -qF 'the other 2 chat(s) are not reopened now' "$rw/screen" && echo yes || echo no)"
+check restore-split-no-lock-stops "1|warp://tab_config/agent-menu-reopen-zz-a|yes||kept|zz-a:1000:\"$w1s\":\"startup\"|mm-b:1000:\"$w1s\":\"startup\"|2000	$w2s|yes|yes|no" \
+  "$rc|$(cat "$links")|$(stamp_of zz-a)|$(stamp_of mm-b)|$(cat "$(ro_state_path)")|$(grep -qF 'the link for chat zz-a was sent, but no Warp took the bus name in time, so that chat may not have opened' "$rw/screen" && echo yes || echo no)|$(grep -qF 'all 3 chat(s) stay due' "$rw/screen" && echo yes || echo no)|$(grep -qF 'this tab runs none' "$rw/screen" && echo yes || echo no)"
 RO_LOCK_TRIES=60
+
+# The new Warp lets the name go partway (it died): the probe before the next link finds no
+# owner, so the unsent chat is not sent and stays due; the ones sent are stamped.
+reset_split dies
+ro_start_restore "$scripts"; rc=$?
+check restore-split-lock-lost-stops "1|2|zz-a:3000:\"$bs\":\"reopen\"|mm-b:3000:\"$bs\":\"reopen\"|aa-c:1000:\"$w1s\":\"startup\"|yes" \
+  "$rc|$(nlines "$links")|$(stamp_of zz-a)|$(stamp_of mm-b)|$(stamp_of aa-c)|$(grep -qF 'no longer owns its bus name, so the other 1 chat(s) are not reopened now' "$rw/screen" && echo yes || echo no)"
+
+# Another channel's Warp (Preview) owns its own name and Stable's is free: a warp:// link still
+# starts a new Stable Warp, so the restore takes the split path.
+reset_split new-warp
+printf '4000\t%s\n' "$w2s" > "$rw/warp-lock-Preview"
+ro_start_restore "$scripts"; rc=$?
+check restore-split-other-channel-held "1|3|warp://tab_config/agent-menu-reopen-zz-a|3000	$bs" "$rc|$(nlines "$links")|$(head -1 "$links" | cut -d'|' -f1)|$(cat "$(ro_state_path)")"
 
 # The menu itself: no launch for the tab to run, and the menu shows.
 reset_split new-warp
 check restore-split-menu-shows "|3|3000	$bs" "$(session_raw claude "$ESC")|$(nlines "$links")|$(cat "$(ro_state_path)")"
-rm -f "$AGENT_MENU_WARP_LOCK" "$RESTORE_TEST_SPLIT_DONE"
-unset AGENT_MENU_WARP_LOCK RESTORE_TEST_SPLIT RESTORE_TEST_SPLIT_DONE RESTORE_TEST_B_START RESTORE_TEST_STUB
+rm -f "$rw"/warp-lock-* "$RESTORE_TEST_SPLIT_DONE" "$RESTORE_TEST_SPLIT_DONE.2"
+unset AGENT_MENU_WARP_LOCK RESTORE_TEST_SPLIT RESTORE_TEST_SPLIT_DONE RESTORE_TEST_B_START RESTORE_TEST_STUB RESTORE_TEST_STABLE_LOCK
 export AGENT_MENU_OPEN_LINK="$rw/opener.sh"
 
 # The gone sweep at menu start, against a stand-in process table: the menu under Warp 2000,

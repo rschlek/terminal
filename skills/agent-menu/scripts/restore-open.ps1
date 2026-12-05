@@ -58,8 +58,12 @@
   the new Warp (the one Warp program started since that link that is not this tab's Warp and
   not a child of a Warp), stamps every chat into it and stores it in restore-state.txt, so a
   menu tab opened there does not restore again. This tab runs no chat: it says where the chats
-  went and shows the menu. When no Warp holds the lock by then, the other chats are not sent
-  (each would start yet another Warp); they stay due.
+  went and shows the menu. When no Warp holds the lock by then, the first chat is not stamped
+  (its link may have opened nothing) and the others are not sent (each would start yet another
+  Warp): every chat stays due. Before each later link the lock is probed again; when it is no
+  longer held, the unsent chats stay due. The restore's links are warp://, the Stable build's
+  scheme, so only the Stable lock is probed: another channel's Warp holding its own lock cannot
+  take them.
 
   Functions:
     Read-RestoreState               the stored Warp, @{ Pid; Start; StartMs }, or $null
@@ -88,7 +92,8 @@
     AGENT_MENU_OPEN_LINK   a script run as `& <script> <link>` instead of Start-Process. While
                            it is set, the lock is probed only when CHATS_WARP_LOCK is set, and
                            the Warp processes are read only from CHATS_WARP_PROCESSES
-    CHATS_WARP_LOCK        the mutex name the lock probe opens instead of Warp's
+    CHATS_WARP_LOCK        the mutex name the lock probe opens instead of Warp's; a {channel}
+                           in it stands for each channel probed (only Stable for the restore)
     CHATS_WARP_PROCESSES   a file standing in for the Warp processes: one
                            `<pid><TAB><name><TAB><parent pid>[<TAB><start>]` line each
 #>
@@ -302,11 +307,17 @@ function Open-WarpLink([string]$Link) {
 # link in a new window of its own. A Warp that started while an earlier one was still closing
 # never takes the lock, so after a quick restart the first link starts a second Warp, which
 # then holds the lock, and every later link joins it. The chats skill's link check uses this
-# probe too.
+# probe too, on every channel. Each channel has its own lock and its own link scheme; the
+# restore's links are always warp://, which Windows hands to the Stable build, so the restore
+# probes only the Stable lock ($script:RestoreLinkChannel): a Preview or Dev Warp holding its
+# own lock cannot take a warp:// link. CHATS_WARP_LOCK (tests) names the mutex instead; a
+# {channel} in it stands for the channel name.
 $script:WarpChannels = 'Stable', 'Preview', 'Dev', 'Local', 'Oss'
-function Test-WarpLinkLock {
-    if ($env:CHATS_WARP_LOCK) { $names = @($env:CHATS_WARP_LOCK) }
-    else { $names = @(foreach ($c in $script:WarpChannels) { "Local\Warp$($c)_SingleInstance" }) }
+$script:RestoreLinkChannel = 'Stable'
+function Test-WarpLinkLock([string[]]$Channels = $script:WarpChannels) {
+    if ($env:CHATS_WARP_LOCK -and $env:CHATS_WARP_LOCK.Contains('{channel}')) { $names = @(foreach ($c in $Channels) { $env:CHATS_WARP_LOCK.Replace('{channel}', $c) }) }
+    elseif ($env:CHATS_WARP_LOCK) { $names = @($env:CHATS_WARP_LOCK) }
+    else { $names = @(foreach ($c in $Channels) { "Local\Warp$($c)_SingleInstance" }) }
     foreach ($n in $names) {
         $m = $null
         try {
@@ -358,13 +369,16 @@ function Find-NewWarp($Warp, [int64]$SinceMs) {
 # opener) the lock is probed only when CHATS_WARP_LOCK names one.
 function Test-LinkStartsNewWarp {
     if ($env:AGENT_MENU_OPEN_LINK -and -not $env:CHATS_WARP_LOCK) { return $false }
-    return (-not (Test-WarpLinkLock))
+    return (-not (Test-WarpLinkLock $script:RestoreLinkChannel))
 }
 
 # --- The split restore: no Warp holds the lock, so the first link starts a new Warp. Every
 # chat goes by link, the first one first; after it, the restore waits for the new Warp to hold
 # the lock before the next link (which would otherwise start yet another Warp), then records
-# that Warp. This tab runs no chat. Returns $null (the normal menu).
+# that Warp, and probes the lock again before each later link. A chat is stamped only once a
+# Warp holds the lock after its link; when none does, it and every unsent chat stay due (a
+# chat that does not come back is worse than a rare second copy). This tab runs no chat.
+# Returns $null (the normal menu).
 $script:NewWarpWaitMs = 15000
 $script:NewWarpPollMs = 250
 function Get-NowEpochMs { return [int64](([DateTime]::UtcNow.Ticks - 621355968000000000) / 10000) }
@@ -377,10 +391,19 @@ function Invoke-SplitRestore($Plans, $Warp, [string]$TabDir, [switch]$DryRun) {
     }
     Write-Host ('agent-menu: reopening {0} chat(s) that were open when Warp closed, all in a new tab: {1}' -f $Plans.Count, $why) -ForegroundColor DarkGray
     if (-not [IO.Directory]::Exists($TabDir)) { [void][IO.Directory]::CreateDirectory($TabDir) }
-    $s = @{ Target = $null; Held = $true; Sent = 0; Waited = $false }
+    $s = @{ Target = $null; Held = $true; Sent = 0; Waited = $false; Lost = $false }
     Invoke-WithoutAgentEnv {
         for ($i = 0; $i -lt $Plans.Count; $i++) {
-            if ($s.Sent -gt 0) { Start-Sleep -Milliseconds $script:ReopenDelayMs }
+            if ($s.Sent -gt 0) {
+                Start-Sleep -Milliseconds $script:ReopenDelayMs
+                # The Warp the chats went to must still hold the lock, or this link would start
+                # yet another Warp.
+                if (-not (Test-WarpLinkLock $script:RestoreLinkChannel)) {
+                    $s.Lost = $true
+                    Write-Host "agent-menu: the Warp the reopened chats went to no longer holds the single-instance lock, so the other $($Plans.Count - $i) chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back" -ForegroundColor Yellow
+                    break
+                }
+            }
             $x = $Plans[$i]
             $sinceMs = Get-NowEpochMs
             try {
@@ -396,27 +419,28 @@ function Invoke-SplitRestore($Plans, $Warp, [string]$TabDir, [switch]$DryRun) {
                 $s.Waited = $true
                 $sw = [Diagnostics.Stopwatch]::StartNew()
                 while ($true) {
-                    if (Test-WarpLinkLock) {
+                    if (Test-WarpLinkLock $script:RestoreLinkChannel) {
                         $s.Target = Find-NewWarp $Warp $sinceMs
                         if ($null -ne $s.Target -or $sw.ElapsedMilliseconds -ge $script:NewWarpWaitMs) { break }
                     } elseif ($sw.ElapsedMilliseconds -ge $script:NewWarpWaitMs) { $s.Held = $false; break }
                     Start-Sleep -Milliseconds $script:NewWarpPollMs
                 }
             }
+            if (-not $s.Held) {
+                # No Warp confirmed the first link: its chat may not have opened, so it is not
+                # stamped, and nothing more is sent. Every chat stays due.
+                Write-Host "agent-menu: the link for chat $($x.Chat.session_id) was sent, but no Warp took the single-instance lock within $([int]($script:NewWarpWaitMs / 1000)) s, so that chat may not have opened and the other $($Plans.Count - $i - 1) chat(s) are not reopened now (each would start yet another Warp); all $($Plans.Count) chat(s) stay due: quit Warp fully, start it again, and they come back" -ForegroundColor Yellow
+                break
+            }
             $stampWarp = $Warp
             if ($null -ne $s.Target) { $stampWarp = $s.Target }
             [void](Set-ReopenStamp $x.Chat.session_id $stampWarp)
-            if (-not $s.Held) {
-                $left = $Plans.Count - $i - 1
-                if ($left -gt 0) { Write-Host "agent-menu: no Warp took the single-instance lock after the first link, so the other $left chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back" -ForegroundColor Yellow }
-                break
-            }
         }
     }
     if ($null -ne $s.Target) {
         Write-RestoreState $s.Target
         Write-Host "agent-menu: the reopened chats are in the Warp window that started for them (Warp process $($s.Target.Pid)); this tab runs none of them" -ForegroundColor Yellow
-    } elseif ($s.Sent -gt 0) {
+    } elseif ($s.Sent -gt 0 -and $s.Held) {
         Write-Host 'agent-menu: the reopened chats are in another Warp window; this tab runs none of them' -ForegroundColor Yellow
     }
     return $null

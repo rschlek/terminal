@@ -253,7 +253,11 @@ check for it; the agent menu's restore at a fresh Warp start does (on both
 platforms, through the probe above on Windows and `ro_link_lock` in
 `restore-open.sh` on Linux), and sends every chat to the new Warp when no Warp
 holds the lock (the agent menu's `references/menu-details.md`, One window).
-`Test-WarpLinkLock` now lives in `restore-open.ps1`, which `chats.ps1` loads.
+`Test-WarpLinkLock` now lives in `restore-open.ps1`, which `chats.ps1` loads. The
+chats skill's check probes every channel's lock, as before; the menu's restore probes
+only Stable's, the one a `warp://` link reaches. `CHATS_WARP_LOCK` may hold
+`{channel}`, which stands for each channel probed; a name without it is probed as
+it is.
 
 ## Tests
 
