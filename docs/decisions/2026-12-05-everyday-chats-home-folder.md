@@ -13,7 +13,7 @@ The menu gains an optional top-level setting in `agents.yaml`, `home_folder`, na
 
 ## What settled it
 
-Claude Code keeps folder trust per folder but never for the home folder itself; its documented way around this is to start in a folder below home. The menu's Home entry is the one place that starts chats in the home folder, so moving that one default fixes every new everyday chat. A missing folder is created when the menu starts; if it cannot be created, the menu says so and uses the home folder. Chats already recorded in the home folder keep that folder when a restore reopens them; records are not rewritten.
+Claude Code keeps folder trust per folder but never for the home folder itself; its documented way around this is to start in a folder below home. The menu's Home entry is the one place that starts chats in the home folder, so moving that one default fixes every new everyday chat. The value must be `~`, a path under `~`, or a full path; any other form (a relative path, an unexpanded environment variable, `~user`) is refused with a message and the home folder is used, so a mistyped value never creates a stray folder. The folder is touched only when a chat is about to start in it: a missing one is created then, and if it cannot be, the menu says so and uses the home folder. Listing the menu's entries, a dry run and the restore at a fresh Warp start never create or check it, so an unreachable folder cannot slow the menu's start. Chats already recorded in the home folder keep that folder when a restore reopens them; records are not rewritten.
 
 ## Replaces
 
