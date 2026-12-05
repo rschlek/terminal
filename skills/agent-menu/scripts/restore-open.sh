@@ -36,6 +36,22 @@
 # markers; the folder is in its directory field too. A chat whose entry is gone from
 # agents.yaml, or whose folder no longer exists, is left out with a message and stays due.
 #
+# ONE WINDOW (Linux). A warp:// link starts a new Warp process, which hands the link to the
+# running Warp over D-Bus only when some Warp owns Warp's well-known bus name (dev.warp.Warp
+# for the release build, one name per channel). Warp asks for the name once, at startup, and
+# without queueing, so a Warp that started while the previous one was still closing never owns
+# it. With no owner, the first link starts a second Warp with a window of its own, and every
+# later link joins that one. So before the first link the restore asks the session bus whether
+# any Warp name has an owner (ro_link_lock, through busctl, gdbus or dbus-send, whichever is
+# installed). While one has, or when it cannot tell (macOS, where the system hands a link to
+# the running app; no bus or no tool), the restore runs as described above. With no owner
+# (ro_split_restore) the first chat goes by link too, ahead of the others, so every chat lands
+# in the new Warp's window; after the first link the restore waits (up to 15 s) for a Warp to
+# own the name before it sends the next, takes that owner as the new Warp, stamps every chat
+# into it and stores it in restore-state.txt, so a menu tab opened there does not restore again.
+# This tab runs no chat: it says where the chats went and shows the menu. When no Warp owns the
+# name by then, the other chats are not sent (each would start yet another Warp); they stay due.
+#
 # Functions:
 #   ro_read_state                RO_STATE_PID, RO_STATE_START, RO_STATE_MS; exit 1 when none
 #   ro_write_state <pid> <start>
@@ -48,6 +64,9 @@
 #                                config is named <name> when given (the chats skill's open),
 #                                else agent-menu-reopen-<id>
 #   ro_open_link <link>
+#   ro_link_lock [--owner]       exit 0 while some Warp owns a Warp bus name (with --owner,
+#                                RO_LOCK_PID and RO_LOCK_START name it when known), 1 when
+#                                none does, 2 when it cannot tell
 #   ro_start_restore <scripts dir>
 #                                the whole restore; exit 0 with RO_DIR, RO_LINE, RO_ENTRY,
 #                                RO_MODE and RO_ID set to the first chat, exit 1 for the
@@ -57,7 +76,11 @@
 #   AGENT_MENU_ANCESTRY    a file standing in for the process table: one
 #                          `<pid><TAB><name><TAB><start>` line per process, from the menu's
 #                          parent upward; a process not listed is not running
-#   AGENT_MENU_OPEN_LINK   a program run as `<program> <link>` instead of open or xdg-open
+#   AGENT_MENU_OPEN_LINK   a program run as `<program> <link>` instead of open or xdg-open;
+#                          while it is set, ro_link_lock cannot tell unless
+#                          AGENT_MENU_WARP_LOCK is set
+#   AGENT_MENU_WARP_LOCK   a file standing in for the bus name: while it exists some Warp owns
+#                          the name, and its line `<pid><TAB><start>` names that Warp
 
 # The pause between two reopened tabs, as on Windows.
 RO_DELAY=1.5
@@ -265,6 +288,104 @@ ro_strip_agent_env() {
   done
 }
 
+# --- Where a link goes (Linux): whether some Warp owns one of Warp's well-known bus names
+# (Warp's app id per channel, as for the Windows lock).
+RO_WARP_BUS_NAMES="dev.warp.Warp dev.warp.WarpPreview dev.warp.WarpDev dev.warp.WarpLocal dev.warp.WarpOss"
+# After the first link of a split restore: up to RO_LOCK_TRIES probes, RO_LOCK_POLL s apart.
+RO_LOCK_TRIES=60
+RO_LOCK_POLL=0.25
+# ro_dbus <method> <name>: REPLY = the one value of the bus daemon's reply (a number, true or
+# false); exit 1 on an error reply, 2 with no D-Bus tool installed.
+ro_dbus() {
+  local out
+  if command -v busctl > /dev/null 2>&1; then
+    out="$(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus "$1" s "$2" 2>/dev/null < /dev/null)" || return 1
+  elif command -v gdbus > /dev/null 2>&1; then
+    out="$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method "org.freedesktop.DBus.$1" "$2" 2>/dev/null < /dev/null)" || return 1
+  elif command -v dbus-send > /dev/null 2>&1; then
+    out="$(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "org.freedesktop.DBus.$1" "string:$2" 2>/dev/null < /dev/null)" || return 1
+  else
+    return 2
+  fi
+  REPLY="$(printf '%s\n' "$out" | grep -oE 'true|false|[0-9]+' | tail -n 1)"
+  [ -n "$REPLY" ]
+}
+ro_link_lock() {
+  local line="" n pid
+  RO_LOCK_PID=""; RO_LOCK_START=""
+  if [ -n "${AGENT_MENU_WARP_LOCK:-}" ]; then
+    [ -e "$AGENT_MENU_WARP_LOCK" ] || return 1
+    IFS= read -r line < "$AGENT_MENU_WARP_LOCK" || true
+    case "$line" in *"	"*) RO_LOCK_PID="${line%%	*}"; RO_LOCK_START="${line#*	}" ;; esac
+    return 0
+  fi
+  [ -z "${AGENT_MENU_OPEN_LINK:-}" ] || return 2
+  [ "$(uname -s)" = Linux ] || return 2
+  ro_dbus NameHasOwner org.freedesktop.DBus && [ "$REPLY" = true ] || return 2
+  for n in $RO_WARP_BUS_NAMES; do
+    ro_dbus NameHasOwner "$n" || return 2
+    [ "$REPLY" = true ] || continue
+    if [ "${1:-}" = --owner ] && ro_dbus GetConnectionUnixProcessID "$n"; then
+      pid="$REPLY"
+      line="$(LC_ALL=C ps -p "$pid" -o lstart= 2>/dev/null)"
+      line="${line#"${line%%[![:space:]]*}"}"
+      if [ -n "$line" ] && ro_iso_start "$line"; then RO_LOCK_PID="$pid"; RO_LOCK_START="$REPLY"; fi
+    fi
+    return 0
+  done
+  return 1
+}
+# ro_wait_new_warp: after the first link of a split restore, wait until some Warp owns the
+# name; RO_NEW_PID, RO_NEW_START and RO_NEW_MS name it when it is known and not this tab's
+# Warp. Exit 1 when no Warp owns it within the tries.
+ro_wait_new_warp() {
+  local n=0 rc
+  RO_NEW_PID=""; RO_NEW_START=""; RO_NEW_MS=""
+  while :; do
+    ro_link_lock --owner; rc=$?
+    if [ "$rc" != 1 ]; then
+      if [ "$rc" = 0 ] && [ -n "$RO_LOCK_PID" ] && [ "$RO_LOCK_PID" != "$RO_WARP_PID" ] && ro_iso_ms "$RO_LOCK_START"; then
+        RO_NEW_PID="$RO_LOCK_PID"; RO_NEW_START="$RO_LOCK_START"; RO_NEW_MS="$REPLY"
+      fi
+      return 0
+    fi
+    n=$((n + 1)); [ "$n" -lt "$RO_LOCK_TRIES" ] || return 1
+    sleep "$RO_LOCK_POLL"
+  done
+}
+# ro_split_restore <tab configs dir>: no Warp owns the name, so the first link starts a new
+# Warp. Every chat (RO_S_NAMES, RO_S_PATHS, RO_S_TEXTS, RO_S_IDS, the first chat first) goes by
+# link; after the first one the restore waits for the new Warp before the next. This tab runs
+# none of them.
+ro_split_restore() {
+  local i=0 sent=0 waited=0 held=1 left
+  printf 'agent-menu: reopening %s chat(s) that were open when Warp closed, all in a new tab: no running Warp owns its bus name (this Warp most likely started while an earlier one was still closing), so the first warp:// link starts a new Warp in a window of its own\n' "${#RO_S_NAMES[@]}" >&3
+  mkdir -p "$1" 2>/dev/null
+  while [ "$i" -lt "${#RO_S_NAMES[@]}" ]; do
+    [ "$sent" -gt 0 ] && sleep "$RO_DELAY"
+    if printf '%s' "${RO_S_TEXTS[i]}" > "${RO_S_PATHS[i]}" && ( ro_strip_agent_env; ro_open_link "warp://tab_config/${RO_S_NAMES[i]}" ); then
+      sent=$((sent + 1))
+      if [ "$waited" = 0 ]; then waited=1; ro_wait_new_warp || held=0; fi
+      if [ -n "$RO_NEW_PID" ] && command -v rd_stamp_reopen > /dev/null 2>&1; then
+        rd_stamp_reopen "${RO_S_IDS[i]}" "$RO_NEW_PID" "$RO_NEW_MS" > /dev/null 2>&1 || true
+      else ro_stamp "${RO_S_IDS[i]}"; fi
+      if [ "$held" = 0 ]; then
+        left=$((${#RO_S_NAMES[@]} - i - 1))
+        [ "$left" -gt 0 ] && printf 'agent-menu: no Warp took the bus name after the first link, so the other %s chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back\n' "$left" >&3
+        break
+      fi
+    else printf 'agent-menu: could not reopen chat %s\n' "${RO_S_IDS[i]}" >&3; fi
+    i=$((i + 1))
+  done
+  if [ -n "$RO_NEW_PID" ]; then
+    ro_write_state "$RO_NEW_PID" "$RO_NEW_START"
+    printf 'agent-menu: the reopened chats are in the Warp window that started for them (Warp process %s); this tab runs none of them\n' "$RO_NEW_PID" >&3
+  elif [ "$sent" -gt 0 ]; then
+    printf 'agent-menu: the reopened chats are in another Warp window; this tab runs none of them\n' >&3
+  fi
+  return 0
+}
+
 # --- The whole restore, run by the menu before its home screen.
 ro_start_restore() {
   local scripts="$1" tabdir due first=1 n=0 id harness folder entry mode line
@@ -306,6 +427,20 @@ ro_start_restore() {
 $due
 EOF
   [ "$n" -gt 0 ] || return 1
+  # No Warp owns the bus name: the first link would start a new Warp, so every chat goes there
+  # by link (ONE WINDOW above), and this tab shows the menu.
+  ro_link_lock
+  if [ "$?" = 1 ]; then
+    ro_tab_config "$tabdir" "$RO_ID" "$RO_DIR" "$RO_ENTRY" "$RO_MODE" "$RO_LINE"
+    RO_S_NAMES=("$RO_CFG_NAME"); RO_S_PATHS=("$RO_CFG_PATH"); RO_S_TEXTS=("$RO_CFG_TEXT"); RO_S_IDS=("$RO_ID")
+    local k=0
+    while [ "$k" -lt "${#names[@]}" ]; do
+      RO_S_NAMES+=("${names[k]}"); RO_S_PATHS+=("${paths[k]}"); RO_S_TEXTS+=("${texts[k]}"); RO_S_IDS+=("${ids[k]}")
+      k=$((k + 1))
+    done
+    ro_split_restore "$tabdir"
+    return 1
+  fi
   printf 'agent-menu: reopening %s chat(s) that were open when Warp closed\n' "$n" >&3
   if [ "${#names[@]}" -gt 0 ]; then
     mkdir -p "$tabdir" 2>/dev/null

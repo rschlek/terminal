@@ -46,6 +46,21 @@
   with a message. Its record stays due, so it comes back at a later fresh start (or through
   Resume). A reopen config that Warp never opened is deleted at the next restore.
 
+  ONE WINDOW. A warp:// link starts a new warp.exe, which hands the link to the running Warp
+  only when some Warp holds Warp's single-instance lock (the named mutex
+  Local\Warp<channel>_SingleInstance); a Warp that started while the previous one was still
+  closing never takes it. With no holder, the first link starts a second Warp with a window of
+  its own, and every later link joins that one. So before the first link the restore probes
+  the lock (Test-WarpLinkLock, the chats skill's check). While some Warp holds it, the restore
+  runs as described above. With no holder (Invoke-SplitRestore) the first chat goes by link
+  too, ahead of the others, so every chat lands in the new Warp's window; after the first link
+  the restore waits (up to 15 s) for a Warp to hold the lock before it sends the next, finds
+  the new Warp (the one Warp program started since that link that is not this tab's Warp and
+  not a child of a Warp), stamps every chat into it and stores it in restore-state.txt, so a
+  menu tab opened there does not restore again. This tab runs no chat: it says where the chats
+  went and shows the menu. When no Warp holds the lock by then, the other chats are not sent
+  (each would start yet another Warp); they stay due.
+
   Functions:
     Read-RestoreState               the stored Warp, @{ Pid; Start; StartMs }, or $null
     Write-RestoreState <warp>
@@ -58,6 +73,9 @@
     Invoke-WithoutAgentEnv <scriptblock>
                                     runs it with the CLAUDE* and ANTHROPIC* variables removed
     Open-WarpLink <link>
+    Test-WarpLinkLock               $true while some Warp holds a single-instance lock
+    Get-WarpProcesses               the Warp processes, @{ Pid; Name; Parent; StartMs } each
+    Find-NewWarp <warp> <since ms>  the one Warp program started since then, or $null
     Invoke-StartRestore <config> [-DryRun]
                                     the whole restore; the first chat, @{ Dir; Line; Entry; Mode;
                                     Id }, or $null for the normal menu. -DryRun (the menu's
@@ -67,7 +85,12 @@
     AGENT_MENU_ANCESTRY    a file standing in for the process table: one
                            `<pid><TAB><name><TAB><start>` line per process, from the tab
                            shell's parent upward; a process not listed is not running
-    AGENT_MENU_OPEN_LINK   a script run as `& <script> <link>` instead of Start-Process
+    AGENT_MENU_OPEN_LINK   a script run as `& <script> <link>` instead of Start-Process. While
+                           it is set, the lock is probed only when CHATS_WARP_LOCK is set, and
+                           the Warp processes are read only from CHATS_WARP_PROCESSES
+    CHATS_WARP_LOCK        the mutex name the lock probe opens instead of Warp's
+    CHATS_WARP_PROCESSES   a file standing in for the Warp processes: one
+                           `<pid><TAB><name><TAB><parent pid>[<TAB><start>]` line each
 #>
 
 # The pause between two reopened tabs: the prototype opened them 1.5 s apart, and each one
@@ -272,6 +295,133 @@ function Open-WarpLink([string]$Link) {
     Start-Process $Link
 }
 
+# --- Where a link goes. A warp:// link starts a new warp.exe (Warp registers itself as the
+# handler with "<warp.exe>" "%0"), and that process forwards the link to the running Warp over
+# a named pipe only when another Warp holds the single-instance lock, a named mutex
+# Local\Warp<channel>_SingleInstance. With no holder it becomes a second Warp and opens the
+# link in a new window of its own. A Warp that started while an earlier one was still closing
+# never takes the lock, so after a quick restart the first link starts a second Warp, which
+# then holds the lock, and every later link joins it. The chats skill's link check uses this
+# probe too.
+$script:WarpChannels = 'Stable', 'Preview', 'Dev', 'Local', 'Oss'
+function Test-WarpLinkLock {
+    if ($env:CHATS_WARP_LOCK) { $names = @($env:CHATS_WARP_LOCK) }
+    else { $names = @(foreach ($c in $script:WarpChannels) { "Local\Warp$($c)_SingleInstance" }) }
+    foreach ($n in $names) {
+        $m = $null
+        try {
+            if ([Threading.Mutex]::TryOpenExisting($n, [ref]$m)) { $m.Dispose(); return $true }
+        } catch [UnauthorizedAccessException] {
+            return $true
+        } catch { }
+    }
+    return $false
+}
+# The Warp processes (file name starting with "warp"), @{ Pid; Name; Parent; StartMs } each:
+# one CIM query, or the CHATS_WARP_PROCESSES file in tests (StartMs $null without a start).
+function Get-WarpProcesses {
+    $procs = New-Object System.Collections.Generic.List[object]
+    if ($env:CHATS_WARP_PROCESSES) {
+        foreach ($line in [IO.File]::ReadAllLines($env:CHATS_WARP_PROCESSES)) {
+            $f = $line.Split("`t")
+            if ($f.Count -lt 3 -or $f[0] -notmatch '^\d+$' -or $f[2] -notmatch '^\d+$') { continue }
+            $ms = $null
+            if ($f.Count -gt 3) { $ms = ConvertTo-RestoreMs $f[3].Trim() }
+            $procs.Add(@{ Pid = [int64]$f[0]; Name = $f[1]; Parent = [int64]$f[2]; StartMs = $ms })
+        }
+    } elseif (-not $env:AGENT_MENU_OPEN_LINK) {
+        foreach ($p in Get-CimInstance Win32_Process -Filter "Name LIKE 'warp%'" -Property Name, ProcessId, ParentProcessId, CreationDate) {
+            $ms = $null
+            if ($null -ne $p.CreationDate) { $ms = [int64](($p.CreationDate.ToFileTimeUtc() - 116444736000000000) / 10000) }
+            $procs.Add(@{ Pid = [int64]$p.ProcessId; Name = $p.Name; Parent = [int64]$p.ParentProcessId; StartMs = $ms })
+        }
+    }
+    return , $procs
+}
+# The new Warp a link started: the one Warp program (a Warp process whose parent is not a Warp
+# process, so not Warp's crash-recovery helper) other than this tab's Warp that started at or
+# after SinceMs (to the same 2 s as elsewhere). $null when there is none, or more than one.
+function Find-NewWarp($Warp, [int64]$SinceMs) {
+    $procs = Get-WarpProcesses
+    $warpPids = @{}
+    foreach ($p in $procs) { if (Test-WarpName $p.Name) { $warpPids[$p.Pid] = $true } }
+    $found = @()
+    foreach ($p in $procs) {
+        if (-not (Test-WarpName $p.Name) -or $p.Pid -eq $Warp.Pid -or $warpPids.ContainsKey($p.Parent) -or $null -eq $p.StartMs) { continue }
+        if ($p.StartMs -lt $SinceMs - $script:RestoreSameStartMs) { continue }
+        $found += $p
+    }
+    if ($found.Count -ne 1) { return $null }
+    return @{ Pid = [int64]$found[0].Pid; StartMs = [int64]$found[0].StartMs; Start = (ConvertTo-RestoreIso $found[0].StartMs) }
+}
+# Whether the first link would start a new Warp: no Warp holds the lock. In tests (a stub link
+# opener) the lock is probed only when CHATS_WARP_LOCK names one.
+function Test-LinkStartsNewWarp {
+    if ($env:AGENT_MENU_OPEN_LINK -and -not $env:CHATS_WARP_LOCK) { return $false }
+    return (-not (Test-WarpLinkLock))
+}
+
+# --- The split restore: no Warp holds the lock, so the first link starts a new Warp. Every
+# chat goes by link, the first one first; after it, the restore waits for the new Warp to hold
+# the lock before the next link (which would otherwise start yet another Warp), then records
+# that Warp. This tab runs no chat. Returns $null (the normal menu).
+$script:NewWarpWaitMs = 15000
+$script:NewWarpPollMs = 250
+function Get-NowEpochMs { return [int64](([DateTime]::UtcNow.Ticks - 621355968000000000) / 10000) }
+function Invoke-SplitRestore($Plans, $Warp, [string]$TabDir, [switch]$DryRun) {
+    $why = 'no running Warp holds Warp''s single-instance lock (this Warp most likely started while an earlier one was still closing), so the first warp:// link starts a new Warp in a window of its own'
+    if ($DryRun) {
+        Write-Host "agent-menu: $why; every chat would open there by link, and this tab would show the menu"
+        foreach ($r in $Plans) { Write-Host "agent-menu: would reopen in a new tab, in $($r.Chat.folder): $($r.Plan.Line)" }
+        return $null
+    }
+    Write-Host ('agent-menu: reopening {0} chat(s) that were open when Warp closed, all in a new tab: {1}' -f $Plans.Count, $why) -ForegroundColor DarkGray
+    if (-not [IO.Directory]::Exists($TabDir)) { [void][IO.Directory]::CreateDirectory($TabDir) }
+    $s = @{ Target = $null; Held = $true; Sent = 0; Waited = $false }
+    Invoke-WithoutAgentEnv {
+        for ($i = 0; $i -lt $Plans.Count; $i++) {
+            if ($s.Sent -gt 0) { Start-Sleep -Milliseconds $script:ReopenDelayMs }
+            $x = $Plans[$i]
+            $sinceMs = Get-NowEpochMs
+            try {
+                [IO.File]::WriteAllText($x.Plan.Path, $x.Plan.Text, [Text.UTF8Encoding]::new($false))
+                Open-WarpLink "warp://tab_config/$($x.Plan.Name)"
+            } catch {
+                Write-Host "agent-menu: could not reopen chat $($x.Chat.session_id): $($_.Exception.Message)" -ForegroundColor Yellow
+                continue
+            }
+            $s.Sent++
+            if (-not $s.Waited) {
+                # The first link sent: wait for the Warp it started to hold the lock, and find it.
+                $s.Waited = $true
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                while ($true) {
+                    if (Test-WarpLinkLock) {
+                        $s.Target = Find-NewWarp $Warp $sinceMs
+                        if ($null -ne $s.Target -or $sw.ElapsedMilliseconds -ge $script:NewWarpWaitMs) { break }
+                    } elseif ($sw.ElapsedMilliseconds -ge $script:NewWarpWaitMs) { $s.Held = $false; break }
+                    Start-Sleep -Milliseconds $script:NewWarpPollMs
+                }
+            }
+            $stampWarp = $Warp
+            if ($null -ne $s.Target) { $stampWarp = $s.Target }
+            [void](Set-ReopenStamp $x.Chat.session_id $stampWarp)
+            if (-not $s.Held) {
+                $left = $Plans.Count - $i - 1
+                if ($left -gt 0) { Write-Host "agent-menu: no Warp took the single-instance lock after the first link, so the other $left chat(s) are not reopened now (each would start yet another Warp); they stay due: quit Warp fully, start it again, and they come back" -ForegroundColor Yellow }
+                break
+            }
+        }
+    }
+    if ($null -ne $s.Target) {
+        Write-RestoreState $s.Target
+        Write-Host "agent-menu: the reopened chats are in the Warp window that started for them (Warp process $($s.Target.Pid)); this tab runs none of them" -ForegroundColor Yellow
+    } elseif ($s.Sent -gt 0) {
+        Write-Host 'agent-menu: the reopened chats are in another Warp window; this tab runs none of them' -ForegroundColor Yellow
+    }
+    return $null
+}
+
 # --- The whole restore, run by the menu before its home screen.
 function Invoke-StartRestore($Config, [switch]$DryRun) {
     $state = Read-RestoreState
@@ -308,6 +458,9 @@ function Invoke-StartRestore($Config, [switch]$DryRun) {
         $plans.Add(@{ Chat = $c; Plan = $p })
     }
     if ($plans.Count -eq 0) { return $null }
+    # No Warp holds the single-instance lock: the first link would start a new Warp, so every
+    # chat goes there by link (ONE WINDOW above), and this tab shows the menu.
+    if (Test-LinkStartsNewWarp) { return (Invoke-SplitRestore $plans $warp $tabDir -DryRun:$DryRun) }
     $rest = @($plans | Select-Object -Skip 1)
     if ($DryRun) {
         foreach ($r in $rest) { Write-Host "agent-menu: would reopen in a new tab, in $($r.Chat.folder): $($r.Plan.Line)" }

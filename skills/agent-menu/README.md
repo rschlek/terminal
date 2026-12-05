@@ -13,7 +13,10 @@ model change is one edit. The installed menu refreshes its own scripts when
 the plugin it came from is updated. When Warp starts fresh, the first menu tab
 reopens the chats that were open when it last closed (`scripts/restore-open.ps1`,
 `scripts/restore-open.sh`): each due chat after the first in a new tab through
-a self-deleting tab config, then the tab becomes the first chat itself. Warp's
+a self-deleting tab config, then the tab becomes the first chat itself. When no
+running Warp holds Warp's single-instance lock (the Windows mutex, or the bus
+name on Linux), the first link would start a second Warp in its own window, so
+every chat goes there by link instead and the tab shows the menu. Warp's
 startup window is a plain shell that never runs the menu, so this happens in the
 first tab opened with + or Ctrl+T.
 

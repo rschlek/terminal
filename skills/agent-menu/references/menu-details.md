@@ -608,7 +608,8 @@ opened after Warp starts.
   tab config `agent-menu-reopen-<session id>.toml` in Warp's `tab_configs` folder,
   which is opened as `warp://tab_config/<name>` (`Start-Process` on Windows, `open` on
   macOS, `xdg-open` on Linux), 1.5 s apart. Opened that way, each tab joins the current
-  window, in order. The link is opened with every `CLAUDE*` and `ANTHROPIC*` variable
+  window, in order, while the running Warp holds its single-instance lock (One window,
+  below). The link is opened with every `CLAUDE*` and `ANTHROPIC*` variable
   removed, since a chat's own variables would otherwise reach the new tab's chat. The
   config's folder is in its `directory` field, and its one command first deletes the
   config file (so nothing is left in Warp's + menu), then changes to the folder, sets
@@ -623,6 +624,30 @@ opened after Warp starts.
   next restore.
 - **The first chat.** The menu's own tab then runs the first chat's resume line, in its
   folder and with the same two markers, so it becomes that chat.
+- **One window.** A `warp://` link reaches the running Warp only when some Warp holds
+  Warp's single-instance lock: on Windows the named mutex
+  `Local\Warp<channel>_SingleInstance`, on Linux the session-bus name `dev.warp.Warp`
+  (one per channel; Warp asks for it once, without queueing). A Warp started while the
+  previous one was still closing never takes it, so with no holder the first link starts
+  a second Warp with a window of its own and every later link joins that one; the first
+  chat, run in the menu's tab, would be left alone in a window hidden behind the new one.
+  The chats skill's `references/chats-details.md` has Warp's source for this. So before
+  the first link the restore probes the lock: `Test-WarpLinkLock` on Windows (the probe the
+  chats skill's link check uses, `Mutex.TryOpenExisting` on each channel's name), and
+  `ro_link_lock` on Linux (`NameHasOwner` through `busctl`, `gdbus` or `dbus-send`). While
+  some Warp holds it, or when the probe cannot tell (macOS, where the system hands a link
+  to the running app, so this cannot happen; no session bus or no D-Bus tool), the restore
+  runs as above, unchanged. With no holder, every chat goes by link, the first one first,
+  and after that first link the restore waits up to 15 s for a Warp to hold the lock before
+  it sends the next (one sent sooner would start yet another Warp). It then takes that Warp
+  as the new one (on Windows the one Warp program, not a child of a Warp, started since the
+  link; on Linux the bus name's owner), stamps every chat into it and stores it in
+  `restore-state.txt`, so a menu tab opened in the new window does not restore again. The
+  menu's own tab runs none of the chats: it says where they went and shows the normal menu.
+  If the new Warp cannot be told apart, the chats still all go by link, and the state and
+  stamps stay with the menu's Warp. If no Warp holds the lock 15 s after the first link,
+  the other chats are not sent and stay due. `-NoLaunch` on Windows reports the split and
+  changes nothing.
 - **The reopen stamp.** Each chat whose tab was opened (and the first chat) moves to the
   running Warp at once: its record gets that Warp's `warp_pid` and `warp_start`,
   `last_start` now and `last_start_source` `reopen`, and any end cleared, as its own
@@ -666,8 +691,18 @@ folder, the markers, the resume line with the id), each config's command run aga
 probe, the order, nothing due, Codex chats coming back through the codex entry beside a
 Claude Code chat, chats that cannot come back staying due, the two-tab race,
 the `CLAUDE*` and `ANTHROPIC*` strip, the menu itself on a fresh start, the reopen stamp on
-each reopened record, the restore log, and the gone sweep at menu start. Test-only
-variables stand in for the machine: `AGENT_MENU_ANCESTRY` names a file of
+each reopened record, the restore log, the gone sweep at menu start, and a simulated split
+(no Warp holds the lock: every chat by link in order, the new Warp stored and stamped, a
+tab in it not restoring again, a new Warp that cannot be told apart, no Warp taking the
+lock, `-DryRun`, and the bash menu showing its home screen), plus the lock held, which
+keeps today's restore. Test-only variables stand in for the machine: on Windows
+`CHATS_WARP_LOCK` names a mutex to probe instead of Warp's (the test holds it, or a stub
+opener takes it on the first link) and `CHATS_WARP_PROCESSES` a file of
+`<pid><TAB><name><TAB><parent pid>[<TAB><start>]` lines standing in for the Warp
+processes; in bash `AGENT_MENU_WARP_LOCK` names a file that stands in for the bus name
+(some Warp owns it while the file exists, and its `<pid><TAB><start>` line names that
+Warp). With `AGENT_MENU_OPEN_LINK` set and these unset, the restore probes nothing and
+runs as when some Warp holds the lock. `AGENT_MENU_ANCESTRY` names a file of
 `<pid><TAB><name><TAB><start>` lines that replaces the process table (a process not
 listed is not running), `AGENT_MENU_OPEN_LINK` names a program run with each link
 instead of opening Warp, and `AGENT_MENU_RECORD_PROCESSES` names a file of

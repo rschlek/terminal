@@ -316,37 +316,14 @@ function Invoke-ChatsList([string[]]$Rest) {
 # Local\Warp<channel>_SingleInstance. With no holder it becomes a second Warp and opens the
 # link in a new window of its own. A Warp that started while an earlier one was still closing
 # never takes the lock, so after a quick restart every link opens a new window until Warp is
-# restarted again.
-$script:WarpChannels = 'Stable', 'Preview', 'Dev', 'Local', 'Oss'
-function Test-WarpLinkLock {
-    if ($env:CHATS_WARP_LOCK) { $names = @($env:CHATS_WARP_LOCK) }
-    else { $names = @(foreach ($c in $script:WarpChannels) { "Local\Warp$($c)_SingleInstance" }) }
-    foreach ($n in $names) {
-        $m = $null
-        try {
-            if ([Threading.Mutex]::TryOpenExisting($n, [ref]$m)) { $m.Dispose(); return $true }
-        } catch [UnauthorizedAccessException] {
-            return $true
-        } catch { }
-    }
-    return $false
-}
+# restarted again. The lock probe (Test-WarpLinkLock) and the Warp processes
+# (Get-WarpProcesses) come from restore-open.ps1, whose restore at a fresh Warp start uses
+# them too.
 # The other Warp programs running beside this one: the processes with this Warp's file name
 # whose parent is not a Warp process (Warp's own helper, the crash-recovery process, is a
 # child of the Warp it watches).
 function Get-OtherWarpPids($Warp) {
-    $procs = @()
-    if ($env:CHATS_WARP_PROCESSES) {
-        foreach ($line in [IO.File]::ReadAllLines($env:CHATS_WARP_PROCESSES)) {
-            $f = $line.Split("`t")
-            if ($f.Count -lt 3 -or $f[0] -notmatch '^\d+$' -or $f[2] -notmatch '^\d+$') { continue }
-            $procs += @{ Pid = [int64]$f[0]; Name = $f[1]; Parent = [int64]$f[2] }
-        }
-    } else {
-        foreach ($p in Get-CimInstance Win32_Process -Filter "Name LIKE 'warp%'" -Property Name, ProcessId, ParentProcessId) {
-            $procs += @{ Pid = [int64]$p.ProcessId; Name = $p.Name; Parent = [int64]$p.ParentProcessId }
-        }
-    }
+    $procs = Get-WarpProcesses
     $warpPids = @{}
     foreach ($p in $procs) { if (Test-WarpName $p.Name) { $warpPids[$p.Pid] = $true } }
     $mine = [IO.Path]::GetFileName("$($Warp.Name)")

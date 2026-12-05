@@ -53,7 +53,11 @@ profile from the same tab; the menu then shows a mode line and M cycles it.
 When the open-chat record is on, the first menu tab after Warp starts reopens
 the chats that were open when Warp last closed: each one after the first in a
 new tab, in the order they were first opened, and the menu's own tab becomes
-the first. Any later tab shows the menu as usual. Warp's startup window is a
+the first. When no running Warp holds Warp's single-instance lock (Warp was
+started while the previous one was still closing), the first link would start
+a second Warp with its own window: then every chat, the first included, opens
+by link in that window, and the menu's tab runs none of them and shows the
+menu. Any later tab shows the menu as usual. Warp's startup window is a
 plain shell that never runs the menu, so the restore waits for the first tab
 opened with + or Ctrl+T. A chat closed with its tab's X stays closed even when
 its agent wrote no end: at menu start and after each chat start, the menu marks
