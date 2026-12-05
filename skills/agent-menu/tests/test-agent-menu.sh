@@ -549,6 +549,76 @@ for _ in $(seq 1 600); do [ -e "$rw/ready1" ] && [ -e "$rw/ready2" ] && break; s
 wait
 check restore-two-tabs-one-restores "menu,zz-a|2" "$(printf '%s\n' "$(cat "$rw/out1" 2>/dev/null)" "$(cat "$rw/out2" 2>/dev/null)" | sort | paste -sd, -)|$(nlines "$links")"
 
+# One window: a simulated split. AGENT_MENU_WARP_LOCK stands in for Warp's bus name (some Warp
+# owns it while the file exists; its line names that Warp). The split opener records each link
+# as the stub does, and on the first one plays the Warp that link started: for new-warp it
+# takes the name as Warp 3000, for lock-only it takes it without saying which Warp it is, and
+# for no-lock it never takes it.
+printf '%s\n' '#!/usr/bin/env bash' '"$RESTORE_TEST_STUB" "$1"' \
+  '[ -e "$RESTORE_TEST_SPLIT_DONE" ] && exit 0; : > "$RESTORE_TEST_SPLIT_DONE"' \
+  'case "$RESTORE_TEST_SPLIT" in' \
+  '  new-warp) printf "3000\t%s\n" "$RESTORE_TEST_B_START" > "$AGENT_MENU_WARP_LOCK" ;;' \
+  '  lock-only) : > "$AGENT_MENU_WARP_LOCK" ;;' \
+  'esac' > "$rw/split-opener.sh"
+chmod +x "$rw/split-opener.sh"
+bs="$(rt 10:30:00.000)"
+export RESTORE_TEST_STUB="$rw/opener.sh" AGENT_MENU_OPEN_LINK="$rw/split-opener.sh" AGENT_MENU_WARP_LOCK="$rw/warp-lock" \
+  RESTORE_TEST_SPLIT_DONE="$rw/split-done" RESTORE_TEST_B_START="$bs"
+reset_split() { rm -f "$AGENT_MENU_WARP_LOCK" "$RESTORE_TEST_SPLIT_DONE"; export RESTORE_TEST_SPLIT="$1"; new_three_due; : > "$rw/screen"; }
+stamp_of() { printf '%s:%s:%s:%s' "$1" "$(rfield "$1" warp_pid)" "$(rfield "$1" warp_start)" "$(rfield "$1" last_start_source)"; }
+set_ancestry 2000 "$w2s"
+
+# Some Warp owns the name: today's restore.
+reset_split new-warp
+printf '2000\t%s\n' "$w2s" > "$AGENT_MENU_WARP_LOCK"; : > "$RESTORE_TEST_SPLIT_DONE"
+check restore-split-probe "0|2000" "$(ro_link_lock --owner; echo "$?|$RO_LOCK_PID")"
+ro_start_restore "$scripts"; rc=$?
+check restore-lock-held-first-chat-here "0|zz-a|warp://tab_config/agent-menu-reopen-mm-b|yes||kept,warp://tab_config/agent-menu-reopen-aa-c|yes||kept|2000	$w2s" \
+  "$rc|$RO_ID|$(paste -sd, - < "$links")|$(cat "$(ro_state_path)")"
+
+# No Warp owns it: every chat goes by link, the first one first, into the Warp the first link
+# started; that Warp is stored and every chat stamped into it; this tab runs none of them.
+reset_split new-warp
+check restore-split-probe-no-owner "1" "$(ro_link_lock; echo $?)"
+export CLAUDE_CODE_CHILD_SESSION=1
+ro_start_restore "$scripts"; rc=$?
+unset CLAUDE_CODE_CHILD_SESSION
+check restore-split-this-tab-runs-none "1|yes" "$rc|$(grep -qF 'agent-menu: the reopened chats are in the Warp window that started for them (Warp process 3000); this tab runs none of them' "$rw/screen" && echo yes || echo no)"
+check restore-split-all-by-link-in-order "warp://tab_config/agent-menu-reopen-zz-a|yes||kept
+warp://tab_config/agent-menu-reopen-mm-b|yes||kept
+warp://tab_config/agent-menu-reopen-aa-c|yes||kept" "$(cat "$links")"
+check restore-split-new-warp-stored "3000	$bs" "$(cat "$(ro_state_path)")"
+check restore-split-stamped-into-new-warp "zz-a:3000:\"$bs\":\"reopen\"|mm-b:3000:\"$bs\":\"reopen\"|aa-c:3000:\"$bs\":\"reopen\"" "$(stamp_of zz-a)|$(stamp_of mm-b)|$(stamp_of aa-c)"
+( eval "$(toml_value "$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-zz-a.toml" commands)" )
+check restore-split-first-config-runs "$fa|claude||claude --fixture-flag --resume zz-a" "$(cat "$plog")"
+# A menu tab opened in the new Warp does not restore again.
+set_ancestry 3000 "$bs"
+check restore-split-new-warp-tab-normal-menu "1|1|3" "$(ro_fresh_warp; echo "$?|$(ro_start_restore "$scripts"; echo $?)|$(nlines "$links")")"
+set_ancestry 2000 "$w2s"
+
+# The new Warp takes the name but cannot be told apart: all go by link still, and the state and
+# the stamps stay with this tab's Warp.
+reset_split lock-only
+RO_LOCK_TRIES=3
+ro_start_restore "$scripts"; rc=$?
+check restore-split-unknown-warp "1|3|2000	$w2s|zz-a:2000:\"$w2s\":\"reopen\"|aa-c:2000:\"$w2s\":\"reopen\"|yes" \
+  "$rc|$(nlines "$links")|$(cat "$(ro_state_path)")|$(stamp_of zz-a)|$(stamp_of aa-c)|$(grep -qF 'the reopened chats are in another Warp window' "$rw/screen" && echo yes || echo no)"
+
+# No Warp takes the name after the first link: the others are not sent (each would start yet
+# another Warp) and stay due.
+reset_split no-lock
+ro_start_restore "$scripts"; rc=$?
+check restore-split-no-lock-stops "1|warp://tab_config/agent-menu-reopen-zz-a|yes||kept|zz-a:2000:\"$w2s\":\"reopen\"|mm-b:1000:\"$w1s\":\"startup\"|2000	$w2s|yes" \
+  "$rc|$(cat "$links")|$(stamp_of zz-a)|$(stamp_of mm-b)|$(cat "$(ro_state_path)")|$(grep -qF 'the other 2 chat(s) are not reopened now' "$rw/screen" && echo yes || echo no)"
+RO_LOCK_TRIES=60
+
+# The menu itself: no launch for the tab to run, and the menu shows.
+reset_split new-warp
+check restore-split-menu-shows "|3|3000	$bs" "$(session_raw claude "$ESC")|$(nlines "$links")|$(cat "$(ro_state_path)")"
+rm -f "$AGENT_MENU_WARP_LOCK" "$RESTORE_TEST_SPLIT_DONE"
+unset AGENT_MENU_WARP_LOCK RESTORE_TEST_SPLIT RESTORE_TEST_SPLIT_DONE RESTORE_TEST_B_START RESTORE_TEST_STUB
+export AGENT_MENU_OPEN_LINK="$rw/opener.sh"
+
 # The gone sweep at menu start, against a stand-in process table: the menu under Warp 2000,
 # whose chat s-dead is gone and s-live runs. With the ancestry injected and no table, it
 # marks nothing and asks for no live process table.

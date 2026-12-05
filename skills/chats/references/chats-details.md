@@ -243,8 +243,17 @@ and the check passed.
 Other platforms (source-read): on macOS the system delivers a link to the running
 app (`on_open_urls`, `app/src/lib.rs` line 3039), so this cannot happen. Linux
 forwards links to the running Warp over D-Bus the same way, starting a second
-Warp when that fails (`app/src/lib.rs`, line 1185); `chats.sh` does not check
-for it.
+Warp when that fails (`app/src/lib.rs`, line 1185). The lock there is the
+session-bus name (Warp's app id, `dev.warp.Warp` for the release build), which
+Warp asks for once at startup through zbus's connection builder, which always
+sets `DoNotQueue` (`app/src/app_services/linux/mod.rs`, `DBusServiceHost::new`;
+zbus 5.9 `connection/builder.rs`): a Warp started while the previous one still
+owned the name never owns it, the same course as on Windows. `chats.sh` does not
+check for it; the agent menu's restore at a fresh Warp start does (on both
+platforms, through the probe above on Windows and `ro_link_lock` in
+`restore-open.sh` on Linux), and sends every chat to the new Warp when no Warp
+holds the lock (the agent menu's `references/menu-details.md`, One window).
+`Test-WarpLinkLock` now lives in `restore-open.ps1`, which `chats.ps1` loads.
 
 ## Tests
 

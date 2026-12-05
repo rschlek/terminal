@@ -1,0 +1,14 @@
+# The restore sends every chat to the new Warp when the first link would start one (2026-12-05)
+
+Decided: before the agent menu's restore at a fresh Warp start opens its first `warp://` link, it checks whether any running Warp holds Warp's single-instance lock (on Windows the named mutex `Local\Warp<channel>_SingleInstance`, on Linux the session-bus name `dev.warp.Warp`, one per channel). While one does, or when the check cannot tell (macOS, or no session bus or D-Bus tool on Linux), the restore runs as `2026-11-28-how-open-chats-come-back.md` describes. With no holder, every due chat goes by link, the first one first; after the first link the restore waits up to 15 s for a Warp to hold the lock before it sends the next, then stamps every chat into that new Warp and stores it as the Warp last restored for. The menu's own tab runs none of the chats and shows the menu. This adds to the 2026-11-28 recipe for one case; it does not replace it.
+
+Why: a test after a Warp quit and start found the first chat alone in the original Warp's window, hidden behind a second Warp's window that held all the others, so it looked lost and was reopened by hand, and two copies ran. Warp's source explains it: every link starts a new Warp process, which forwards the link to the running Warp only when some process holds the lock; a Warp started while the previous one was still closing never takes it, so the first link starts a second Warp, which takes the lock, and every later link joins that one. Recording the menu's Warp as restored also let a menu tab opened in the second Warp run the restore again once the first Warp was gone.
+
+Options considered:
+
+- Look after the first link for a new long-lived Warp process, and only then send the first chat there: needs a guessed settle time to tell a Warp that forwards and exits from one that stays, adds that wait to every restore, and reorders the chats. Not taken.
+- Probe the lock before the first link: the source makes the outcome certain (no holder means the link cannot be forwarded), the probe costs microseconds, and when the lock is held nothing changes. Taken.
+- Refuse and ask for a clean Warp restart, as the chats skill does: leaves the chats closed at the moment the user expects them back. Not taken.
+- In the split case, end the menu's own tab so the original window has no stray tab: whether a tab whose shell exits closes cleanly, and whether that Warp then quits, needs a live test; showing the menu is harmless. Left open.
+
+Facts that settled it: Warp's `app/src/app_services/windows/single_instance_manager.rs` and `app/src/lib.rs` (Windows), and `app/src/app_services/linux/mod.rs` with zbus 5.9's connection builder, which always sets `DoNotQueue` (Linux), at the commit the chats skill's `references/chats-details.md` cites. The chats skill's link check already probed the Windows lock; the restore reuses that probe.
