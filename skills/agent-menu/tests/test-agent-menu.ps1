@@ -659,8 +659,23 @@ $stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') {
 $wantStamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { "$($n):2000:$($W2.Start):reopen:True:True:True" })
 Report "restore-stamps-reopened" (($stamps -join '|') -ceq ($wantStamps -join '|')) ($stamps -join ' | ')
 $logLines = Get-Lines (Join-Path $env:AGENT_MENU_DIR 'restore-log.txt')
-$logIds = @($logLines | Select-Object -Skip 1 | ForEach-Object { $f = $_ -split "`t"; "$($f[1]):$($f[3])" })
-Report "restore-log-written" (($logLines.Count -eq 4) -and ($logLines[0] -match '^restore \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z warp 2000$') -and (($logIds -join ',') -ceq 'zz-a:due,mm-b:due,aa-c:due') -and -not (($logLines -join "`n").Contains($rw))) ($logLines -join ' | ')
+$logIds = @($logLines | Where-Object { $_.StartsWith("`t") } | ForEach-Object { $f = $_ -split "`t"; "$($f[1]):$($f[3])" })
+Report "restore-log-written" (($logLines.Count -eq 10) -and ($logLines[0] -match '^restore \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z warp 2000$') -and (($logIds -join ',') -ceq 'zz-a:due,mm-b:due,aa-c:due') -and -not (($logLines -join "`n").Contains($rw))) ($logLines -join ' | ')
+# The restore's own steps in the last block, each `<step> <time> <what>`, the time dropped here.
+function Get-LogSteps {
+    $lines = Get-Lines (Join-Path $env:AGENT_MENU_DIR 'restore-log.txt')
+    $from = 0
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith('restore ')) { $from = $i } }
+    $out = @()
+    for ($i = $from + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].StartsWith("`t")) { continue }
+        $m = [regex]::Match($lines[$i], '^(\S+) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (.*)$')
+        if ($m.Success) { $out += "$($m.Groups[1].Value) $($m.Groups[2].Value)" } else { $out += "BAD $($lines[$i])" }
+    }
+    return , $out
+}
+$steps = Get-LogSteps
+Report "restore-log-normal-path" (($steps -join '|') -ceq 'probe Local\WarpStable_SingleInstance not-probed|path normal|link mm-b|link aa-c|here zz-a|done stamped=zz-a,mm-b,aa-c warp=2000 recorded=2000') ($steps -join ' | ')
 
 # The first restore (no state stored yet) brings back only the Warp that closed last; the due
 # chats of older Warps are pruned.
@@ -791,6 +806,8 @@ $global:RestoreTestB = 'held before'     # the opener plays no new Warp
 Report "restore-split-probe" (-not (Test-LinkStartsNewWarp)) ""
 $first = Invoke-StartRestore $cfgR 6>$null
 Report "restore-lock-held-first-chat-here" (($first.Id -ceq 'zz-a') -and (((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-mm-b|True||kept|warp://tab_config/agent-menu-reopen-aa-c|True||kept') -and ((Read-RestoreState).Pid -eq 2000)) "$($first.Id) | $((Get-Lines $linkLog) -join ' | ')"
+$steps = Get-LogSteps
+Report "restore-log-lock-held" (($steps -join '|') -ceq "probe $stableLock held|path normal|link mm-b|link aa-c|here zz-a|done stamped=zz-a,mm-b,aa-c warp=2000 recorded=2000") ($steps -join ' | ')
 
 # No Warp holds the lock: every chat goes by link, the first one first, into the Warp the first
 # link started; that Warp is stored and every chat stamped into it; this tab runs none of them.
@@ -806,6 +823,8 @@ $st = Read-RestoreState
 Report "restore-split-new-warp-stored" (($st.Pid -eq 3000) -and ($st.Start -ceq $bStart)) "$($st.Pid) $($st.Start) want $bStart"
 $stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { Get-Stamp $n })
 Report "restore-split-stamped-into-new-warp" (($stamps -join '|') -ceq ((@('zz-a', 'mm-b', 'aa-c') | ForEach-Object { "$($_):3000:$($bStart):reopen" }) -join '|')) ($stamps -join ' | ')
+$steps = Get-LogSteps
+Report "restore-log-split-path" (($steps -join '|') -ceq "probe $stableLock not-held|path split|link zz-a|wait held warp=3000|reprobe held|link mm-b|reprobe held|link aa-c|done stamped=zz-a,mm-b,aa-c warp=3000 recorded=3000") ($steps -join ' | ')
 $aCmd = Get-TomlValue ([IO.File]::ReadAllText((Join-Path $env:WARP_TAB_CONFIGS_DIR 'agent-menu-reopen-zz-a.toml'))) 'commands'
 Push-Location; try { Invoke-Expression $aCmd } finally { Pop-Location }
 Report "restore-split-first-config-runs" (((Get-Lines $probeLog) -join '|') -ceq "$fa|claude||claude --fixture-flag --resume zz-a") ((Get-Lines $probeLog) -join ' | ')
@@ -830,6 +849,8 @@ $script:NewWarpWaitMs = 15000
 $stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { Get-Stamp $n })
 $wantStamps = "zz-a:1000:$($W1.Start):startup|mm-b:1000:$($W1.Start):startup|aa-c:1000:$($W1.Start):startup"
 Report "restore-split-no-lock-stops" (($null -eq $first) -and (((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-zz-a|True||kept') -and (($stamps -join '|') -ceq $wantStamps) -and ((Read-RestoreState).Pid -eq 2000) -and (($capMsgs -join '|') -match 'chat zz-a was sent, but no Warp took') -and (($capMsgs -join '|') -match 'may not have opened') -and (($capMsgs -join '|') -match 'all 3 chat\(s\) stay due') -and -not (($capMsgs -join '|') -match 'this tab runs none')) (($stamps + $capMsgs + (Get-Lines $linkLog)) -join ' | ')
+$steps = Get-LogSteps
+Report "restore-log-no-lock-stop" (($steps -join '|') -match ('^' + [regex]::Escape("probe $stableLock not-held|path split|link zz-a|wait not-held after ") + '[0-9.]+' + [regex]::Escape(' s|done stamped=- warp=- recorded=2000') + '$')) ($steps -join ' | ')
 
 # The new Warp lets the lock go partway (it died): the probe before the next link finds no
 # holder, so the unsent chat is not sent and stays due; the ones sent are stamped.
@@ -839,6 +860,8 @@ $bStart = ConvertTo-RestoreIso (ConvertTo-RestoreMs $global:RestoreTestB)
 $stamps = @(foreach ($n in 'zz-a', 'mm-b', 'aa-c') { Get-Stamp $n })
 $wantStamps = "zz-a:3000:$($bStart):reopen|mm-b:3000:$($bStart):reopen|aa-c:1000:$($W1.Start):startup"
 Report "restore-split-lock-lost-stops" (($null -eq $first) -and (((Get-Lines $linkLog) -join '|') -ceq 'warp://tab_config/agent-menu-reopen-zz-a|True||kept|warp://tab_config/agent-menu-reopen-mm-b|True||kept') -and (($stamps -join '|') -ceq $wantStamps) -and (($capMsgs -join '|') -match 'no longer holds the single-instance lock, so the other 1 chat\(s\) are not reopened now')) (($stamps + $capMsgs + (Get-Lines $linkLog)) -join ' | ')
+$steps = Get-LogSteps
+Report "restore-log-lock-lost-stop" (($steps -join '|') -ceq "probe $stableLock not-held|path split|link zz-a|wait held warp=3000|reprobe held|link mm-b|reprobe not-held|done stamped=zz-a,mm-b warp=3000 recorded=3000") ($steps -join ' | ')
 
 # Another channel's Warp (Preview) holds its own lock and Stable's is free: a warp:// link
 # still starts a new Stable Warp, so the restore takes the split path.

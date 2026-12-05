@@ -506,8 +506,15 @@ rfield() { sed -n "s/^  \"$2\": \(.*\)\$/\1/p" "$oc/$1.json" | sed 's/,$//'; }
 check restore-stamps-reopened "zz-a:2000:\"$w2s\":\"reopen\":null:null|mm-b:2000:\"$w2s\":\"reopen\":null:null|aa-c:2000:\"$w2s\":\"reopen\":null:null|yes" \
   "$(for n in zz-a mm-b aa-c; do printf '%s:%s:%s:%s:%s:%s|' "$n" "$(rfield $n warp_pid)" "$(rfield $n warp_start)" "$(rfield $n last_start_source)" "$(rfield $n end)" "$(rfield $n end_reason)"; done)$([[ "$(rfield zz-a last_start)" > "$(rfield zz-a first_start)" ]] && echo yes || echo no)"
 rlog="$AGENT_MENU_DIR/restore-log.txt"
-check restore-log-written "6|yes|x-closed:closed,zz-a:due,mm-b:due,aa-c:due,r-running:current|no" \
-  "$(nlines "$rlog")|$(head -1 "$rlog" | grep -Eq '^restore [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z warp 2000$' && echo yes || echo no)|$(tail -n +2 "$rlog" | awk -F '\t' '{ printf "%s%s:%s", (NR > 1 ? "," : ""), $2, $4 }')|$(grep -qF "$rw" "$rlog" && echo yes || echo no)"
+check restore-log-written "12|yes|x-closed:closed,zz-a:due,mm-b:due,aa-c:due,r-running:current|no" \
+  "$(nlines "$rlog")|$(head -1 "$rlog" | grep -Eq '^restore [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z warp 2000$' && echo yes || echo no)|$(grep "^$TAB" "$rlog" | awk -F '\t' '{ printf "%s%s:%s", (NR > 1 ? "," : ""), $2, $4 }')|$(grep -qF "$rw" "$rlog" && echo yes || echo no)"
+# The restore's own steps in the last block, each `<step> <time> <what>`, the time dropped here.
+log_steps() {
+  awk '/^restore / { n = 0; delete s; next } /^\t/ { next }
+    { if (match($0, /^[^ ]+ [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9][0-9][0-9]Z /)) { split($0, w, " "); r = w[1] " " substr($0, RLENGTH + 1) } else r = "BAD " $0; s[++n] = r }
+    END { for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? "|" : ""), s[i] }' "$rlog"
+}
+check restore-log-normal-path "probe dev.warp.Warp cannot-tell|path normal|link mm-b|link aa-c|here zz-a|done stamped=zz-a,mm-b,aa-c warp=2000 recorded=2000" "$(log_steps)"
 check restore-tab-configs-written "agent-menu-reopen-aa-c.toml,agent-menu-reopen-mm-b.toml,claude.toml" "$(joined "$WARP_TAB_CONFIGS_DIR")"
 cfg_b="$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-mm-b.toml"
 toml_value() { sed -n "s/^$2 = \[\{0,1\}\"\(.*\)\"\]\{0,1\}\$/\1/p" "$1" | sed 's/\\\(.\)/\1/g'; }
@@ -629,6 +636,7 @@ check restore-split-probe "0|2000" "$(ro_link_lock --owner; echo "$?|$RO_LOCK_PI
 ro_start_restore "$scripts"; rc=$?
 check restore-lock-held-first-chat-here "0|zz-a|warp://tab_config/agent-menu-reopen-mm-b|yes||kept,warp://tab_config/agent-menu-reopen-aa-c|yes||kept|2000	$w2s" \
   "$rc|$RO_ID|$(paste -sd, - < "$links")|$(cat "$(ro_state_path)")"
+check restore-log-lock-held "probe warp-lock-Stable held|path normal|link mm-b|link aa-c|here zz-a|done stamped=zz-a,mm-b,aa-c warp=2000 recorded=2000" "$(log_steps)"
 
 # No Warp owns it: every chat goes by link, the first one first, into the Warp the first link
 # started; that Warp is stored and every chat stamped into it; this tab runs none of them.
@@ -643,6 +651,7 @@ warp://tab_config/agent-menu-reopen-mm-b|yes||kept
 warp://tab_config/agent-menu-reopen-aa-c|yes||kept" "$(cat "$links")"
 check restore-split-new-warp-stored "3000	$bs" "$(cat "$(ro_state_path)")"
 check restore-split-stamped-into-new-warp "zz-a:3000:\"$bs\":\"reopen\"|mm-b:3000:\"$bs\":\"reopen\"|aa-c:3000:\"$bs\":\"reopen\"" "$(stamp_of zz-a)|$(stamp_of mm-b)|$(stamp_of aa-c)"
+check restore-log-split-path "probe warp-lock-Stable not-held|path split|link zz-a|wait held warp=3000|reprobe held|link mm-b|reprobe held|link aa-c|done stamped=zz-a,mm-b,aa-c warp=3000 recorded=3000" "$(log_steps)"
 ( eval "$(toml_value "$WARP_TAB_CONFIGS_DIR/agent-menu-reopen-zz-a.toml" commands)" )
 check restore-split-first-config-runs "$fa|claude||claude --fixture-flag --resume zz-a" "$(cat "$plog")"
 # A menu tab opened in the new Warp does not restore again.
@@ -665,6 +674,8 @@ ro_start_restore "$scripts"; rc=$?
 check restore-split-no-lock-stops "1|warp://tab_config/agent-menu-reopen-zz-a|yes||kept|zz-a:1000:\"$w1s\":\"startup\"|mm-b:1000:\"$w1s\":\"startup\"|2000	$w2s|yes|yes|no" \
   "$rc|$(cat "$links")|$(stamp_of zz-a)|$(stamp_of mm-b)|$(cat "$(ro_state_path)")|$(grep -qF 'the link for chat zz-a was sent, but no Warp took the bus name in time, so that chat may not have opened' "$rw/screen" && echo yes || echo no)|$(grep -qF 'all 3 chat(s) stay due' "$rw/screen" && echo yes || echo no)|$(grep -qF 'this tab runs none' "$rw/screen" && echo yes || echo no)"
 RO_LOCK_TRIES=60
+check restore-log-no-lock-stop "probe warp-lock-Stable not-held|path split|link zz-a|wait not-held after N s|done stamped=- warp=- recorded=2000" \
+  "$(log_steps | sed 's/not-held after [0-9][0-9.]* s/not-held after N s/')"
 
 # The new Warp lets the name go partway (it died): the probe before the next link finds no
 # owner, so the unsent chat is not sent and stays due; the ones sent are stamped.
@@ -672,7 +683,7 @@ reset_split dies
 ro_start_restore "$scripts"; rc=$?
 check restore-split-lock-lost-stops "1|2|zz-a:3000:\"$bs\":\"reopen\"|mm-b:3000:\"$bs\":\"reopen\"|aa-c:1000:\"$w1s\":\"startup\"|yes" \
   "$rc|$(nlines "$links")|$(stamp_of zz-a)|$(stamp_of mm-b)|$(stamp_of aa-c)|$(grep -qF 'no longer owns its bus name, so the other 1 chat(s) are not reopened now' "$rw/screen" && echo yes || echo no)"
-
+check restore-log-lock-lost-stop "probe warp-lock-Stable not-held|path split|link zz-a|wait held warp=3000|reprobe held|link mm-b|reprobe not-held|done stamped=zz-a,mm-b warp=3000 recorded=3000" "$(log_steps)"
 # Another channel's Warp (Preview) owns its own name and Stable's is free: a warp:// link still
 # starts a new Stable Warp, so the restore takes the split path.
 reset_split new-warp
