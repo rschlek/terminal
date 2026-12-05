@@ -144,9 +144,13 @@ $r = @(& $menu claude -Entries)[1]
 Report "entries-start-in-missing-root" (($out -ceq 'home,resume,project') -and ($r -ceq "resume`t$HOME")) "$out | $r"
 
 # home_folder: the folder Home (and Resume with start_in home) starts in. Unset or empty it
-# is the home folder; set, it is created when missing; a leading ~ expands; it never moves
-# Resume, Project or Projects root off the projects root under start_in: projects_root.
-# Every folder made here is under the temp folder; ~ is pointed at a temp folder too.
+# is the home folder. Set, its path is worked out from the text alone: -Entries never creates
+# it, and only a launch there (Initialize-MenuHome) makes it. Only ~, ~\ or ~/, a drive-rooted
+# or a UNC path are accepted; anything else is refused with one message and the home folder.
+# It never moves Resume, Project or Projects root off the projects root under start_in:
+# projects_root. Every folder made here is under the temp folder; ~ is pointed at one too.
+# (Picking Home in the key loop is not exercised here: it needs a console. The bash test
+# picks it; here Initialize-MenuHome, which that pick calls, is tested directly.)
 $e = @(& $menu claude -Entries)
 Report "home-folder-unset" (($e[0] -ceq "home`t$HOME") -and ($e[1] -ceq "resume`t$HOME")) ($e -join ' | ')
 Write-Text $configPath ("home_folder:`r`n" + $base)
@@ -160,28 +164,57 @@ Report "home-folder-existing" ((($e | ForEach-Object { ($_ -split "`t")[0] }) -j
 $hub = Join-Path $WorkDir 'hub-missing\inner'
 Write-Text $configPath ("home_folder: `"$($hub -replace '\\', '/')/`"`r`n" + $base)
 $e = @(& $menu claude -Entries)
-Report "home-folder-missing-created" ((Test-Path -LiteralPath $hub -PathType Container) -and ($e[0] -ceq "home`t$hub") -and ($e[1] -ceq "resume`t$hub")) ($e -join ' | ')
+Report "home-folder-missing-dry-not-created" ((-not (Test-Path -LiteralPath (Join-Path $WorkDir 'hub-missing'))) -and ($e[0] -ceq "home`t$hub") -and ($e[1] -ceq "resume`t$hub")) ($e -join ' | ')
+$made = Initialize-MenuHome $hub
+Report "home-folder-missing-created-at-launch" (($made -ceq $hub) -and (Test-Path -LiteralPath $hub -PathType Container)) $made
+Report "home-folder-existing-kept-at-launch" ((Initialize-MenuHome $hub) -ceq $hub) ""
 Write-Text $configPath ("start_in: projects_root`r`nhome_folder: $hub`r`n" + $base)
 $e = @(& $menu claude -Entries)
 Report "home-folder-start-in-root" ((($e | ForEach-Object { ($_ -split "`t")[0] }) -join ',') -ceq 'home,resume,project,root' -and ($e[0] -ceq "home`t$hub") -and ($e[1] -ceq "resume`t$root") -and ($e[2] -ceq "project`t$root") -and ($e[3] -ceq "root`t$root")) ($e -join ' | ')
 Write-Text $configPath ("start_in: home`r`nhome_folder: $hub`r`n" + $base)
 $e = @(& $menu claude -Entries)
 Report "home-folder-start-in-home" ((($e | ForEach-Object { ($_ -split "`t")[0] }) -join ',') -ceq 'home,resume,project' -and ($e[0] -ceq "home`t$hub") -and ($e[1] -ceq "resume`t$hub")) ($e -join ' | ')
+# A file where the folder should be, or in its way: the launch says so and uses the home folder.
 $blocker = Join-Path $WorkDir 'hub-is-a-file'
 Write-Text $blocker 'x'
-Write-Text $configPath ("home_folder: $blocker\sub`r`n" + $base)
-$all = @(& $menu claude -Entries 6>&1)
-$e = @($all | Where-Object { $_ -is [string] })
-$said = (@($all | Where-Object { $_ -isnot [string] }) -join ' ')
-Report "home-folder-cannot-create-falls-back" (($e[0] -ceq "home`t$HOME") -and ($e[1] -ceq "resume`t$HOME") -and ($said -like "*could not create the home_folder*starting in $HOME instead*")) "$($e -join ' | ') / $said"
-# The path rules, on the reader alone (nothing created): ~/ and ~\ expand, a relative path is
-# taken under the home folder, either separator and a trailing one are tidied.
+foreach ($case in @(@('file', $blocker), @('file-in-path', (Join-Path $blocker 'sub')))) {
+    $all = @(Initialize-MenuHome $case[1] 6>&1)
+    $got = @($all | Where-Object { $_ -is [string] })
+    $said = (@($all | Where-Object { $_ -isnot [string] }) -join ' ')
+    Report "home-folder-$($case[0])-falls-back" (($got.Count -eq 1) -and ($got[0] -ceq $HOME) -and ($said -like "*could not use the home_folder*starting in $HOME instead*")) "$($got -join ' | ') / $said"
+}
+# Refused forms: no folder made, one message naming the value and the accepted forms, home used.
+$refused = @(
+    @('relative', 'chats'), @('relative-dotted', '.\chats'), @('percent-var', '%USERPROFILE%\chats'),
+    @('dollar-var', '$HOME/chats'), @('tilde-user', '~bob/x'), @('root-relative', '\chats'),
+    @('drive-relative', 'D:chats')
+)
+foreach ($case in $refused) {
+    Write-Text $configPath ("home_folder: $($case[1])`r`n" + $base)
+    $before = @(Get-ChildItem -LiteralPath $WorkDir -Force | ForEach-Object { $_.Name }) -join '|'
+    $all = @(& $menu claude -Entries 6>&1)
+    $e = @($all | Where-Object { $_ -is [string] })
+    $said = @($all | Where-Object { $_ -isnot [string] } | ForEach-Object { "$_" })
+    $after = @(Get-ChildItem -LiteralPath $WorkDir -Force | ForEach-Object { $_.Name }) -join '|'
+    $ok = ($e[0] -ceq "home`t$HOME") -and ($e[1] -ceq "resume`t$HOME") -and ($said.Count -eq 1) -and
+        ($said[0] -like "*home_folder '$($case[1])' is not a folder path the menu accepts (use ~, ~\<folder> or ~/<folder>, or a full path*starting in $HOME instead*") -and
+        ($before -ceq $after) -and ($null -eq (ConvertTo-HomeFolderPath $case[1]))
+    Report "home-folder-refused-$($case[0])" $ok "$($e -join ' | ') / $($said -join ' / ')"
+}
+# The accepted forms, on the reader alone (nothing created): ~, ~/ and ~\, drive-rooted with
+# either separator (a trailing one dropped), and UNC.
 Report "home-folder-path-tilde-slash" ((ConvertTo-HomeFolderPath '~/hub') -ceq (Join-Path $HOME 'hub')) (ConvertTo-HomeFolderPath '~/hub')
 Report "home-folder-path-tilde-backslash" ((ConvertTo-HomeFolderPath "'~\hub\'") -ceq (Join-Path $HOME 'hub')) (ConvertTo-HomeFolderPath "'~\hub\'")
 Report "home-folder-path-tilde-alone" ((ConvertTo-HomeFolderPath '~') -ceq $HOME) (ConvertTo-HomeFolderPath '~')
-Report "home-folder-path-relative" ((ConvertTo-HomeFolderPath 'hub/inner') -ceq (Join-Path $HOME 'hub\inner')) (ConvertTo-HomeFolderPath 'hub/inner')
 $fwd = ($WorkDir -replace '\\', '/') + '/x/'
 Report "home-folder-path-forward-slashes" ((ConvertTo-HomeFolderPath $fwd) -ceq (Join-Path $WorkDir 'x')) (ConvertTo-HomeFolderPath $fwd)
+Report "home-folder-path-unc" ((ConvertTo-HomeFolderPath '\\server\share\chats') -ceq '\\server\share\chats') (ConvertTo-HomeFolderPath '\\server\share\chats')
+# An unreachable share is only text until a launch: -Entries shows it without touching it.
+Write-Text $configPath ("home_folder: \\nonexistent-host.invalid\share\chats`r`n" + $base)
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$e = @(& $menu claude -Entries)
+$sw.Stop()
+Report "home-folder-unc-not-touched" (($e[0] -ceq "home`t\\nonexistent-host.invalid\share\chats") -and ($sw.ElapsedMilliseconds -lt 5000)) "$($e -join ' | ') in $($sw.ElapsedMilliseconds) ms"
 # ~ end to end, with the home folder pointed at a temp folder for the run.
 $realHome = $HOME
 $fakeHome = Join-Path $WorkDir 'fake-home'
@@ -191,11 +224,13 @@ try {
     Write-Text $configPath ("home_folder: ~/hub`r`n" + $base)
     $e = @(& $menu claude -Entries)
     $want = Join-Path $fakeHome 'hub'
-    Report "home-folder-tilde-created" ((Test-Path -LiteralPath $want -PathType Container) -and ($e[0] -ceq "home`t$want") -and ($e[1] -ceq "resume`t$want")) ($e -join ' | ')
+    $dry = -not (Test-Path -LiteralPath $want)
+    $made = Initialize-MenuHome $e[0].Split("`t")[1]
+    Report "home-folder-tilde" ($dry -and ($e[0] -ceq "home`t$want") -and ($e[1] -ceq "resume`t$want") -and ($made -ceq $want) -and (Test-Path -LiteralPath $want -PathType Container)) ($e -join ' | ')
     Write-Text $configPath ("home_folder: ~\hub2`r`n" + $base)
     $e = @(& $menu claude -Entries)
     $want = Join-Path $fakeHome 'hub2'
-    Report "home-folder-tilde-backslash-created" ((Test-Path -LiteralPath $want -PathType Container) -and ($e[0] -ceq "home`t$want")) ($e -join ' | ')
+    Report "home-folder-tilde-backslash" (($e[0] -ceq "home`t$want") -and -not (Test-Path -LiteralPath $want)) ($e -join ' | ')
 } finally {
     Set-Variable -Name HOME -Value $realHome -Force -Scope Global
 }

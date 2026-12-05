@@ -13,8 +13,8 @@
 
   Home screen (Up/Down, Enter, Esc):
     Home        the agent's `new` line, in the home folder (the config's
-                `home_folder` when set, created if missing); selected when the
-                menu opens
+                `home_folder` when set, created when a chat first starts
+                there); selected when the menu opens
     Resume      the agent's `resume_all` line (else `resume`), in that same folder
                 (in projects_root with `start_in: projects_root`, below); for an
                 agent with a session list (below), the list of past chats instead
@@ -492,11 +492,12 @@ function Show-SessionPicker($OpenIds) {
 $launchDir = $null
 $launchMode = $null
 $sessionId = $null
+$launchInHome = $false      # the launch starts in the menu's home folder, made only then
 while ($true) {
     $pick = Show-HomeMenu
     if ($null -eq $pick) { Receive-GoneSweep $goneSweep; return }
     if ($pick -eq 'root') { $launchDir = $root; $launchMode = 'new'; break }
-    if ($pick -eq 'home') { $launchDir = ($homeEntries | Where-Object { $_.Key -eq 'home' }).Dir; $launchMode = 'new'; break }
+    if ($pick -eq 'home') { $launchDir = ($homeEntries | Where-Object { $_.Key -eq 'home' }).Dir; $launchMode = 'new'; $launchInHome = $true; break }
     if ($pick -eq 'resume' -and $sessionKind) {
         # The "(open)" marks, read once per Resume while the session store is read.
         $openStart = Start-OpenChatIds
@@ -517,7 +518,11 @@ while ($true) {
             break
         }
     }
-    if ($pick -eq 'resume') { $launchDir = ($homeEntries | Where-Object { $_.Key -eq 'resume' }).Dir; $launchMode = 'resume_all'; break }
+    if ($pick -eq 'resume') {
+        $resumeEntry = $homeEntries | Where-Object { $_.Key -eq 'resume' }
+        $launchDir = $resumeEntry.Dir; $launchMode = 'resume_all'; $launchInHome = [bool]$resumeEntry.MenuHome
+        break
+    }
     if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
     $projects = Get-ProjectList $root
     if ($projects.Count -eq 0 -and -not $hasNewProject) { continue }
@@ -545,6 +550,8 @@ if ($NoLaunch) {
     Write-Host "  $line"
     return
 }
+# The home folder (home_folder) is created, or found unusable, only now that a chat starts there.
+if ($launchInHome) { $launchDir = Initialize-MenuHome $launchDir }
 Set-Location -LiteralPath $launchDir
 if ($agentMode) { Write-Host "[$agentMode] " -ForegroundColor (Get-ModeColor) -NoNewline }
 Write-Host "$launchDir> $line" -ForegroundColor DarkGray

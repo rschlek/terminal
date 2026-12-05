@@ -187,11 +187,19 @@ Flat on purpose, so both scripts read it line by line with no YAML library:
   starting chats. **Home** starts there, and so does **Resume** with
   `start_in: home`; it does not change where Resume, Project... or Projects root
   open with `start_in: projects_root`. Unset or empty, it is the user's home
-  folder, as before. It is a path read like `projects_root` (quotes removed, a
-  leading `~` expanded); a relative path is taken under the home folder, and on
-  Windows either separator works (`~/chats` and `~\chats` are the same). A
-  missing folder is created when the menu starts; if it cannot be created, the
-  menu says so and uses the home folder. Why it exists: Claude Code does not
+  folder, as before. Surrounding quotes are removed, and the value must be one
+  of: `~` alone, `~/<folder>` (on Windows also `~\<folder>`), or a full path
+  (on Windows drive-rooted, `C:\<folder>` or `C:/<folder>`, or UNC,
+  `\\server\share\<folder>`; on macOS and Linux starting with `/`). Anything
+  else, such as a relative path, an unexpanded `%VAR%` or `$VAR`, `~user`, or
+  on Windows `\<folder>` or `D:<folder>`, is refused: the menu prints one line
+  naming the value and the accepted forms, uses the home folder, and creates
+  nothing. The menu works the path out from the text alone and touches the
+  folder only when a chat is about to start in it (Home, or Resume with
+  `start_in: home`): a missing folder is created then, and if it cannot be (a
+  file in the way, no access, a share that is not there), the menu says so and
+  starts the chat in the home folder. `-Entries` / `--entries`, `-NoLaunch` and
+  the restore at a fresh Warp start never create or check it. Why it exists: Claude Code does not
   keep folder trust given in the home folder itself, so a chat started there
   asks for trust on every launch, and its SessionStart hook (the open-chat
   record) waits on that prompt. A plain folder inside the home folder, such as
@@ -706,8 +714,11 @@ and `.sh` cover `-LatestOnly`.
 reader (including a quoted `--config` value round-tripping verbatim and
 `{args}` substitution), `project.yaml` fields, listing and sort order, the
 recent file, the home screen's entries and Resume's folder with and without `start_in`, `home_folder`
-(unset, an existing folder, a missing one that gets created, one that cannot be created, `~`
-expansion against a temp home folder, and both `start_in` values), the menu's non-interactive modes, and setup against temp folders.
+(unset, an existing folder, a missing one left alone by `--entries` and created only by a
+launch there, a file in the way, each refused form, `~` expansion against a temp home folder,
+and both `start_in` values; the bash test picks Home in a scripted session, the PowerShell
+test calls the launch's `Initialize-MenuHome` directly, since its key loop needs a console),
+the menu's non-interactive modes, and setup against temp folders.
 Modes are covered too: a block without modes unchanged, mode parsing (names
 with dots and slashes, duplicates), each mode's new / resume / new_project
 lines and args, the per-mode session store, the remembered mode, and `-Mode`.
