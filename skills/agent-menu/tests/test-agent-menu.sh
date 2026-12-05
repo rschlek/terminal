@@ -162,9 +162,10 @@ check session-root-root "cd -- '$root' && claude --fixture-flag" "$(session clau
 { echo "start_in: projects_root"; echo "projects_root: $work/nope"; grep -v '^projects_root:' "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
 check entries-start-in-missing-root "home,resume,project|resume	$HOME" "$(bash "$scripts/agent-menu.sh" --entries | cut -f1 | paste -sd,)|$(bash "$scripts/agent-menu.sh" --entries | grep '^resume')"
 # home_folder: the folder Home (and Resume with start_in home) starts in. Unset or empty it is
-# the home folder; set, it is created when missing; a leading ~ expands (HOME is a temp folder
-# here); it never moves Resume, Project or Projects root off the projects root under
-# start_in: projects_root.
+# the home folder. Set, its path is worked out from the text alone: --entries never creates it,
+# and only a launch there makes it. Only ~, ~/ and a path starting with / are accepted; anything
+# else is refused with one message and the home folder. It never moves Resume, Project or
+# Projects root off the projects root under start_in: projects_root. HOME is a temp folder here.
 cp "$work/agents.base" "$AGENT_MENU_DIR/agents.yaml"
 check home-folder-unset "home	$HOME|resume	$HOME" "$(bash "$scripts/agent-menu.sh" --entries | head -2 | paste -sd'|')"
 { echo "home_folder:"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
@@ -172,27 +173,42 @@ check home-folder-empty "home	$HOME|resume	$HOME|$root" "$(bash "$scripts/agent-
 mkdir -p "$work/hub-existing"
 { echo "home_folder: $work/hub-existing"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
 check home-folder-existing "home	$work/hub-existing|resume	$work/hub-existing|project	$root" "$(bash "$scripts/agent-menu.sh" --entries | paste -sd'|')"
-{ echo "home_folder: \"$work/hub-missing/inner/\""; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-check home-folder-missing-created "home	$work/hub-missing/inner|resume	$work/hub-missing/inner|yes" "$(bash "$scripts/agent-menu.sh" --entries | head -2 | paste -sd'|')|$([ -d "$work/hub-missing/inner" ] && echo yes || echo no)"
-check session-home-folder-home "cd -- '$work/hub-missing/inner' && claude --fixture-flag" "$(session claude "$ENTER")"
-check session-home-folder-screen "yes" "$(grep -q "Home  *fresh session in $work/hub-missing/inner" "$work/screen" && echo yes || echo no)"
-check session-home-folder-resume "cd -- '$work/hub-missing/inner' && codex resume --all $quoted" "$(session codex "$DOWN$ENTER")"
-{ echo "start_in: projects_root"; echo "home_folder: $work/hub-missing/inner"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-check home-folder-start-in-root "home	$work/hub-missing/inner|resume	$root|project	$root|root	$root" "$(bash "$scripts/agent-menu.sh" --entries | paste -sd'|')"
-check session-home-folder-root-home "cd -- '$work/hub-missing/inner' && claude --fixture-flag" "$(session claude "$ENTER")"
-check session-home-folder-root-resume "cd -- '$root' && codex resume --all $quoted" "$(session codex "$DOWN$ENTER")"
-{ echo "start_in: home"; echo "home_folder: $work/hub-missing/inner"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-check home-folder-start-in-home "home	$work/hub-missing/inner|resume	$work/hub-missing/inner|project	$root" "$(bash "$scripts/agent-menu.sh" --entries | paste -sd'|')"
+hub="$work/hub-missing/inner"
+{ echo "start_in: projects_root"; echo "home_folder: \"$hub/\""; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
+check home-folder-start-in-root "home	$hub|resume	$root|project	$root|root	$root|no" "$(bash "$scripts/agent-menu.sh" --entries | paste -sd'|')|$([ -e "$work/hub-missing" ] && echo yes || echo no)"
+check session-home-folder-root-resume "cd -- '$root' && codex resume --all $quoted|no" "$(session codex "$DOWN$ENTER")|$([ -e "$work/hub-missing" ] && echo yes || echo no)"
+{ echo "start_in: home"; echo "home_folder: \"$hub/\""; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
+check home-folder-missing-dry-not-created "home	$hub|resume	$hub|project	$root|no" "$(bash "$scripts/agent-menu.sh" --entries | paste -sd'|')|$([ -e "$work/hub-missing" ] && echo yes || echo no)"
+check session-home-folder-esc-not-created "|no" "$(session claude "$ESC")|$([ -e "$work/hub-missing" ] && echo yes || echo no)"
+check session-home-folder-screen "yes" "$(grep -q "Home  *fresh session in $hub" "$work/screen" && echo yes || echo no)"
+check session-home-folder-resume-created "cd -- '$hub' && codex resume --all $quoted|yes" "$(session codex "$DOWN$ENTER")|$([ -d "$hub" ] && echo yes || echo no)"
+rm -rf "$work/hub-missing"
+check session-home-folder-home-created "cd -- '$hub' && claude --fixture-flag|yes" "$(session claude "$ENTER")|$([ -d "$hub" ] && echo yes || echo no)"
+{ echo "start_in: projects_root"; echo "home_folder: $hub"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
+check session-home-folder-root-home "cd -- '$hub' && claude --fixture-flag" "$(session claude "$ENTER")"
 { echo "home_folder: ~/hub"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-check home-folder-tilde-created "home	$HOME/hub|resume	$HOME/hub|yes" "$(bash "$scripts/agent-menu.sh" --entries | head -2 | paste -sd'|')|$([ -d "$HOME/hub" ] && echo yes || echo no)"
-{ echo "home_folder: hub2/inner"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-check home-folder-relative-created "home	$HOME/hub2/inner|yes" "$(bash "$scripts/agent-menu.sh" --entries | head -1)|$([ -d "$HOME/hub2/inner" ] && echo yes || echo no)"
+check home-folder-tilde "home	$HOME/hub|resume	$HOME/hub|no" "$(bash "$scripts/agent-menu.sh" --entries | head -2 | paste -sd'|')|$([ -e "$HOME/hub" ] && echo yes || echo no)"
+check session-home-folder-tilde-created "cd -- '$HOME/hub' && claude --fixture-flag|yes" "$(session claude "$ENTER")|$([ -d "$HOME/hub" ] && echo yes || echo no)"
 { echo "home_folder: ~"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
 check home-folder-tilde-alone "home	$HOME|resume	$HOME" "$(bash "$scripts/agent-menu.sh" --entries | head -2 | paste -sd'|')"
+# A file where the folder should be, or in its way: the launch says so and starts in $HOME.
 : > "$work/hub-is-a-file"
-{ echo "home_folder: $work/hub-is-a-file/sub"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
-out="$(bash "$scripts/agent-menu.sh" --entries 2>"$work/home-folder-err" | head -2 | paste -sd'|')"
-check home-folder-cannot-create-falls-back "home	$HOME|resume	$HOME|yes" "$out|$(grep -q "could not create the home_folder .* starting in $HOME instead" "$work/home-folder-err" && echo yes || echo no)"
+for spot in "$work/hub-is-a-file" "$work/hub-is-a-file/sub"; do
+  { echo "home_folder: $spot"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
+  out="$(session claude "$ENTER" 2>"$work/home-folder-err")"
+  check "session-home-folder-file-falls-back${spot#"$work/hub-is-a-file"}" "cd -- '$HOME' && claude --fixture-flag|yes" "$out|$(grep -q "could not use the home_folder $spot (a file has that name\|could not use the home_folder $spot (it cannot be created" "$work/home-folder-err" && echo yes || echo no)"
+done
+# Refused forms: nothing created, one message naming the value and the accepted forms.
+for bad in chats ./chats 'hub2/inner' '$HOME/chats' '~bob/x' '%USERPROFILE%\chats' 'D:chats'; do
+  { echo "home_folder: $bad"; cat "$work/agents.base"; } > "$AGENT_MENU_DIR/agents.yaml"
+  before="$(ls -A "$HOME" "$work" | paste -sd'|')"
+  out="$(bash "$scripts/agent-menu.sh" --entries 2>"$work/home-folder-err" | head -2 | paste -sd'|')"
+  sout="$(session claude "$ENTER" 2>/dev/null)"
+  after="$(ls -A "$HOME" "$work" | grep -v '^keys$\|^screen$' | paste -sd'|')"
+  before="$(printf '%s\n' "$before" | tr '|' '\n' | grep -v '^keys$\|^screen$' | paste -sd'|')"
+  check "home-folder-refused $bad" "home	$HOME|resume	$HOME|1|yes|cd -- '$HOME' && claude --fixture-flag|same" \
+    "$out|$(grep -c . "$work/home-folder-err")|$(grep -qF "home_folder '$bad' is not a folder path the menu accepts (use ~, ~/<folder>, or a full path starting with /); starting in $HOME instead" "$work/home-folder-err" && echo yes || echo no)|$sout|$([ "$before" = "$after" ] && echo same || echo "changed: $after")"
+done
 cp "$work/agents.base" "$AGENT_MENU_DIR/agents.yaml"
 check session-new-project-empty-root "cd -- '$work/empty-root' && np new" "$(AGENT_MENU_DIR="$work/menu-empty" session np "$DOWN$DOWN${ENTER}${ENTER}")"
 

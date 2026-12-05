@@ -21,10 +21,10 @@
   projects_root, a path: surrounding quotes are removed and a leading ~ expands.
   The optional top-level start_in (home | projects_root, default home) adds a
   Projects root entry and picks the folder Resume opens in; see Get-HomeEntries.
-  The optional top-level home_folder, a path read like projects_root (a relative
-  one taken under the home folder), is the folder the menu treats as home: Home
-  starts there, and so does Resume with start_in home. Unset, it is the user's
-  home folder; a missing folder is created. See Get-MenuHome.
+  The optional top-level home_folder (~, ~\<folder>, ~/<folder>, or a full
+  path) is the folder the menu treats as home: Home starts there, and so does
+  Resume with start_in home. Unset, it is the user's home folder; a missing
+  folder is created when a chat starts there. See Get-MenuHome.
 
   `{args}` in a block's command lines is replaced by the block's `args` value;
   when args is empty the placeholder and the spaces before it are removed, so
@@ -114,15 +114,25 @@ function Get-ProjectsRoot($Config) {
 
 # --- The menu's home folder: where Home starts a fresh chat, and Resume opens without
 # `start_in: projects_root`. The optional top-level home_folder names it; unset or empty,
-# it is the user's home folder ($HOME). The value is a path: quotes removed, a leading ~
-# (~/ or ~\) expanded, a relative path taken under $HOME, either separator accepted.
-# ConvertTo-HomeFolderPath only works out the path; Get-MenuHome also creates the folder
-# when it is missing, and falls back to $HOME, with a message, when it cannot.
+# it is the user's home folder ($HOME). The value is a path in one of these forms, quotes
+# removed: ~ alone, ~\<folder> or ~/<folder>, a drive-rooted path (C:\<folder>, C:/<folder>)
+# or a UNC path (\\server\share\<folder>). Anything else (a relative path, an unexpanded
+# %VAR% or $VAR, ~user, \<folder>, C:<folder>) is refused: the menu says so once and uses
+# $HOME, and nothing is created.
+# The menu works the path out from the text alone (ConvertTo-HomeFolderPath, Get-MenuHome:
+# no file system access, so a dry run, the restore and an unreachable share cost nothing),
+# and makes the folder only when a chat is about to start in it (Initialize-MenuHome).
+$script:HomeFolderForms = '~, ~\<folder> or ~/<folder>, or a full path such as C:\<folder> or \\server\share\<folder>'
+# The path a home_folder value names, or $null when it is not one of the accepted forms.
 function ConvertTo-HomeFolderPath([string]$Value) {
-    $v = ConvertTo-ConfigPath $Value
+    $v = "$Value".Trim()
+    if ($v.Length -ge 2 -and (($v[0] -eq '"' -and $v[-1] -eq '"') -or ($v[0] -eq "'" -and $v[-1] -eq "'"))) { $v = $v.Substring(1, $v.Length - 2) }
     if ($v -eq '') { return $HOME }
-    if (-not [IO.Path]::IsPathRooted($v)) { $v = Join-Path $HOME $v }
-    try { $v = [IO.Path]::GetFullPath($v) } catch { }
+    if ($v -eq '~' -or $v.StartsWith('~/') -or $v.StartsWith('~\')) { $v = $HOME + $v.Substring(1) }
+    elseif ($v -match '^[A-Za-z]:[\\/]') { }                       # drive-rooted
+    elseif ($v -match '^(\\\\|//)[^\\/]+[\\/][^\\/]+') { }          # UNC
+    else { return $null }
+    try { $v = [IO.Path]::GetFullPath($v) } catch { return $null }
     $rootLen = 0
     try { $rootLen = ([IO.Path]::GetPathRoot($v)).Length } catch { }
     if ($v.Length -gt $rootLen) { $v = $v.TrimEnd('\', '/') }
@@ -130,13 +140,26 @@ function ConvertTo-HomeFolderPath([string]$Value) {
 }
 function Get-MenuHome($Config) {
     if ($null -eq $Config -or -not $Config.Top.ContainsKey('home_folder') -or "$($Config.Top['home_folder'])".Trim() -eq '') { return $HOME }
-    $dir = ConvertTo-HomeFolderPath $Config.Top['home_folder']
-    if (Test-Path -LiteralPath $dir -PathType Container) { return $dir }
+    $raw = $Config.Top['home_folder']
+    $dir = ConvertTo-HomeFolderPath $raw
+    if ($null -eq $dir) {
+        Write-Host "agent-menu: home_folder '$("$raw".Trim())' is not a folder path the menu accepts (use $($script:HomeFolderForms)); starting in $HOME instead" -ForegroundColor Yellow
+        return $HOME
+    }
+    return $dir
+}
+# The menu's home folder made ready for a chat about to start in it: kept when it is a folder,
+# created when missing; when it cannot be (a file in the way, no access, a share that is not
+# there), a message and $HOME instead.
+function Initialize-MenuHome([string]$Dir) {
+    if ($Dir -ceq $HOME) { return $Dir }
     try {
-        [void][IO.Directory]::CreateDirectory($dir)
-        return $dir
+        if ([IO.Directory]::Exists($Dir)) { return $Dir }
+        if ([IO.File]::Exists($Dir)) { throw 'a file has that name' }
+        [void][IO.Directory]::CreateDirectory($Dir)
+        return $Dir
     } catch {
-        Write-Host "agent-menu: could not create the home_folder $dir ($($_.Exception.Message)); starting in $HOME instead" -ForegroundColor Yellow
+        Write-Host "agent-menu: could not use the home_folder $Dir ($($_.Exception.Message)); starting in $HOME instead" -ForegroundColor Yellow
         return $HOME
     }
 }
@@ -224,15 +247,15 @@ function Get-HomeEntries($Config) {
     if ($null -ne $Config -and $Config.Top.ContainsKey('start_in')) { $startIn = $Config.Top['start_in'].Trim() }
     if ($startIn -eq 'projects_root' -and $root -and (Test-Path -LiteralPath $root -PathType Container)) {
         $entries = @(
-            @{ Key = 'home'; Dir = $menuHome },
+            @{ Key = 'home'; Dir = $menuHome; MenuHome = $true },
             @{ Key = 'resume'; Dir = $root },
             @{ Key = 'project'; Dir = $root },
             @{ Key = 'root'; Dir = $root }
         )
     } else {
         $entries = @(
-            @{ Key = 'home'; Dir = $menuHome },
-            @{ Key = 'resume'; Dir = $menuHome },
+            @{ Key = 'home'; Dir = $menuHome; MenuHome = $true },
+            @{ Key = 'resume'; Dir = $menuHome; MenuHome = $true },
             @{ Key = 'project'; Dir = $root }
         )
     }

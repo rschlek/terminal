@@ -28,7 +28,7 @@
 #
 # Home screen: Home (`new` in the home folder, selected when the menu opens), Resume
 # (`resume_all`, else `resume`, in the home folder), Project... (the project view). The home
-# folder is $HOME, or the top-level `home_folder` when set (created if missing). With
+# folder is $HOME, or the top-level `home_folder` when set (created when a chat starts there). With
 # `start_in: projects_root` and an existing projects root, Resume opens in projects_root
 # instead and a last entry, Projects root (`new` in projects_root), is added. Project view: folders
 # directly under projects_root, recently opened first; type to filter, Up/Down, Enter = new there, Tab toggles resume, Esc = back.
@@ -215,10 +215,15 @@ projects_root() {
 
 # The menu's home folder: where Home starts a fresh chat, and Resume opens without
 # `start_in: projects_root`. The optional top-level home_folder names it; unset or empty, it
-# is $HOME. The value is a path: quotes stripped, a leading ~ expanded, a relative path taken
-# under $HOME, a trailing / dropped. home_folder_path only works out the path; menu_home also
-# creates the folder when it is missing, and falls back to $HOME, with a message on stderr,
-# when it cannot. The menu works it out once (MENU_HOME) before the home screen.
+# is $HOME. The value is a path in one of these forms, quotes stripped: ~ alone, ~/<folder>,
+# or a full path starting with /. Anything else (a relative path, an unexpanded $VAR, ~user)
+# is refused: the menu says so once on stderr and uses $HOME, and nothing is created.
+# menu_home works the path out from the text alone (no file system access, so --entries, the
+# restore and an unreachable mount cost nothing); the menu works it out once (MENU_HOME)
+# before the home screen, and makes the folder only when a chat is about to start in it
+# (ensure_menu_home).
+HOME_FOLDER_FORMS="~, ~/<folder>, or a full path starting with /"
+# home_folder_path: the path the value names, or exit 1 when it is not an accepted form.
 home_folder_path() {
   local v
   v="$(cfg_get "" home_folder)" || v=""
@@ -228,16 +233,28 @@ home_folder_path() {
     '~') v="$HOME" ;;
     '~/'*) v="$HOME/${v#\~/}" ;;
     /*) ;;
-    *) v="$HOME/$v" ;;
+    *) return 1 ;;
   esac
   while [ "${#v}" -gt 1 ] && [ "${v%/}" != "$v" ]; do v="${v%/}"; done
   printf '%s\n' "$v"
 }
 menu_home() {
-  local dir
-  dir="$(home_folder_path)"
-  if [ -d "$dir" ] || mkdir -p -- "$dir" 2>/dev/null; then printf '%s\n' "$dir"; return 0; fi
-  echo "agent-menu: could not create the home_folder $dir; starting in $HOME instead" >&2
+  local dir v
+  if dir="$(home_folder_path)"; then printf '%s\n' "$dir"; return 0; fi
+  v="$(cfg_get "" home_folder)" || v=""
+  echo "agent-menu: home_folder '$v' is not a folder path the menu accepts (use $HOME_FOLDER_FORMS); starting in $HOME instead" >&2
+  printf '%s\n' "$HOME"
+}
+# ensure_menu_home <dir>: the menu's home folder made ready for a chat about to start in it:
+# kept when it is a folder, created when missing; when it cannot be (a file in the way, no
+# access), a message on stderr and $HOME instead.
+ensure_menu_home() {
+  local why=""
+  if [ "$1" = "$HOME" ] || [ -d "$1" ]; then printf '%s\n' "$1"; return 0; fi
+  if [ -e "$1" ]; then why="a file has that name"
+  elif ! mkdir -p -- "$1" 2>/dev/null; then why="it cannot be created"; fi
+  if [ -z "$why" ]; then printf '%s\n' "$1"; return 0; fi
+  echo "agent-menu: could not use the home_folder $1 ($why); starting in $HOME instead" >&2
   printf '%s\n' "$HOME"
 }
 
@@ -1169,13 +1186,13 @@ EOF
   printf '\033[?25l' >&3
   trap 'printf "\033[?25h" >&3' EXIT
   trap 'clear_region; exit 130' INT
-  local dir="" mode="" sid="" s
+  local dir="" mode="" sid="" s in_home=0
   while :; do
     home_menu
     case "$PICK" in
       '') return 0 ;;
       root) dir="$ROOT"; mode=new; break ;;
-      home) dir="$(home_entries | sed -n 's/^home	//p')"; mode=new; break ;;
+      home) dir="$(home_entries | sed -n 's/^home	//p')"; mode=new; in_home=1; break ;;
       resume)
         if [ -n "$SESSION_KIND" ]; then
           load_sessions
@@ -1196,7 +1213,9 @@ EOF
             mode=resume; break
           fi
         fi
-        dir="$(home_entries | sed -n 's/^resume	//p')"; mode=resume_all; break ;;
+        dir="$(home_entries | sed -n 's/^resume	//p')"; mode=resume_all
+        [ "$dir" != "$MENU_HOME" ] || in_home=1
+        break ;;
       project)
         [ -n "$ROOT" ] && [ -d "$ROOT" ] || continue
         [ -n "$(list_projects "$ROOT")" ] || [ "$HAS_NP" = 1 ] || continue
@@ -1213,6 +1232,8 @@ EOF
     echo "agent-menu: the '$AGENT' block in $CONFIG has no '$mode' line" >&2; return 1
   fi
   [ -z "$sid" ] || line="$line $sid"
+  # The home folder (home_folder) is created, or found unusable, only now that a chat starts there.
+  [ "$in_home" = 0 ] || dir="$(ensure_menu_home "$dir")"
   if [ -n "$MODE" ]; then printf '[%s] %s> %s\n' "$MODE" "$dir" "$line" >&3
   else printf '%s> %s\n' "$dir" "$line" >&3; fi
   # The open-chat record's markers, for the command only: the second line unsets them.
