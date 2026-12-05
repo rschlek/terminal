@@ -41,6 +41,14 @@ projects_root:
 # adds a last entry, Projects root (a fresh session in projects_root).
 start_in: home
 
+# The folder the menu treats as home for starting chats: Home starts a fresh session
+# there, and so does Resume with start_in: home. Empty means the home folder itself. A
+# path, e.g. ~/chats; a leading ~ is the home folder, a relative path is taken under
+# it, and a missing folder is created. Claude Code does not keep folder trust given in
+# the home folder, so chats started there ask for it on every launch; a plain folder
+# inside it (not a project, not under projects_root) keeps it.
+home_folder:
+
 claude:
   args:
   new: claude {args}

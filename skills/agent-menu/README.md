@@ -4,7 +4,8 @@
 - Submitted: 2026-10-02
 
 Sets up one standing Warp tab per agent CLI (`claude`, `codex`) that opens a
-small menu: a fresh session in the home folder, a resume list (for Claude
+small menu: a fresh session in the home folder (or the folder `home_folder`
+names in the config), a resume list (for Claude
 Code, past chats from every folder, reopened in the folder they started in or
 in another project), or a fresh or resumed session in a project under the
 user's projects root. Each agent's launch lines live in one per-user config file

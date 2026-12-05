@@ -183,6 +183,21 @@ Flat on purpose, so both scripts read it line by line with no YAML library:
 - `start_in` (optional, top level): `home` (the default) or `projects_root`,
   which adds a **Projects root** entry last on the home screen and opens
   **Resume** in the projects root (see the menu below).
+- `home_folder` (optional, top level): the folder the menu treats as home for
+  starting chats. **Home** starts there, and so does **Resume** with
+  `start_in: home`; it does not change where Resume, Project... or Projects root
+  open with `start_in: projects_root`. Unset or empty, it is the user's home
+  folder, as before. It is a path read like `projects_root` (quotes removed, a
+  leading `~` expanded); a relative path is taken under the home folder, and on
+  Windows either separator works (`~/chats` and `~\chats` are the same). A
+  missing folder is created when the menu starts; if it cannot be created, the
+  menu says so and uses the home folder. Why it exists: Claude Code does not
+  keep folder trust given in the home folder itself, so a chat started there
+  asks for trust on every launch, and its SessionStart hook (the open-chat
+  record) waits on that prompt. A plain folder inside the home folder, such as
+  `home_folder: ~/chats`, keeps the trust once given. Pick a folder that is not
+  a project and not under `projects_root`. Chats already recorded in the home
+  folder still reopen there at a restore; only new chats move.
 - Block keys: `new` (default `<name> {args}`), `resume`, `resume_all`
   (falls back to `resume`), the optional `new_project` (no default; see the
   project view), the optional `session_list` (`claude` or `off`; see the
@@ -246,9 +261,10 @@ ignores `new_project`.
 The tab config runs the menu with one argument, the agent's block name.
 
 - Home screen (Up/Down, Enter; Esc leaves a plain prompt), in this order:
-  **Home** runs `new` in the home folder and is selected when the menu opens,
-  so Enter alone starts a session there; **Resume** runs `resume_all` (else
-  `resume`) in the home folder; **Project...** opens the project view.
+  **Home** runs `new` in the home folder (`home_folder` when set) and is
+  selected when the menu opens, so Enter alone starts a session there;
+  **Resume** runs `resume_all` (else `resume`) in that same folder;
+  **Project...** opens the project view.
 - With `start_in: projects_root` and an existing `projects_root`, the home
   screen ends with **Projects root**, which runs `new` in `projects_root`
   itself and records nothing in `recent.tsv`. The order is then **Home**,
@@ -258,7 +274,8 @@ The tab config runs the menu with one argument, the agent's block name.
   it opens in, so it opens where the menu's default sessions start. The list
   itself can be widened to all folders from inside it. Resuming inside one
   project (Tab in the project view) is unchanged. If the root is missing the
-  entry is left out and Resume stays in the home folder.
+  entry is left out and Resume stays in the home folder (`home_folder` when
+  set). **Home** still starts in the home folder (`home_folder` when set).
 - Project view: the folders directly under `projects_root` (dot-folders
   skipped), recently opened first, then the rest alphabetically. Each row shows
   the folder name and, from a `project.yaml` in it, `scope` and `summary`
@@ -688,7 +705,9 @@ and `.sh` cover `-LatestOnly`.
 `tests/test-agent-menu.sh` (bash; also runs under Git Bash) cover the config
 reader (including a quoted `--config` value round-tripping verbatim and
 `{args}` substitution), `project.yaml` fields, listing and sort order, the
-recent file, the home screen's entries and Resume's folder with and without `start_in`, the menu's non-interactive modes, and setup against temp folders.
+recent file, the home screen's entries and Resume's folder with and without `start_in`, `home_folder`
+(unset, an existing folder, a missing one that gets created, one that cannot be created, `~`
+expansion against a temp home folder, and both `start_in` values), the menu's non-interactive modes, and setup against temp folders.
 Modes are covered too: a block without modes unchanged, mode parsing (names
 with dots and slashes, duplicates), each mode's new / resume / new_project
 lines and args, the per-mode session store, the remembered mode, and `-Mode`.
