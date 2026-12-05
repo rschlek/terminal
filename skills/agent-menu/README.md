@@ -60,8 +60,8 @@ when it cannot read the process table. Each restore also writes what it
 decided to `restore-log.txt` in the agent-menu folder (the last 10 restores,
 session ids and verdicts only).
 
-Codex reads its hooks from `~/.codex/hooks.json` and runs a new hook only after
-it is trusted once through `/hooks` in Codex.
+Codex reads its hooks from `~/.codex/hooks.json` and runs a new or changed hook
+only after it is trusted through `/hooks` in Codex.
 `docs/research/2026-11-30-codex-session-hooks.md` has the sources.
 
 ## What setup changes
@@ -97,10 +97,12 @@ reports what it would do and changes nothing.
   the hook tables already in it, so Codex keeps one source of hooks (it warns
   at every start when a `hooks.json` sits beside inline hooks). Otherwise it
   appends one hook group to each event in `hooks.json`, creating that file if
-  it is missing. The timeouts are 10 seconds for SessionStart and 3 for
-  SessionEnd (the most Codex allows there). SessionStart stays at 10: Codex
-  sends it with a chat's first prompt, so restored chats do not run it
-  together, and a changed timeout would need trusting again (below). Codex
+  it is missing. The timeouts are 30 seconds for SessionStart (Codex sets no
+  maximum there) and 3 for SessionEnd (the most Codex allows there). An
+  installed SessionStart hook with a lower timeout (earlier setups wrote 10) has
+  that number alone raised to 30, in whichever file holds it, with its own
+  report line: a Codex chat that starts while Claude Code chats are starting
+  can run out of time at 10, and then is never recorded. Codex
   takes one command string:
   on Windows `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
   Bypass -File "<agent-menu folder>\restore-record.ps1" codex`, on macOS and
@@ -111,8 +113,11 @@ reports what it would do and changes nothing.
   yet, and leaves a file it cannot add to safely alone with a warning.
   **Codex runs a new or changed hook only after the user trusts it**: when
   setup adds the hooks it prints an `ACTION:` line; in Codex, run `/hooks` and
-  trust both. The trust belongs to the hook's exact command, so a changed
-  path needs trusting again: if the agent-menu folder moves
+  trust both. Raising the SessionStart timeout changes the hook too, so the
+  next time Codex starts, the user has to trust that hook again in `/hooks`,
+  and Codex skips it until they do; setup prints an `ACTION:` line for this
+  as well. A changed
+  path needs trusting again too: if the agent-menu folder moves
   (`AGENT_MENU_DIR`), setup still counts the old hooks as installed, so delete
   them (see below) and run setup again, then trust the new ones in `/hooks`.
 - **Warp's settings**: `settings.toml` in `%LOCALAPPDATA%\warp\Warp\config`
