@@ -1,15 +1,11 @@
 ---
 name: agent-menu
 description: >-
-  Set up the agent menu: one standing Warp tab per agent CLI (claude, codex)
-  that opens a small menu - a fresh session in the home folder, a resume list
-  of past chats from every folder, or a fresh or resumed session in a
-  project - with each agent's
-  launch flags kept in one per-user config file that new-warp-chat also reads.
-  Use when the user wants the agent menu, wants fewer standing Warp tab configs
-  (no separate -resume tabs), or wants to change an agent's flags or model in
-  one place. Not for opening a one-off tab (new-warp-chat) or a fresh chat of
-  the current CLI (breakout).
+  Sets up the agent menu: one standing Warp tab per agent CLI that offers a
+  fresh session, past chats to resume, or a project, with launch flags in one
+  config file. Use when the user wants the agent menu, fewer standing Warp tab
+  configs, or to change an agent's flags or model in one place. Not for a
+  one-off tab (new-warp-chat) or a fresh chat of the current CLI (breakout).
 ---
 
 # Agent menu

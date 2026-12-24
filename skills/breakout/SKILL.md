@@ -1,14 +1,12 @@
 ---
 name: breakout
 description: >-
-  Open a fresh chat in a new Warp tab running the SAME CLI as the current session
-  (Claude Code or Codex), optionally seeded with a starting prompt, while the current
-  session keeps running untouched. Use when the user wants to "break out" into a new
-  chat - to start a clean session, or to continue work in a fresh context with a
-  seed prompt ("breakout", "open a new chat", "start a fresh chat in a new tab",
-  "move this into a new tab", "hand off then break out"). Do NOT use to delegate
-  background work you need a result back from (that is a subagent), or to capture a
-  task.
+  Opens a fresh chat in a new Warp tab with the same CLI as this session,
+  optionally with a starting prompt, and leaves this session running. Use for
+  "breakout", "open a new chat", "start a fresh chat in a new tab", "move this
+  into a new tab" or "hand off then break out". Not for background work whose
+  result you need (a subagent), an unrelated new chat in a project (chats) or
+  capturing a task.
 ---
 
 # Breakout

@@ -1,14 +1,11 @@
 ---
 name: warp-setup
 description: >-
-  Apply the plugin's default Warp look on this device - theme, font sizes,
-  zoom, vertical tabs, Warp AI / Warp Drive / code editor / sticky header off -
-  by merging it into settings.toml, set up the agent tabs through agent-menu,
-  and make the `claude` tab Warp's default new tab; on Windows it also applies
-  the Shell (PS1) safeguard against runaway Git prompt probes. Config applier
-  only: Warp must already be installed and onboarded. Windows, macOS and Linux.
-  Use for "set up warp", "configure warp", "apply the warp settings". Not for
-  installing Warp or opening a one-off tab (new-warp-chat).
+  Applies the plugin's default Warp look (theme, fonts, vertical tabs, Warp AI
+  and Drive off) and makes the agent menu's `claude` tab the default new tab.
+  Use for "set up warp", "configure warp" or "apply the warp settings". Warp
+  must already be installed and onboarded. Not for installing Warp or opening a
+  one-off tab (new-warp-chat).
 ---
 
 # Warp setup

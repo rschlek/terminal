@@ -1,12 +1,10 @@
 ---
 name: new-warp-chat
 description: >-
-  Shared launcher: open a new tab in the user's running Warp terminal that
-  auto-runs a given command, optionally with a seed prompt as its final argument,
-  leaving the current session untouched. Use when a skill or the user needs a fresh
-  Warp tab running a command (a seeded onboarding tab, a one-off tool). Not for
-  background work you need a result back from (a subagent), not for a fresh CLI
-  chat (that is breakout, which calls this launcher), and not on terminals other
+  Opens a new tab in the running Warp terminal that runs a given command,
+  optionally with a seed prompt. Use when a skill or the user needs a fresh Warp
+  tab running a command. Not for background work whose result you need (a
+  subagent), a fresh CLI chat (breakout, which calls this) or terminals other
   than Warp.
 ---
 

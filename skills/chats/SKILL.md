@@ -1,17 +1,12 @@
 ---
 name: chats
 description: >-
-  List the Claude Code and Codex chats open in Warp tabs now and the ones due back
-  since Warp last closed, reopen them in new tabs of the running Warp window, and
-  start a new chat in a project or folder in a new tab, leaving the current chat as
-  it is. Use when the user asks which chats are open, wants back the chats that were
-  open before Warp closed, crashed or restarted, wants one past chat reopened in a
-  new tab, or wants a new chat started in a project ("list my chats", "which chats
-  are open", "restore my chats", "bring back my chats from before the restart",
-  "reopen chat <id> in a new tab", "open a new chat in <project>", "start a chat in
-  <folder>"). Not for continuing this chat in a fresh context with a handoff prompt
-  (breakout), not for resuming a chat in the current tab, and not on terminals other
-  than Warp.
+  Lists the Claude Code and Codex chats open in Warp, reopens the ones from
+  before Warp closed or crashed, and starts a chat in a given project. Use for
+  "list my chats", "which chats are open", "restore my chats", "reopen chat <id>
+  in a new tab", "open a new chat in <project>" or "start a chat in <folder>".
+  Warp only. Not for continuing this chat in a fresh context (breakout) or
+  resuming one in the current tab.
 ---
 
 # Chats

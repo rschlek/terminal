@@ -1,15 +1,12 @@
 ---
 name: shared-pane
 description: >-
-  Open one visible, uniquely-titled WezTerm window that the human and the agent
-  drive TOGETHER: the agent runs the command, the human types the password /
-  approves the MFA push / completes the interactive login in that window, and the
-  agent keeps reading and sending into the same authenticated shell. Use for any
-  step that needs a human-typed secret or an interactive auth the agent must then
-  work behind - `sudo`, `ssh` to a Duo-protected host, `bw login`, `az login`,
-  `gh auth login`, a database password prompt. Do NOT use for a command that needs
-  no human input (just run it), to type a secret yourself, or to install/configure
-  WezTerm. Needs WezTerm installed and a desktop session.
+  Opens one visible WezTerm window the user and the agent drive together: the
+  user types the password or approves the login, and the agent keeps working in
+  that same shell. Use for any step that needs a typed secret or an interactive
+  login: `sudo`, `ssh` with MFA, `bw login`, `az login`, `gh auth login`, a
+  database password. Not for commands that need no human input, typing a secret
+  yourself, or installing WezTerm (wezterm-setup).
 ---
 
 # Shared pane - the human types the secret, the agent keeps the shell

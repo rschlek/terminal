@@ -1,14 +1,10 @@
 ---
 name: wezterm-setup
 description: >-
-  Install and configure WezTerm on this device as the engine behind the
-  shared-pane skill (a window the user and the agent both drive, for a typed
-  secret or an MFA approval): install it per OS if missing (native package
-  first, a no-admin AppImage route on Linux), reconcile the minimal managed
-  wezterm.lua, and prove `wezterm cli` can address a uniquely classed GUI. Use
-  for "set up wezterm", "install wezterm", "shared pane doesn't work". Not for
-  opening a shared pane during real work (shared-pane) and not for Warp config
-  (warp-setup).
+  Installs and configures WezTerm on this device for the shared-pane skill, and
+  proves the agent can drive its window. Use for "set up wezterm", "install
+  wezterm" or "shared pane doesn't work". Not for opening a shared pane during
+  real work (shared-pane) or for Warp config (warp-setup).
 ---
 
 # WezTerm setup
