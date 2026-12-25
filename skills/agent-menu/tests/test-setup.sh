@@ -21,6 +21,8 @@
 # trust the hooks in /hooks, and an earlier setup's SessionStart timeout of 10 raised to 30
 # in hooks.json, in config.toml (CRLF, trust tables kept) and in the other file, with an
 # ACTION line asking to trust it again, and a higher one (60) left alone.
+# --host tmux (only the menu and the config are written, --check says so, a later run follows
+# the config's own line, an existing config is never rewritten) and --host warp (the default).
 #   bash test-setup.sh
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -881,6 +883,44 @@ tone '  timeout =  9.5   # seconds
 ' '' > "$work/tt30.toml"
 check codex-toml-timeout-high-or-missing-kept "kept kept kept no" "$(toml_raise_hook_timeout "$work/tt45.toml" "$work/tt45b.toml" SessionStart 30 '' "$pat") $(toml_raise_hook_timeout "$work/ttnone.toml" "$work/ttnoneb.toml" SessionStart 30 '' "$pat") $(toml_raise_hook_timeout "$work/tt10.toml" "$work/tt10b.toml" SessionEnd 30 '' "$pat") $(ok test -e "$work/tt45b.toml")"
 check codex-toml-timeout-comment-kept "raised 9.5 $(bytes "$work/tt30.toml")" "$(toml_raise_hook_timeout "$work/tt95.toml" "$work/tt95b.toml" SessionStart 30 '' "$pat") $(bytes "$work/tt95b.toml")"
+
+# --- 11. --host. tmux: the menu script and the config only, nothing of Warp's; the flag is
+# written into a config setup creates and never into one that exists. Without it: as before.
+# A stub stands in for tmux, so the report does not depend on this machine.
+mkdir -p "$work/tmux-bin"; printf '#!/bin/sh\necho "tmux 3.3a"\n' > "$work/tmux-bin/tmux"; chmod +x "$work/tmux-bin/tmux"
+tmux_setup() { PATH="$work/tmux-bin:$PATH" run_setup "$@"; }
+files() { (cd "$1" 2>/dev/null && find . -type f | LC_ALL=C sort | sed 's|^\./||' | paste -sd, -); }
+hosts() { grep '^host:' "$AGENT_MENU_DIR/agents.yaml" | paste -sd, -; }
+use_host() { use_case "$1"; mkdir -p "$CODEX_HOME"; printf '%s' "$warp_base" > "$toml"; printf '{}\n' > "$json"; }
+use_host host-tmux
+msg="$(tmux_setup --check --host tmux)"
+check host-tmux-check-reports "yes yes yes no no no" "$(ok has "$msg" "  host: tmux (from --host)") $(ok has "$msg" "no Warp tab configs, no open-chat record, no change to Warp's settings") $(ok has "$msg" "found tmux 3.3a") $(ok has "$msg" "would ") $(ok has "$msg" ".toml") $(ok has "$msg" hooks)"
+check host-tmux-check-changes-nothing "no no" "$(ok test -e "$AGENT_MENU_DIR") $(ok test -e "$WARP_TAB_CONFIGS_DIR")"
+msg="$(tmux_setup --host tmux --projects-root /fixture/projects)"
+check host-tmux-installs "agent-menu.sh,agents.yaml,plugin-source.txt host: tmux yes" "$(files "$AGENT_MENU_DIR") $(hosts) $(ok grep -qxF 'projects_root: /fixture/projects' "$AGENT_MENU_DIR/agents.yaml")"
+check host-tmux-leaves-warp-and-agents "no settings.json  settings.toml {} yes" "$(ok test -e "$WARP_TAB_CONFIGS_DIR") $(files "$CLAUDE_CONFIG_DIR") $(files "$CODEX_HOME") $(files "$(dirname "$toml")") $(cat "$json") $([ "$(cat "$toml")" = "${warp_base%$'\n'}" ] && echo yes || echo no)"
+check host-tmux-says-how-to-start "yes yes" "$(ok has "$msg" "start the claude menu with: bash '$AGENT_MENU_DIR/agent-menu.sh' claude") $(ok has "$msg" "start the codex menu with: bash '$AGENT_MENU_DIR/agent-menu.sh' codex")"
+# A second run without the flag follows the config's own line.
+before="$(cat "$AGENT_MENU_DIR/agents.yaml")"
+tmux_setup > /dev/null
+check host-tmux-rerun-follows-config "agent-menu.sh,agents.yaml,plugin-source.txt no yes" "$(files "$AGENT_MENU_DIR") $(ok test -e "$WARP_TAB_CONFIGS_DIR") $([ "$before" = "$(cat "$AGENT_MENU_DIR/agents.yaml")" ] && echo yes || echo no)"
+# tmux missing: said, and setup goes on.
+msg="$(command() { [ "$2" != tmux ] || return 1; builtin command "$@"; }; export -f command; run_setup --check)"
+check host-tmux-missing-reported "yes" "$(ok has "$msg" "WARNING: tmux is not installed; until it is, the menu runs chats directly in its own terminal")"
+# An existing config is never rewritten: the flag that differs from it is reported.
+use_host host-existing
+run_setup > /dev/null
+check host-default-config "host: warp agent-menu.sh,agents.yaml,plugin-source.txt,restore-due.sh,restore-open.sh,restore-record.sh claude.toml,codex.toml" "$(hosts) $(files "$AGENT_MENU_DIR") $(files "$WARP_TAB_CONFIGS_DIR")"
+before="$(cat "$AGENT_MENU_DIR/agents.yaml")"
+msg="$(tmux_setup --host tmux)"
+check host-existing-config-kept "yes yes" "$([ "$before" = "$(cat "$AGENT_MENU_DIR/agents.yaml")" ] && echo yes || echo no) $(ok has "$msg" "WARNING: --host tmux not applied: the config exists and the menu runs chats in warp; set 'host: tmux' in it")"
+# --host warp is the default spelled out: the same files and the same report.
+use_host host-warp-flag
+want="$(run_setup --host warp)"; want="${want//"$work/host-warp-flag"/DIR}"; warp_files="$(files "$work/host-warp-flag")"
+use_host host-no-flag
+msg="$(run_setup)"; msg="${msg//"$work/host-no-flag"/DIR}"
+check host-warp-same-as-default "yes yes" "$([ "$(printf '%s\n' "$want" | grep -vF '  host: warp (from --host)')" = "$msg" ] && echo yes || echo no) $([ "$warp_files" = "$(files "$work/host-no-flag")" ] && echo yes || echo no)"
+check host-bad-value "2 setup.sh: --host takes warp or tmux (got: screen) no" "$(out="$(run_setup --host screen)"; echo "$? $out") $(ok has "$(files "$work")" screen)"
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."

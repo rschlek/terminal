@@ -24,14 +24,19 @@
 #   file as it was the first time as <file>.bak-agent-menu (user-settings.sh).
 #
 #   setup.sh [--check] [--carry-args] [--agent-args 'name=<args>']... [--projects-root <dir>]
-#            [--agents "claude codex"]
+#            [--agents "claude codex"] [--host warp|tmux]
+#
+# With --host tmux (chats in tmux sessions, for a server reached over SSH) only the menu script
+# and the config are installed: the restore scripts of step 1 and steps 3 to 6 are left out,
+# since all of them are Warp's. --host is written into the config when it is created now; without
+# the flag, an existing config's own `host` line decides which steps run.
 #
 # --check reports what it found and would do and changes nothing, including the flags each
 # existing standing tab config launches with; --carry-args writes those flags into each
 # block's `args` line when the config is created now; --agent-args 'name=<args>' sets a
 # block's `args` explicitly (repeatable; wins over --carry-args for that agent);
-# --projects-root fills projects_root. All three apply only when the config is created; an
-# existing one is never rewritten. WARP_TAB_CONFIGS_DIR overrides Warp's tab_configs dir
+# --projects-root fills projects_root. These, and --host, are written only when the config is
+# created; an existing one is never rewritten. WARP_TAB_CONFIGS_DIR overrides Warp's tab_configs dir
 # (macOS ~/.warp/tab_configs, Linux ${XDG_DATA_HOME:-~/.local/share}/warp-terminal/tab_configs).
 # WARP_SETTINGS_FILE overrides Warp's settings file (macOS ~/.warp/settings.toml, Linux
 # ${XDG_CONFIG_HOME:-~/.config}/warp-terminal/settings.toml).
@@ -43,7 +48,7 @@ skill="$(dirname "$here")"
 # shellcheck source=user-settings.sh
 . "$here/user-settings.sh"
 
-check=0; carry=0; root_arg=""; agents="claude codex"
+check=0; carry=0; root_arg=""; agents="claude codex"; host_arg=""
 # Explicit args, parallel arrays (bash 3.2 has no associative arrays).
 explicit_names=(); explicit_args=()
 while [ $# -gt 0 ]; do
@@ -56,6 +61,9 @@ while [ $# -gt 0 ]; do
       explicit_names+=("${BASH_REMATCH[1]}"); explicit_args+=("${BASH_REMATCH[2]}") ;;
     --projects-root) root_arg="${2:?--projects-root needs a value}"; shift ;;
     --agents) agents="${2:?--agents needs a value}"; shift ;;
+    --host)
+      host_arg="${2:?--host needs warp or tmux}"; shift
+      case "$host_arg" in warp|tmux) ;; *) echo "setup.sh: --host takes warp or tmux (got: $host_arg)" >&2; exit 2 ;; esac ;;
     *) echo "setup.sh: unknown argument $1" >&2; exit 2 ;;
   esac
   shift
@@ -77,6 +85,8 @@ if [ -n "${WARP_SETTINGS_FILE:-}" ]; then warp_settings="$WARP_SETTINGS_FILE"
 elif [ "$(uname -s)" = Darwin ]; then warp_settings="$HOME/.warp/settings.toml"
 else warp_settings="${XDG_CONFIG_HOME:-$HOME/.config}/warp-terminal/settings.toml"; fi
 mdir="$(menu_dir)"; config="$mdir/agents.yaml"; menu="$mdir/agent-menu.sh"
+# Where the menu will run chats: the flag, else the existing config's line, else warp.
+host="$host_arg"; [ -n "$host" ] || host="$(menu_host)"
 
 for a in $agents; do
   [[ "$a" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "setup.sh: bad agent name: $a" >&2; exit 2; }
@@ -108,7 +118,7 @@ flags_for() {
 for a in $agents; do
   f="$tabdir/$a.toml"; fl=""
   if [ ! -f "$f" ]; then
-    say "no $f yet"
+    [ "$host" = tmux ] || say "no $f yet"
   else
     cmd="$(standing_command "$f" || true)"
     first="${cmd%%[[:space:]]*}"; rest="${cmd#"$first"}"; rest="${rest#"${rest%%[![:space:]]*}"}"
@@ -119,7 +129,7 @@ for a in $agents; do
   agent_names+=("$a"); agent_flags+=("$fl")
 done
 for a in $agents; do
-  if [ -f "$tabdir/$a-resume.toml" ]; then
+  if [ "$host" != tmux ] && [ -f "$tabdir/$a-resume.toml" ]; then
     say "$tabdir/$a-resume.toml is redundant once the menu is in place (Resume is on the menu); it was NOT deleted"
   fi
 done
@@ -137,8 +147,12 @@ if [ -f "$config" ]; then
   for ((i = 0; i < ${#explicit_names[@]}; i++)); do
     say "--agent-args for '${explicit_names[$i]}' not applied: the config exists; edit its block instead"
   done
+  if [ -n "$host_arg" ] && have="$(menu_host 2>/dev/null)" && [ "$have" != "$host_arg" ]; then
+    say "WARNING: --host $host_arg not applied: the config exists and the menu runs chats in $have; set 'host: $host_arg' in it"
+  fi
 else
   say "config $config will be created from the template"
+  [ -z "$host_arg" ] || say "  host: $host_arg (from --host)"
   for ((i = 0; i < ${#explicit_names[@]}; i++)); do
     say "  '${explicit_names[$i]}' args: [${explicit_args[$i]}] (from --agent-args)"
   done
@@ -151,7 +165,14 @@ else
   done
 fi
 
+if [ "$host" = tmux ]; then
+  say "chats run in tmux (host: tmux): no Warp tab configs, no open-chat record, no change to Warp's settings"
+  if command -v tmux > /dev/null 2>&1; then say "found $(tmux -V)"
+  else say "WARNING: tmux is not installed; until it is, the menu runs chats directly in its own terminal"; fi
+fi
+
 if [ "$check" = 1 ]; then
+  if [ "$host" = tmux ]; then say "check only - nothing changed"; exit 0; fi
   update_record_hooks "$mdir" 1 | while IFS= read -r m; do say "$m"; done
   update_warp_restore "$warp_settings" 1 | while IFS= read -r m; do say "$m"; done
   say "check only - nothing changed"; exit 0
@@ -161,6 +182,7 @@ fi
 mkdir -p "$mdir"
 cp -f "$here/agent-menu.sh" "$menu.tmp.$$" && mv -f "$menu.tmp.$$" "$menu"
 for f in restore-record.sh restore-due.sh restore-open.sh; do
+  [ "$host" != tmux ] || break
   cp -f "$here/$f" "$mdir/$f.tmp.$$" && mv -f "$mdir/$f.tmp.$$" "$mdir/$f"
 done
 say "installed the menu at $menu"
@@ -179,6 +201,7 @@ if [ ! -f "$config" ]; then
     if [[ "$line" =~ ^([A-Za-z0-9_.-]+):[[:space:]]*$ ]]; then block="${BASH_REMATCH[1]}"
     elif [[ "$line" =~ ^[^[:space:]] ]]; then block=""; fi
     if [[ "$line" == projects_root:* ]] && [ -n "$root_arg" ]; then line="projects_root: $root_arg"
+    elif [[ "$line" == host:* ]] && [ -n "$host_arg" ]; then line="host: $host_arg"
     elif [[ "$line" == '  args:'* ]] && [ -n "$block" ] && explicit_for "$block" >/dev/null; then
       ex="$(explicit_for "$block")"; line="  args: $ex"; line="${line%"${line##*[![:space:]]}"}"
     elif [[ "$line" == '  args:'* ]] && [ "$carry" = 1 ] && [ -n "$block" ]; then
@@ -191,6 +214,11 @@ if [ ! -f "$config" ]; then
   for a in $agents; do
     if ! cfg_has_block "$a"; then say "WARNING: the template has no '$a' block; add one to $config before using the $a tab"; fi
   done
+fi
+
+if [ "$host" = tmux ]; then
+  for a in $agents; do say "start the $a menu with: bash $(shell_quote "$menu") $a"; done
+  exit 0
 fi
 
 # 3. The standing tab configs. Path: shell single-quoted, then TOML basic-string escaped.

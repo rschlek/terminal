@@ -4,7 +4,8 @@ description: >-
   Sets up the agent menu: one standing Warp tab per agent CLI that offers a
   fresh session, past chats to resume, or a project, with launch flags in one
   config file. Use when the user wants the agent menu, fewer standing Warp tab
-  configs, or to change an agent's flags or model in one place. Not for a
+  configs, to change an agent's flags or model in one place, or the menu on a
+  server over SSH, each chat in its own tmux session. Not for a
   one-off tab (new-warp-chat) or a fresh chat of the current CLI (breakout).
 ---
 
@@ -22,6 +23,10 @@ plus `scripts/...`; Windows: `scripts/setup.ps1`; macOS and Linux:
    known or the user names one, pass `-ProjectsRoot` (`--projects-root`).
 3. Run it for real and relay its report. It never deletes a redundant
    `<agent>-resume.toml`; remove one only when the user says so.
+
+For a server reached over SSH, with no Warp on it, pass `--host tmux` (macOS
+and Linux; not supported on Windows); `host: tmux`, below, says what changes.
+The next paragraph does not apply there.
 
 Setup also adds the open-chat record's SessionStart and SessionEnd hooks to
 the user's own Claude Code and Codex settings and sets `restore_session =
@@ -51,6 +56,20 @@ An agent block may also list modes (`mode: <name>` lines, with
 `<name>.new`, `<name>.resume`, `<name>.sessions` and so on overriding the
 block's lines for that mode) to launch the same CLI against another backend or
 profile from the same tab; the menu then shows a mode line and M cycles it.
+
+A top-level `host: tmux` in the config (the default is `warp`, the menu in Warp
+tabs) runs each chat in a tmux session of its own on the machine the menu is
+on, so a chat goes on when the connection drops. `setup.sh --host tmux`
+writes the line into a config it creates and installs only the menu and the
+config: no Warp tab configs, no open-chat record, no Warp settings. Give the
+user the command it prints, `bash '<menu folder>/agent-menu.sh' <agent>`; they
+run it in their SSH session. The home screen then starts with **Running
+chats**, the ones the menu started, and Enter attaches to one. Detaching from a
+chat (`Ctrl+B d` with tmux's default keys), or the chat ending, comes back to
+the menu; Esc leaves it. For a config that exists, tell the user to add the
+line by hand. A launch line there names a program on PATH, not a shell alias or
+function. Without tmux the menu says so and runs chats directly in its
+terminal.
 
 When the open-chat record is on, the first menu tab after Warp starts reopens
 the chats that were open when Warp last closed: each one after the first in a
