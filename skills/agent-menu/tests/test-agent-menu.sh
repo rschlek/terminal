@@ -3,8 +3,9 @@
 # Windows): the agents.yaml reader ({args} substitution, quoted values verbatim), the
 # project listing (project.yaml fields, sort order, recent.tsv), scripted menu sessions
 # (keys from a file through AGENT_MENU_TTY_IN), the restore at a fresh Warp start
-# (restore-open.sh, against an injected process table and a stub link opener), and the setup
-# script.
+# (restore-open.sh, against an injected process table and a stub link opener), the setup
+# script, and `host: tmux` (the host line, Warp's output unchanged, session names, the running
+# chats, and the menu end to end on private tmux servers, skipped where tmux is missing).
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR, WARP_SETTINGS_FILE,
 # CODEX_HOME and HOME point into it, so no real config, tab config, settings file or Warp tab
@@ -14,7 +15,16 @@ set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 scripts="$here/../scripts"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# The two private tmux servers of section 8.
+real_tmux="$(command -v tmux || true)"; inner_server="agent-menu-test-$$"; outer_server="$inner_server-terminal"
+cleanup() {
+  if [ -n "$real_tmux" ]; then
+    TMUX_TMPDIR="$work" "$real_tmux" -L "$outer_server" kill-server 2>/dev/null
+    TMUX_TMPDIR="$work" "$real_tmux" -L "$inner_server" kill-server 2>/dev/null
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 export HOME="$work/home" AGENT_MENU_DIR="$work/menu" WARP_TAB_CONFIGS_DIR="$work/tab_configs"
 export WARP_SETTINGS_FILE="$work/warp/settings.toml" CODEX_HOME="$work/codex-none"
 unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED AGENT_MENU_PROCESS_SNAPSHOT
@@ -787,6 +797,11 @@ check refresh-open-script "yes" "$(grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/resto
 check refresh-keeps-config "$cfg_before" "$(cat "$AGENT_MENU_DIR/agents.yaml")"
 check refresh-quiet "" "$(cat "$work/refresh-err")"
 check refresh-not-again "1" "$(bash "$installed" --entries > /dev/null; grep -c 'marker-1.5.0' "$installed")"
+# With `host: tmux`, set up without the restore scripts, a refresh does not bring them in.
+export AGENT_MENU_DIR="$work/menu5"
+bash "$cache/1.4.0/skills/agent-menu/scripts/setup.sh" --host tmux > /dev/null
+check refresh-tmux-no-restore-scripts "yes|agent-menu.sh,agents.yaml,plugin-source.txt" "$(bash "$AGENT_MENU_DIR/agent-menu.sh" --entries > /dev/null; grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/agent-menu.sh" && echo yes || echo no)|$(ls "$AGENT_MENU_DIR" | paste -sd, -)"
+export AGENT_MENU_DIR="$work/menu4"
 # A record that is not a version, or a plugin that is gone: the menu runs as it is, silently.
 write_source_record "$AGENT_MENU_DIR" "$cache/1.5.0" terminal garbage
 fake_plugin "$cache/1.6.0" 1.6.0 marker-1.6.0
@@ -806,6 +821,172 @@ sed -i.bak 's/"terminal"/"other"/' "$work/cache2/x/2.0.0/.claude-plugin/plugin.j
 fake_plugin "$work/cache2/x/1.0.0" 1.0.0
 write_source_record "$AGENT_MENU_DIR" "$work/cache2/x/1.0.0" terminal 1.0.0
 check refresh-other-plugin-ignored "no" "$(bash "$installed" --entries > /dev/null; grep -q 'marker-other' "$installed" && echo yes || echo no)"
+
+# --- 7. The host line: where chats run. Warp (missing, `warp`, or a value the menu does not
+# know) is the menu as it was, and never calls tmux: a stub logs any call.
+export AGENT_MENU_DIR="$work/menu-host" CLAUDE_CONFIG_DIR="$work/claude" AGENT_MENU_TEMP_DIR="$work/fake-temp"
+unset TMUX TMUX_PANE
+mkdir -p "$AGENT_MENU_DIR" "$work/stub"
+printf 'projects_root: %s\nclaude:\n  args: --fixture-flag\n  new: claude {args}\n  resume: claude {args} --resume\n' "$root" > "$work/host.base"
+host_config() { { [ $# -eq 0 ] || printf '%s\n' "$1"; cat "$work/host.base"; } > "$AGENT_MENU_DIR/agents.yaml"; }
+host_config; check host-missing "warp|" "$(menu_host 2>&1)|$(cfg_get "" host)"
+for v in "warp|warp" "tmux|tmux" '"tmux"|tmux' "'tmux'|tmux" "tmux   |tmux" "|warp"; do
+  host_config "host: ${v%|*}"; check "host-value <${v%|*}>" "${v##*|}|$root" "$(menu_host 2>&1)|$(projects_root)"
+done
+host_config "host: screen"
+check host-unknown "warp|agent-menu: host 'screen' is not one the menu knows (use warp or tmux); using warp" "$(menu_host 2>"$work/host-err")|$(cat "$work/host-err")"
+
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n[ "$2" != list-sessions ] || cat "%s" 2>/dev/null\n[ "$2" != display-message ] || echo client-1\n' "$work/stub.log" "$work/stub.sessions" > "$work/stub/tmux"
+chmod +x "$work/stub/tmux"
+printf '1\t100\t$1\talpha\tattached\tclaude\t%s\n' "$root/alpha" > "$work/stub.sessions"
+stubbed() { ( PATH="$work/stub:$PATH"; "$@" ); }
+plain_screen() { sed -e $'s/\033\\[[0-9?]*[A-Za-z]//g' -e $'s/\r//g' "$work/screen"; }
+host_config; : > "$work/stub.log"
+want_home="$(stubbed session_raw claude "$ENTER" 2>&1)"; want_screen="$(cat "$work/screen")"
+check host-warp-launch "cd -- '$HOME' && export AGENT_MENU_ENTRY='claude' AGENT_MENU_MODE='' && claude --fixture-flag
+unset AGENT_MENU_ENTRY AGENT_MENU_MODE" "$want_home"
+check host-warp-screen " claude
+
+ > Home           fresh session in $HOME
+   Resume         past claude chats from every folder, newest first
+   Project...     pick a project, fresh session there (Tab there: resume)
+
+ Up/Down move   Enter select   Esc cancel" "$(plain_screen | head -7)"
+for v in warp screen; do
+  host_config "host: $v"
+  check "host-$v-same-launch" "$want_home" "$(stubbed session_raw claude "$ENTER" 2>/dev/null)"
+  check "host-$v-same-screen" "$want_screen" "$(cat "$work/screen")"
+done
+check host-warp-never-calls-tmux "" "$(cat "$work/stub.log")"
+
+# Session names, with a function standing in for tmux.
+check tmux-name-sanitised "my-app-v2|a-b|S-x|keep_this-1|home|chat|chat" \
+  "$(chat_session_name /x/my.app:v2)|$(chat_session_name '/x/ a  b ')|$(chat_session_name '/x/#S;x')|$(chat_session_name /x/keep_this-1/)|$(chat_session_name "$HOME")|$(chat_session_name /x/...)|$(chat_session_name /)"
+check tmux-name-unique "beta|alpha-3|alph" "$(tmux() { printf 'alpha\nalpha-2\nalpha-4\nAlpha\n'; }; printf '%s|%s|%s' "$(free_session_name beta)" "$(free_session_name alpha)" "$(free_session_name alph)")"
+check tmux-name-unique-no-server "alpha" "$(tmux() { return 1; }; free_session_name alpha)"
+check tmux-arg-semicolon 'a;b|a\;|' "$(tmux_arg 'a;b'; printf '%s|' "$REPLY"; tmux_arg 'a;'; printf '%s|' "$REPLY")"
+
+# The running chats: only the menu's own sessions, the last one attached to first.
+printf '1\t100\t$1\talpha\tdetached\tclaude\t%s\n\t900\t$2\tother\tattached\t\t/x\n1\t300\t$3\tgamma\tattached\tcodex\t%s\n' "$root/alpha" "$work/elsewhere" > "$work/stub.sessions"
+host_config "host: tmux"
+check tmux-running-list "gamma	attached	codex	$work/elsewhere
+alpha	detached	claude	$root/alpha" "$(stubbed bash "$scripts/agent-menu.sh" --running)"
+check tmux-running-screen "| claude|| Running chats| > gamma                    attached  codex    $work/elsewhere|   alpha                    detached  claude   alpha||   Home           fresh session in $HOME|" \
+  "|$(stubbed session_raw claude "$ESC" 2>&1; plain_screen | head -7 | cut -c1-200 | paste -sd'|')|"
+: > "$work/stub.log"
+check tmux-running-pick-prints-nothing "" "$(TMUX=x,1,0 TMUX_PANE=%7 stubbed session_raw claude "$DOWN$ENTER" 2>&1)"
+check tmux-running-pick-switches "yes" "$(grep -qF 'switch-client -c client-1 -t $1' "$work/stub.log" && grep -qF '@agent_menu_back client-1 %7' "$work/stub.log" && echo yes || echo no)"
+# More chats than fit (24 rows when the terminal has no size): the list scrolls with the
+# selection, and no screen is taller than the terminal.
+for i in $(seq 1 20); do printf '1\t%s\t$%s\tchat-%s\tdetached\tclaude\t/x\n' "$((500 - i))" "$i" "$i"; done > "$work/stub.sessions"
+stubbed session_raw claude "$(printf "$DOWN%.0s" $(seq 1 14))$ESC" > /dev/null 2>&1
+check tmux-running-scrolls "yes|yes|no|23" "$(plain_screen | grep -q '^ > chat-15 ' && echo yes || echo no)|$(plain_screen | grep -qF '7 more, Up/Down scrolls' && echo yes || echo no)|$(plain_screen | grep -q 'chat-16 ' && echo yes || echo no)|$(plain_screen | awk '/Esc cancel/ { print NR; exit }')"
+: > "$work/stub.sessions"
+stubbed session_raw claude "$ESC" > /dev/null 2>&1
+check tmux-running-none-no-section "$(printf '%s\n' "$want_screen" | sed -e $'s/\033\\[[0-9?]*[A-Za-z]//g' -e $'s/\r//g' | head -7)" "$(plain_screen | head -7)"
+
+# --- 8. The menu with `host: tmux` end to end, on two private tmux servers (-L, sockets in the
+# temp folder): the menu's chats run on the inner one, and the outer one is the terminal the
+# menu is used in. No other tmux server is reached. The inner server's tmux.conf sets the options
+# that would work against the menu (a detached session destroyed, a client moved to another
+# session when its own ends, a pane kept after its program), which the menu overrides.
+if [ -z "$real_tmux" ]; then echo "SKIP  tmux end to end: tmux is not installed"
+else
+  export TMUX_TMPDIR="$work"
+  # The launch lines name a stub, never a real agent CLI.
+  printf 'host: tmux\nprojects_root: %s\nclaude:\n  args: --fixture-flag\n  new: stub-chat {args}\n  resume: stub-chat {args} --resume\nbroken:\n  new: no-such-agent-command\n' "$root" > "$AGENT_MENU_DIR/agents.yaml"
+  # A folder name with what tmux treats specially: a dot, a format, a separator at the end.
+  odd="$root/my.app #S;"; mkdir -p "$odd" "$work/e2e" "$work/notmux"
+  printf 'set -g destroy-unattached on\nset -g detach-on-destroy off\nset -wg remain-on-exit on\n' > "$work/e2e/tmux.conf"
+  printf '#!/usr/bin/env bash\nexec "%s" -L "%s" -f "%s" "$@"\n' "$real_tmux" "$inner_server" "$work/e2e/tmux.conf" > "$work/e2e/tmux"
+  # The stub chat: its folder and arguments to a file, then lines until `quit`.
+  printf '#!/usr/bin/env bash\n{ pwd; printf "%%s\\n" "$@"; } > "%s"\necho "STUB CHAT $*"\nwhile IFS= read -r l; do [ "$l" != quit ] || exit 0; done\n' "$work/chat.ran" > "$work/e2e/stub-chat"
+  chmod +x "$work/e2e/tmux" "$work/e2e/stub-chat"
+  inner() { "$work/e2e/tmux" "$@"; }
+  outer() { "$real_tmux" -L "$outer_server" -f /dev/null "$@"; }
+  screen_has() { outer capture-pane -p -t '=term:' 2>/dev/null | grep -qF -- "$1"; }
+  screen_lacks() { ! screen_has "$1"; }
+  attached_to() { [ "$(inner list-clients -F '#{client_session}' 2>/dev/null | LC_ALL=C sort | paste -sd, -)" = "$1" ]; }
+  # within <command...>: yes once it succeeds, no after ten seconds.
+  within() { local i; for ((i = 0; i < 200; i++)); do "$@" && { echo yes; return; }; sleep 0.05; done; echo no; }
+  # step <command...>: a step the next keys depend on; only a timeout is reported.
+  step() { [ "$(within "$@")" = yes ] || check "e2e-step $*" yes "no, on screen: $(outer capture-pane -p -t term | grep . | paste -sd'|' -)"; }
+  keys() { outer send-keys -t term "$@"; }
+  # terminal <PATH> <command>: the command in a fresh outer terminal, then what it printed on stdout.
+  terminal() {
+    outer kill-session -t '=term' 2>/dev/null
+    printf 'export PATH=%s SHELL=%s\nunset TMUX TMUX_PANE\n%s\necho "LEFT $? <$(cat "%s")>"\nexec cat\n' "$(shell_quote "$1")" "$(shell_quote "$BASH")" "$2" "$work/menu.out" > "$work/term.sh"
+    : > "$work/menu.out"
+    outer new-session -d -s term -x 110 -y 30 "bash '$work/term.sh'"
+  }
+  menu_run="bash '$scripts/agent-menu.sh'"
+  # One session that stays, so the outer server does not exit between two terminals.
+  outer new-session -d -s keep cat
+  terminal "$work/e2e:$PATH" "$menu_run claude > '$work/menu.out'"
+  check e2e-menu-shown "yes|no" "$(within screen_has '> Home')|$(screen_has 'Running chats' && echo yes || echo no)"
+  keys Down Down Enter; step screen_has 'NEW session'
+  keys -l my; keys Enter
+  check e2e-chat-shown "yes" "$(within screen_has 'STUB CHAT --fixture-flag')"
+  check e2e-chat-folder-and-line "$odd|--fixture-flag" "$(paste -sd'|' "$work/chat.ran")"
+  check e2e-chat-session "my-app-S|1|1|$odd" "$(inner list-sessions -F '#{session_name}|#{@agent_menu}|#{session_attached}|#{session_path}')"
+  inner new-session -d -s unrelated cat \; set-option -t unrelated destroy-unattached off
+  keys C-b d
+  check e2e-detach-back-to-menu "yes|yes" "$(within screen_has '> my-app-S                 detached  claude   my.app #S;')|$(screen_lacks unrelated && echo yes || echo no)"
+  check e2e-chat-still-runs "my-app-S	detached	claude	$odd" "$(LC_ALL=C PATH="$work/e2e:$PATH" bash "$scripts/agent-menu.sh" --running)"
+  keys Enter
+  check e2e-reattach "yes|yes" "$(within attached_to my-app-S)|$(within screen_has 'STUB CHAT')"
+  keys C-b d; step screen_has 'Running chats'
+  # A second chat in the same folder, then a past chat from the session list.
+  keys Down Down Down Enter; step screen_has 'NEW session'
+  keys -l my; keys Enter
+  check e2e-second-chat-suffix "yes" "$(within attached_to my-app-S-2)"
+  step screen_has 'STUB CHAT'; keys C-c
+  check e2e-chat-end-back-to-menu "yes|my-app-S,unrelated" "$(within screen_has '> my-app-S ')|$(inner list-sessions -F '#{session_name}' | LC_ALL=C sort | paste -sd, -)"
+  keys Down Down Enter; step screen_has 'RESUME a chat from any folder'; keys Enter
+  check e2e-resume "yes|$root/alpha|--fixture-flag|--resume|s-ai" "$(within attached_to alpha)|$(step screen_has 'STUB CHAT'; paste -sd'|' "$work/chat.ran")"
+  # A chat that ends while the menu is on screen leaves the list without a key.
+  keys C-b d; step screen_has '> alpha                    detached'
+  inner kill-session -t '=alpha'
+  check e2e-list-refreshes "yes" "$(within screen_lacks 'alpha                    detached')"
+  keys Escape
+  check e2e-escape-leaves "yes" "$(within screen_has 'LEFT 0 <>')"
+  check e2e-nothing-of-warp "no|no" "$([ -e "$AGENT_MENU_DIR/open-chats" ] && echo yes || echo no)|$([ -e "$AGENT_MENU_DIR/restore-state.txt" ] && echo yes || echo no)"
+
+  # Through eval, as a tab config runs it: the menu prints nothing for the shell.
+  terminal "$work/e2e:$PATH" "eval \"\$($menu_run broken | tee '$work/menu.out')\""
+  step screen_has 'Running chats'; keys Down Enter
+  check e2e-failed-chat-waits "yes" "$(within screen_has 'the chat ended at once (exit status 127)')"
+  keys Enter
+  check e2e-failed-chat-back-to-menu "yes" "$(within screen_has 'Running chats')"
+  keys Escape
+  check e2e-eval-prints-nothing "yes" "$(within screen_has 'LEFT 0 <>')"
+
+  # The menu itself inside tmux: the client is switched, not nested, and comes back at the end,
+  # though another session was used last.
+  inner new-session -d -s hub -x 110 -y 29 "PATH=$(shell_quote "$work/e2e:$PATH") $menu_run claude" \; set-option -t hub destroy-unattached off
+  terminal "$work/e2e:$PATH" "tmux attach-session -t hub"
+  step screen_has 'Running chats'; keys Down Down Down Enter
+  step screen_has 'NEW session'; keys -l gamma; keys Enter
+  check e2e-inside-switches "yes|1" "$(within attached_to gamma)|$(inner list-clients | wc -l | tr -d ' ')"
+  step screen_has 'STUB CHAT --fixture-flag'
+  outer new-session -d -s other "bash -c 'unset TMUX; exec $(shell_quote "$work/e2e/tmux") attach-session -t unrelated'"
+  step attached_to gamma,unrelated; outer send-keys -t other x
+  keys quit Enter
+  check e2e-inside-end-back-to-menu "yes|yes" "$(within attached_to hub,unrelated)|$(within screen_has '> my-app-S ')"
+
+  # Without tmux: one line says so, and the chat runs in the menu's own terminal.
+  for t in bash cat cut date dirname grep head mkdir mv paste ps sed sort stat stty tail tr tty awk; do
+    t="$(command -v "$t")" && ln -s "$t" "$work/notmux/${t##*/}"
+  done
+  ln -s "$work/e2e/stub-chat" "$work/notmux/stub-chat"
+  terminal "$work/notmux" "$menu_run claude 2>'$work/notmux.err' > '$work/menu.out'"
+  check e2e-no-tmux-menu "yes|agent-menu: tmux is not installed; chats run directly in this terminal until it is" "$(within screen_has '> Home')|$(cat "$work/notmux.err")"
+  keys Enter
+  check e2e-no-tmux-runs-directly "yes|$HOME|--fixture-flag" "$(within screen_has 'STUB CHAT --fixture-flag')|$(paste -sd'|' "$work/chat.ran")"
+  # Ctrl+C ends that chat, not the menu.
+  keys C-c; step screen_has '> Home'; keys Escape
+  check e2e-no-tmux-back-to-menu "yes" "$(within screen_has 'LEFT 0 <>')"
+fi
 
 if [ "$failures" -gt 0 ]; then echo "$failures FAILURE(S)"; exit 1; fi
 echo "All $total cases passed."

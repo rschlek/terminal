@@ -22,6 +22,8 @@
 #                                            (with an agent whose block has new_project, the
 #                                            pinned `+ new project` row comes first)
 #   agent-menu.sh --entries                  print the home screen's entries: key TAB folder
+#   agent-menu.sh --running                  print the running chats of `host: tmux`: session TAB
+#                                            attached|detached TAB agent TAB folder
 #   agent-menu.sh --sessions <agent>         print the session list: id TAB folder TAB branch TAB title,
 #                                            `(open) ` before the title of a chat open in another
 #                                            tab (nothing when the agent's list is off)
@@ -49,6 +51,14 @@
 # one stored at the last restore reopens the chats that were open when the last Warp closed
 # (restore-open.sh, beside this script): each one after the first in a new tab, and this tab
 # prints the first one's launch instead of showing the menu. Any later tab shows the menu.
+#
+# `host: tmux` (top level; default `warp`, all of the above) is for a server reached over SSH.
+# The menu then prints nothing for a shell to eval: it starts each chat in a detached tmux
+# session of its own, in the chat's folder, and attaches to it (inside tmux it switches the
+# client there instead). Detaching, or the chat ending, comes back to the menu, whose home
+# screen lists the chats still running first. Nothing of the restore above runs. Run it plainly:
+#
+#   bash '<AGENT_MENU_DIR>/agent-menu.sh' claude
 #
 # Self-refresh: the installed copy carries plugin-source.txt (written by setup). When the
 # plugin it came from has a newer version, the menu copies the newer script over itself and
@@ -256,6 +266,21 @@ ensure_menu_home() {
   if [ -z "$why" ]; then printf '%s\n' "$1"; return 0; fi
   echo "agent-menu: could not use the home_folder $1 ($why); starting in $HOME instead" >&2
   printf '%s\n' "$HOME"
+}
+
+# menu_host: where chats run, from the optional top-level host - `warp` (the default: the
+# launch is printed for the tab's shell to eval) or `tmux` (each chat in a tmux session of its
+# own). Any other value is refused with a message on stderr, and is `warp`.
+menu_host() {
+  local v
+  v="$(cfg_get "" host)" || v=""
+  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+  case "$v" in
+    ''|warp) printf 'warp\n' ;;
+    tmux) printf 'tmux\n' ;;
+    *) echo "agent-menu: host '$v' is not one the menu knows (use warp or tmux); using warp" >&2
+      printf 'warp\n' ;;
+  esac
 }
 
 # home_entries: the home screen's entries in order, one `key TAB folder` line each.
@@ -754,11 +779,126 @@ refresh_menu() {
     mv -f "$d/agent-menu.sh.tmp.$$" "$d/agent-menu.sh" || { rm -f "$d/agent-menu.sh.tmp.$$"; return 1; }
   for f in restore-record.sh restore-due.sh restore-open.sh; do
     [ -f "$newer/skills/agent-menu/scripts/$f" ] || continue
+    # Setup leaves the restore scripts out with `host: tmux`; so does the refresh.
+    [ -f "$d/$f" ] || [ "$(menu_host)" != tmux ] || continue
     cp -f "$newer/skills/agent-menu/scripts/$f" "$d/$f.tmp.$$" 2>/dev/null &&
       mv -f "$d/$f.tmp.$$" "$d/$f" || rm -f "$d/$f.tmp.$$"
   done
   write_source_record "$d" "$newer" "$(manifest_field "$newer" name || true)" "$(manifest_field "$newer" version)" 2>/dev/null || true
   return 0
+}
+
+# --- Chats in tmux (`host: tmux`). Each chat is a tmux session of its own on the user's
+# default tmux server (or the one the menu runs in), marked with the user option
+# `@agent_menu 1`, so the menu lists its own chats and no other session. Sessions are
+# addressed by tmux's session id once they exist; names are for the user. Nothing here needs
+# a tmux newer than 3.3.
+MENU_HOST=warp; HAVE_TMUX=0; MENU_SELF=""
+
+# tmux_cmd <tmux arguments>: -u because tmux otherwise replaces tabs and non-ASCII letters with
+# underscores when the locale is not UTF-8, as it often is not over SSH. The menu's own two
+# descriptors are not passed on, or a tmux server started here would keep them open.
+tmux_cmd() { tmux -u "$@" 3>&- 4<&-; }
+
+# chat_session_name <folder>: a session name for a chat there: the folder's name, `home` for
+# the home folder. tmux takes no dot or colon in a name and expands `#`, so anything but an
+# ASCII letter, a digit, _ and - becomes a dash.
+chat_session_name() {
+  local n="${1%/}"
+  if [ "$n" = "${HOME%/}" ]; then printf 'home\n'; return 0; fi
+  n="$(printf '%s' "${n##*/}" | LC_ALL=C tr -cs 'A-Za-z0-9_-' '-')"
+  while [ "${n#-}" != "$n" ]; do n="${n#-}"; done
+  while [ "${n%-}" != "$n" ]; do n="${n%-}"; done
+  printf '%s\n' "${n:-chat}"
+}
+
+# free_session_name <name>: the name, or the name with the first of -2, -3, ... that no
+# session on the server has, whoever started it.
+free_session_name() {
+  local taken name="$1" n=1
+  taken=$'\n'"$(tmux_cmd list-sessions -F '#{session_name}' 2>/dev/null)"$'\n'
+  while [[ "$taken" == *$'\n'"$name"$'\n'* ]]; do n=$((n + 1)); name="$1-$n"; done
+  printf '%s\n' "$name"
+}
+
+# running_chats: the chats the menu started that still run, the one attached to last first (the
+# newest, when two were in the same second):
+# `session id TAB name TAB attached|detached TAB agent TAB folder` (the folder it started in).
+running_chats() {
+  local T=$'\t' line
+  tmux_cmd list-sessions -F "#{@agent_menu}$T#{?session_last_attached,#{session_last_attached},#{session_created}}$T#{session_id}$T#{session_name}$T#{?session_attached,attached,detached}$T#{@agent_menu_agent}$T#{session_path}" 2>/dev/null |
+    LC_ALL=C sort -t "$T" -k2,2nr -k3.2,3nr |
+    while IFS= read -r line; do
+      case "$line" in "1$T"*) line="${line#*"$T"}"; printf '%s\n' "${line#*"$T"}" ;; esac
+    done
+}
+
+# tmux_arg <s>: REPLY = s as one tmux argument (a `;` at the end would end the command there).
+tmux_arg() { REPLY="$1"; case "$1" in *\;) REPLY="${1%;}\\;" ;; esac; }
+
+# start_chat <folder> <command line>: starts the chat in a new detached session; CHAT_ID = its
+# session id, or exit 1 (tmux has said why). The session runs this script's --tmux-chat with
+# the menu's own PATH, since the tmux server may have been started with another. The options
+# that would end the session on a detach, or keep it after the chat, are set off for it,
+# whatever the user's tmux.conf says.
+start_chat() {
+  local name dir line
+  name="$(free_session_name "$(chat_session_name "$1")")"
+  tmux_arg "$1"; dir="$REPLY"; tmux_arg "$2"; line="$REPLY"
+  CHAT_ID="$(tmux_cmd new-session -d -P -F '#{session_id}' -s "$name" -x "$TTY_W" -y "$TTY_H" -c "${dir//\#/##}" \
+    env "PATH=$PATH" bash "$MENU_SELF" --tmux-chat "$dir" "$line" \; \
+    set-option -t "=$name:" @agent_menu 1 \; \
+    set-option -t "=$name:" @agent_menu_agent "$AGENT" \; \
+    set-option -t "=$name:" destroy-unattached off \; \
+    set-option -w -t "=$name:" remain-on-exit off)" && [ -n "$CHAT_ID" ]
+}
+
+# enter_chat <session id>: shows the chat. Outside tmux it attaches and returns when the user
+# detaches or the chat ends. Inside tmux it switches the menu's client to the chat and returns
+# at once; @agent_menu_back tells the chat's session which client to bring back to which pane.
+enter_chat() {
+  local client term
+  tmux_cmd has-session -t "$1" 2>/dev/null || { echo "agent-menu: that chat has ended" >&2; return 1; }
+  if [ -n "${TMUX:-}" ]; then
+    client="$(tmux_cmd display-message -p '#{client_name}')"
+    tmux_cmd set-option -t "$1:" detach-on-destroy off \; \
+      set-option -t "$1:" @agent_menu_back "$client ${TMUX_PANE:-}" \; \
+      switch-client -c "$client" -t "$1"
+    return
+  fi
+  tmux_cmd set-option -t "$1:" detach-on-destroy on \; set-option -u -t "$1:" @agent_menu_back
+  # tmux reads and writes the terminal through its stdin and refuses /dev/tty by that name, so
+  # when stdin is not the terminal itself the device `ps` names is opened for both.
+  term="$(tty 2>/dev/null)" || term=/dev/tty
+  if [ "$term" != /dev/tty ]; then tmux_cmd attach-session -t "$1" >&3 2>&3; return; fi
+  term="$(ps -o tty= -p $$ 2>/dev/null)"; term="/dev/${term//[[:space:]]/}"
+  tmux_cmd attach-session -t "$1" <>"$term" >&3 2>&3
+}
+
+# run_line <folder> <command line>: runs a launch line in its folder with the user's shell. Not
+# an interactive one: that would read the user's startup files again (which may start this
+# menu), and Ctrl+Z in the chat would hand the terminal back to a shell with nothing left to
+# run. So a line names a program on PATH, not an alias or a shell function.
+run_line() { ( cd -- "$1" && exec "${SHELL:-/bin/sh}" -c "$2" ); }
+
+# tmux_chat <folder> <command line>: what a chat's session runs (--tmux-chat, internal). A
+# chat that fails at once (a command not found, a chat id that is gone) waits for Enter, since
+# its message would vanish with the session. Then a client that came from a menu inside tmux is
+# sent back to that menu's pane; any other client is let go by the session's end.
+tmux_chat() {
+  local rc began=$SECONDS back client
+  trap : INT   # Ctrl+C is the chat's; this shell goes on to the lines below
+  run_line "$1" "$2"; rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 130 ] && [ $((SECONDS - began)) -lt 10 ]; then
+    printf '\nagent-menu: the chat ended at once (exit status %s). Press Enter to go back to the menu.\n' "$rc"
+    IFS= read -r _ || true
+  fi
+  back="$(tmux_cmd show-options -qv -t "${TMUX_PANE:-}" @agent_menu_back 2>/dev/null)"
+  client="${back% *}"
+  if [ -n "$back" ] && tmux_cmd list-clients -t "${TMUX_PANE:-}" -F '#{client_name}' 2>/dev/null | grep -qxF -- "$client"; then
+    tmux_cmd switch-client -c "$client" -t "${back##* }" 2>/dev/null
+  fi
+  return "$rc"
 }
 
 # --- Drawing on /dev/tty: a fixed block of rows redrawn in place with relative cursor
@@ -791,10 +931,13 @@ clear_region() {
 }
 # Short escape timeout where bash supports fractions (4+); 3.2 waits a whole second.
 if [ "${BASH_VERSINFO[0]:-3}" -ge 4 ]; then ESC_WAIT=0.05; else ESC_WAIT=1; fi
-# read_key: sets KEY to up|down|enter|tab|esc|backspace|char:<c>|other
+# read_key [<seconds>]: sets KEY to up|down|enter|tab|esc|backspace|char:<c>|other, or to
+# refresh when no key came in that many seconds (bash 3.2 gives a timeout and the end of input
+# the same status, so the clock tells them apart).
 read_key() {
-  local k rest
-  IFS= read -rsn1 -d '' k <&4 || { KEY=esc; return; }
+  local k rest began=$SECONDS
+  IFS= read -rsn1 ${1:+-t "$1"} -d '' k <&4 || {
+    KEY=esc; [ -n "${1:-}" ] && [ $((SECONDS - began)) -ge 1 ] && KEY=refresh; return; }
   case "$k" in
     $'\033')
       rest=""
@@ -846,8 +989,28 @@ with_mode_row() {
 }
 MODE_KEY_HOME=""; MODE_KEY_PICK=""
 
+# load_running: RUN_IDS and RUN_ROWS, the home screen's running chats (`host: tmux` only).
+RUN_IDS=(); RUN_ROWS=()
+load_running() {
+  local line id name state agent
+  RUN_IDS=(); RUN_ROWS=()
+  [ "$HAVE_TMUX" = 1 ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    id="${line%%	*}"; line="${line#*	}"; name="${line%%	*}"; line="${line#*	}"
+    state="${line%%	*}"; line="${line#*	}"; agent="${line%%	*}"
+    RUN_IDS+=("$id")
+    RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$(session_folder "${line#*	}" "$ROOT")")")
+  done <<EOF
+$(running_chats)
+EOF
+}
+
+# home_menu: the home screen. Sets PICK to the entry picked, `chat` with PICK_CHAT for a
+# running chat, or '' on Esc. With running chats their list comes first and its top row is
+# selected (run, -1 when an entry is); it is read again every two seconds without a key.
 home_menu() {
-  local sel=0 i n text note note_p keys=() labels=() notes=() rows line
+  local sel=0 i n text note note_p keys=() labels=() notes=() rows line run=-1 offset=0 nrun=0 vis=0 cur poll=""
   note_p="pick a project, fresh session there (Tab there: resume)"
   if [ -z "$ROOT" ]; then note_p="no projects root - set projects_root in $CONFIG"
   elif [ ! -d "$ROOT" ]; then note_p="projects root $ROOT not found - set projects_root in $CONFIG"; fi
@@ -864,8 +1027,24 @@ home_menu() {
 $(home_entries)
 EOF
   n=${#keys[@]}
+  if [ "$HAVE_TMUX" = 1 ]; then
+    poll=2; load_running; nrun=${#RUN_IDS[@]}
+    [ "$nrun" -gt 0 ] && run=0
+    vis=$((TTY_H - n - 8)); [ "$vis" -lt 3 ] && vis=3
+  fi
   while :; do
     rows=(" $AGENT" "")
+    if [ "$nrun" -gt 0 ]; then
+      [ "$run" -ge $((offset + vis)) ] && offset=$((run - vis + 1))
+      [ "$run" -ge 0 ] && [ "$run" -lt "$offset" ] && offset=$run
+      [ "$offset" -gt 0 ] && [ $((offset + vis)) -gt "$nrun" ] && offset=$((nrun > vis ? nrun - vis : 0))
+      rows+=(" Running chats")
+      for ((i = offset; i < nrun && i < offset + vis; i++)); do
+        if [ "$i" = "$run" ]; then rows+=(" > ${RUN_ROWS[$i]}"); else rows+=("   ${RUN_ROWS[$i]}"); fi
+      done
+      [ "$nrun" -gt "$vis" ] && rows+=("   $((nrun - vis)) more, Up/Down scrolls")
+      rows+=("")
+    fi
     for ((i = 0; i < n; i++)); do
       note="${notes[$i]}"
       if [ "${keys[$i]}" = resume ]; then
@@ -874,18 +1053,36 @@ EOF
         else note="the $AGENT resume list in ${notes[$i]}"; fi
       fi
       text="$(printf '%-14s %s' "${labels[$i]}" "$note")"
-      if [ "$i" = "$sel" ]; then rows+=(" > $text"); else rows+=("   $text"); fi
+      if [ "$i" = "$sel" ] && [ "$run" -lt 0 ]; then rows+=(" > $text"); else rows+=("   $text"); fi
     done
     rows+=("" " Up/Down move   Enter select   ${MODE_KEY_HOME}Esc cancel")
     with_mode_row "M: next mode" "${rows[@]}"
     draw "${ROWS[@]}"
-    read_key
+    read_key "$poll"
     case "$KEY" in
-      up) [ "$sel" -gt 0 ] && sel=$((sel - 1)) ;;
-      down) [ "$sel" -lt $((n - 1)) ] && sel=$((sel + 1)) ;;
+      up)
+        if [ "$run" -gt 0 ]; then run=$((run - 1))
+        elif [ "$run" = 0 ]; then :
+        elif [ "$sel" -gt 0 ]; then sel=$((sel - 1))
+        else run=$((nrun - 1)); fi ;;
+      down)
+        if [ "$run" -ge 0 ]; then
+          run=$((run + 1)); [ "$run" -lt "$nrun" ] || { run=-1; sel=0; }
+        elif [ "$sel" -lt $((n - 1)) ]; then sel=$((sel + 1)); fi ;;
+      refresh)
+        # The selection stays on its chat; when that one is gone, on the row in its place.
+        cur=""; [ "$run" -ge 0 ] && cur="${RUN_IDS[$run]}"
+        load_running
+        [ "${#RUN_IDS[@]}" = "$nrun" ] || clear_region
+        nrun=${#RUN_IDS[@]}
+        [ "$run" -lt "$nrun" ] || run=$((nrun - 1))
+        for ((i = 0; i < nrun; i++)); do [ "${RUN_IDS[$i]}" = "$cur" ] && run=$i; done ;;
       char:m|char:M) step_mode ;;
       esc) clear_region; PICK=""; return ;;
-      enter) clear_region; PICK="${keys[$sel]}"; return ;;
+      enter)
+        clear_region
+        if [ "$run" -ge 0 ]; then PICK=chat; PICK_CHAT="${RUN_IDS[$run]}"; else PICK="${keys[$sel]}"; fi
+        return ;;
     esac
   done
 }
@@ -1089,6 +1286,8 @@ session_picker() {
 shell_quote() { local q="'\\''"; printf "'%s'" "${1//\'/$q}"; }
 
 main() {
+  # What a chat's tmux session runs (start_chat); not for the command line.
+  if [ "${1:-}" = --tmux-chat ]; then tmux_chat "${2:-}" "${3:-}"; return; fi
   # Self-refresh: an installed copy (plugin-source.txt beside it) that finds a newer plugin
   # replaces itself and runs the new copy with the same arguments.
   local self_dir="."
@@ -1137,6 +1336,9 @@ EOF
       if [ -n "${2:-}" ] && has_new_project "$2" "$am"; then printf '%s\t%s\t\t\n' "$NEW_PROJECT_LABEL" "$(projects_root)"; fi
       list_projects "$(projects_root)"; return 0 ;;
     --entries) home_entries; return 0 ;;
+    --running)
+      if command -v tmux > /dev/null 2>&1; then running_chats | cut -f2-; fi
+      return 0 ;;
     --sessions)
       [ -n "${2:-}" ] || { echo "usage: agent-menu.sh --sessions <agent>" >&2; return 2; }
       cfg_has_block "$2" || return 0
@@ -1151,11 +1353,19 @@ EOF
         done
       fi
       return 0 ;;
-    ''|-*) echo "usage: agent-menu.sh [--mode <name>] <agent> | --print <agent> <kind> | --list [<agent>] | --entries | --sessions <agent> | --modes <agent>" >&2; return 2 ;;
+    ''|-*) echo "usage: agent-menu.sh [--mode <name>] <agent> | --print <agent> <kind> | --list [<agent>] | --entries | --running | --sessions <agent> | --modes <agent>" >&2; return 2 ;;
   esac
   AGENT="$1"; CONFIG="$(menu_dir)/agents.yaml"
   if [ ! -f "$CONFIG" ]; then echo "agent-menu: no config at $CONFIG - run the agent-menu setup" >&2; return 1; fi
   if ! cfg_has_block "$AGENT"; then echo "agent-menu: $CONFIG has no '$AGENT' block" >&2; return 1; fi
+  MENU_HOST="$(menu_host)"
+  if [ "$MENU_HOST" = tmux ]; then
+    MENU_SELF="$(cd "$self_dir" && pwd)/${BASH_SOURCE[0]##*/}"
+    # Not for the environment of a tmux server started from here.
+    unset AGENT_MENU_REFRESHED
+    if command -v tmux > /dev/null 2>&1; then HAVE_TMUX=1
+    else echo "agent-menu: tmux is not installed; chats run directly in this terminal until it is" >&2; fi
+  fi
   ROOT="$(projects_root)"
   MENU_HOME="$(menu_home)"
   AGENT_MODES="$(agent_modes "$AGENT")"
@@ -1169,7 +1379,7 @@ EOF
   tty_size
   # Restore at a fresh Warp start (restore-open.sh): the chats due back after the first open in
   # new tabs, and this tab becomes the first one instead of showing the menu.
-  if [ -f "$self_dir/restore-open.sh" ] && . "$self_dir/restore-open.sh" && ro_start_restore "$self_dir"; then
+  if [ "$MENU_HOST" = warp ] && [ -f "$self_dir/restore-open.sh" ] && . "$self_dir/restore-open.sh" && ro_start_restore "$self_dir"; then
     if [ -n "$RO_MODE" ]; then printf '[%s] %s> %s\n' "$RO_MODE" "$RO_DIR" "$RO_LINE" >&3
     else printf '%s> %s\n' "$RO_DIR" "$RO_LINE" >&3; fi
     printf 'cd -- %s && export AGENT_MENU_ENTRY=%s AGENT_MENU_MODE=%s && %s\nunset AGENT_MENU_ENTRY AGENT_MENU_MODE\n' \
@@ -1180,24 +1390,56 @@ EOF
   # (closed with their tab's X, which Codex reports to no hook and Claude Code's end hook may
   # miss) get end_reason `gone`, so the next restore leaves them closed. One `ps` call, and only
   # when a record is due a check.
-  if [ -f "$self_dir/restore-due.sh" ] && . "$self_dir/restore-due.sh" 2>/dev/null; then
+  if [ "$MENU_HOST" = warp ] && [ -f "$self_dir/restore-due.sh" ] && . "$self_dir/restore-due.sh" 2>/dev/null; then
     rd_menu_sweep > /dev/null 2>&1 || true
   fi
   printf '\033[?25l' >&3
   trap 'printf "\033[?25h" >&3' EXIT
   trap 'clear_region; exit 130' INT
+  if [ "$MENU_HOST" = warp ]; then pick_launch; return; fi
+  # With `host: tmux` the menu comes back after each chat, until Esc.
+  MENU_LEFT=0
+  while :; do
+    pick_launch || true
+    [ "$MENU_LEFT" = 0 ] || return 0
+    REGION=0; LOADED_MODE="-"; tty_size
+  done
+}
+
+# host_chat <folder> <command line>: starts the picked launch in tmux and shows it, or, without
+# tmux, runs it in this terminal.
+host_chat() {
+  if [ "$HAVE_TMUX" = 1 ]; then start_chat "$1" "$2" && enter_chat "$CHAT_ID"
+  elif [ -t 0 ]; then run_line "$1" "$2" >&3 2>&3
+  else run_line "$1" "$2" <&4 >&3 2>&3; fi
+}
+
+# lend_terminal <command...>: runs it with the cursor shown and Ctrl+C left to the chat, which
+# would otherwise end the menu too.
+lend_terminal() {
+  local rc=0
+  trap : INT; printf '\033[?25h' >&3
+  "$@" || rc=$?
+  trap 'clear_region; exit 130' INT; printf '\033[?25l' >&3
+  return "$rc"
+}
+
+# pick_launch: one round of the menu: the user picks, and the launch is printed for the tab's
+# shell or, with `host: tmux`, started here. MENU_LEFT=1 when Esc left the menu.
+pick_launch() {
   local dir="" mode="" sid="" s in_home=0
   while :; do
     home_menu
     case "$PICK" in
-      '') return 0 ;;
+      '') MENU_LEFT=1; return 0 ;;
+      chat) lend_terminal enter_chat "$PICK_CHAT"; return ;;
       root) dir="$ROOT"; mode=new; break ;;
       home) dir="$(home_entries | sed -n 's/^home	//p')"; mode=new; in_home=1; break ;;
       resume)
         if [ -n "$SESSION_KIND" ]; then
           load_sessions
-          # The "(open)" marks, read once per Resume.
-          OPEN_IDS=$'\n'"$(open_chat_ids "$(menu_dir)/open-chats")"$'\n'
+          # The "(open)" marks, read once per Resume (from the record of Warp tabs).
+          [ "$MENU_HOST" != warp ] || OPEN_IDS=$'\n'"$(open_chat_ids "$(menu_dir)/open-chats")"$'\n'
           if [ "${#SESSIONS[@]}" -gt 0 ]; then
             while :; do
               session_picker
@@ -1236,6 +1478,7 @@ EOF
   [ "$in_home" = 0 ] || dir="$(ensure_menu_home "$dir")"
   if [ -n "$MODE" ]; then printf '[%s] %s> %s\n' "$MODE" "$dir" "$line" >&3
   else printf '%s> %s\n' "$dir" "$line" >&3; fi
+  if [ "$MENU_HOST" = tmux ]; then lend_terminal host_chat "$dir" "$line"; return; fi
   # The open-chat record's markers, for the command only: the second line unsets them.
   printf 'cd -- %s && export AGENT_MENU_ENTRY=%s AGENT_MENU_MODE=%s && %s\nunset AGENT_MENU_ENTRY AGENT_MENU_MODE\n' \
     "$(shell_quote "$dir")" "$(shell_quote "$AGENT")" "$(shell_quote "$MODE")" "$line"

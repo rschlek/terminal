@@ -80,7 +80,10 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   `breakout` also calls; `tests/test-seed-quoting.ps1` is its regression test.
 - `skills/agent-menu/scripts/`: `agent-menu.ps1` + `agent-config.ps1`
   (Windows) and `agent-menu.sh` (macOS, Linux), the menu a standing Warp tab
-  runs, plus `setup.ps1` / `setup.sh`. `agent-config.ps1` is the one reader of
+  runs, plus `setup.ps1` / `setup.sh`. With `host: tmux` the bash menu runs in
+  a plain terminal and each chat in a tmux session; that code stays in
+  `agent-menu.sh`, since a menu installed by an older version refreshes only
+  the files it knows. `agent-config.ps1` is the one reader of
   the per-user `agents.yaml`; the Windows launcher dot-sources it too.
   `restore-record.ps1` / `restore-record.sh` keep the open-chat record from
   Claude Code's session hooks; `restore-due.ps1` / `restore-due.sh` pick the
@@ -123,7 +126,9 @@ set up the agent menu.
   `powershell -NoProfile -File skills/agent-menu/tests/test-agent-menu.ps1`
   under Windows PowerShell 5.1 and `bash skills/agent-menu/tests/test-agent-menu.sh`
   (also under Git Bash), and the launcher test above. They use temp folders
-  only.
+  only. The bash test's `host: tmux` cases run the menu on two private tmux
+  servers (`tmux -L`, sockets in the temp folder), and are skipped where tmux is
+  not installed, so run it once where it is.
 - After a change to `setup.ps1`, `setup.sh`, `user-settings.ps1` or
   `user-settings.sh`, also run
   `powershell -NoProfile -File skills/agent-menu/tests/test-setup.ps1` under

@@ -33,6 +33,12 @@
 #   other.resume: other-launcher --resume
 #   other.sessions: ~/.other-profile/projects
 
+# Where chats run. warp (the default): in the Warp tab the menu is in. tmux (macOS and
+# Linux; the Windows menu ignores this line): each chat in a tmux session of its own, for a
+# server reached over SSH; the menu lists the ones still running and comes back when the user
+# detaches from a chat or it ends. Any other value is refused with a message.
+host: warp
+
 # The folder whose subfolders the menu lists under "Project...".
 projects_root:
 

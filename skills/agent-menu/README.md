@@ -21,6 +21,13 @@ every chat goes there by link instead and the tab shows the menu. Warp's
 startup window is a plain shell that never runs the menu, so this happens in the
 first tab opened with + or Ctrl+T.
 
+With `host: tmux` in the config the same bash menu serves a machine reached
+over SSH instead of a Warp tab: each chat runs in a tmux session of its own,
+the menu lists the ones still running, and it comes back when the user detaches
+or a chat ends. Setup then installs only the menu and the config, so the
+open-chat record and the settings changes below are not part of it. The Windows
+menu ignores the line.
+
 ## Open-chat record
 
 `scripts/restore-record.ps1` (Windows) and `scripts/restore-record.sh` (macOS,
@@ -162,7 +169,8 @@ the setup scripts or `scripts/user-settings.ps1` / `scripts/user-settings.sh`.
 
 Warp installed. Windows: Windows PowerShell 5.1 with an execution policy that
 allows local scripts. macOS and Linux: bash 3.2 or later as the menu's
-interpreter, and bash or zsh as the tab's shell. Run
+interpreter, and bash or zsh as the tab's shell. With `host: tmux`: tmux
+(tested with 3.8; it uses nothing newer than 3.3) in place of Warp. Run
 `tests/test-agent-menu.ps1` (Windows PowerShell 5.1) and
 `tests/test-agent-menu.sh` (bash) after any change to the scripts, and
 `tests/test-restore-record.ps1` and `tests/test-restore-record.sh` after a

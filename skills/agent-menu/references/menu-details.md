@@ -1,8 +1,8 @@
 # Agent menu - details
 
 Reference for the `agent-menu` skill: where its files live, the config format,
-what the menu does, the tab configs setup writes, which chats come back when
-Warp starts and how, and the tests.
+what the menu does, chats in tmux instead of Warp, the tab configs setup
+writes, which chats come back when Warp starts and how, and the tests.
 
 ## Files
 
@@ -48,6 +48,9 @@ In that folder:
 - `modes.tsv` - the mode last picked for each agent that has modes, one
   `<agent><TAB><mode>` line each.
 - `backup/` - each standing tab config setup replaced, timestamped.
+
+With `host: tmux` (below) only `agents.yaml`, `agent-menu.sh`,
+`plugin-source.txt`, `recent.tsv` and `modes.tsv` are there.
 
 ## Settings files setup changes
 
@@ -180,6 +183,10 @@ Flat on purpose, so both scripts read it line by line with no YAML library:
   empty, the placeholder and the spaces before it are dropped.
 - `projects_root` is a path: surrounding quotes are removed and a leading `~`
   expands to the home folder.
+- `host` (optional, top level): where chats run, `warp` (the default) or
+  `tmux` (see Chats in tmux, below). Missing or empty is `warp`; for any other
+  value the menu prints one line naming it and uses `warp`. The Windows menu
+  ignores the key: `tmux` is not supported on Windows.
 - `start_in` (optional, top level): `home` (the default) or `projects_root`,
   which adds a **Projects root** entry last on the home screen and opens
   **Resume** in the projects root (see the menu below).
@@ -398,10 +405,68 @@ of a chat open in another tab, empty when the list is off),
 `agent-menu.ps1 <agent> -NoLaunch` (runs the menu, prints instead of
 launching); `agent-menu.sh --print <agent> <kind>`,
 `agent-menu.sh --list [<agent>]`, `agent-menu.sh --entries`,
-`agent-menu.sh --sessions <agent>`, `agent-menu.sh --modes <agent>`. With
+`agent-menu.sh --sessions <agent>`, `agent-menu.sh --modes <agent>`,
+`agent-menu.sh --running` (the running chats of `host: tmux`,
+`<session><TAB><attached or detached><TAB><agent><TAB><folder>`). With
 modes, `-Print`, `-Sessions`, `-List` and the menu use the remembered mode;
 `-Mode <name>` (`agent-menu.sh --mode <name> ...`, first) uses another one
 without saving it.
+
+## Chats in tmux
+
+With `host: tmux` the bash menu is for a machine reached over SSH, with no Warp
+on it. Every screen works as above; what differs is where a chat runs and what
+happens after it.
+
+- **Setup.** `setup.sh --host tmux` writes `host: tmux` into the config when it
+  creates it, installs the menu script and records the plugin source. It skips
+  the restore scripts, the Warp tab configs, the open-chat record's hooks and
+  Warp's settings, and prints the command that starts each menu; `--check` says
+  the same and whether tmux is there. An existing config is never rewritten: a
+  `--host` that differs from it is reported, and without the flag its own `host`
+  line decides what setup does. After changing the line by hand to `warp`, run
+  setup again to add the Warp parts. Setup removes nothing an earlier Warp setup
+  added.
+- **Starting it.** `bash '<menu folder>/agent-menu.sh' <agent>`, in the SSH
+  session or as its command (`ssh -t <server> ...`). It prints nothing for a
+  shell to evaluate, so the `eval` form of a tab config works too. To have it
+  open at every SSH login, in `~/.bash_profile` or `~/.zprofile`:
+  `[ -n "$SSH_TTY" ] && [ -z "$TMUX" ] && bash '<menu folder>/agent-menu.sh' claude`.
+- **A chat's session.** Each launch (Home, Resume, Project..., `+ new project`)
+  starts a detached session on the user's default tmux server, in the chat's
+  folder, and attaches to it. The session is named after the folder, `home` for
+  the home folder itself; every run of characters other than ASCII letters,
+  digits, `_` and `-` becomes one `-` (tmux allows no dot or colon in a name),
+  and `-2`, `-3`, ... is added while a session of that name exists. The user's
+  own shell runs the launch line, not as an interactive shell: aliases and
+  shell functions are not there, so a line that needs one names a script, or
+  says `bash -ic '...'` itself. The chat gets the menu's `PATH`; other variables
+  come from the tmux server, as in any tmux session.
+- **Running chats.** While any chat runs, the home screen starts with this list:
+  session name, `attached` or `detached` (whether any terminal shows it now),
+  agent, and the folder it started in, the last one attached to first and
+  selected. It lists the chats of every agent's menu, and only those: the menu
+  marks its sessions with the tmux user option `@agent_menu 1`
+  (`@agent_menu_agent` holds the agent's block name). The list is read again
+  every two seconds. Enter attaches, also when another terminal is attached.
+- **Coming back.** Detaching, or the chat ending, brings the menu back; Esc on
+  the home screen leaves it for the prompt. A chat that fails within 10 seconds
+  waits for Enter first, so its message can be read. On its own sessions the
+  menu sets tmux's `destroy-unattached` and `remain-on-exit` off and sets
+  `detach-on-destroy`, whatever the user's `tmux.conf` says.
+- **The menu inside tmux.** When `$TMUX` is set the menu switches its tmux client
+  to the chat instead of nesting an attach, and the client comes back to the
+  menu's pane when the chat ends. Detaching there leaves tmux altogether, as it
+  does in any session; to go back to the menu with the chat still running,
+  switch to the last session (`Ctrl+B L` with the default keys).
+- **Not there.** The restore at a fresh Warp start, the open-chat record and the
+  `(open)` marks in the session list. A chat that still runs is under Running
+  chats; picking it in Resume as well opens a second copy on the same transcript.
+- **Without tmux** the menu says so in one line when it starts, and runs each
+  chat directly in its own terminal, then comes back.
+- Chats outlive the SSH connection, not a restart of the machine; past chats are
+  in Resume. Where systemd-logind has `KillUserProcesses=yes` (off in most
+  distributions), it ends tmux at logout.
 
 ## Tab configs
 
@@ -766,7 +831,8 @@ and `.sh` cover `-LatestOnly`.
 - On bash 3.2 (the macOS default) a lone Esc takes about a second to register,
   since `read` there only accepts whole-second timeouts; bash 4 and later
   respond at once.
-- The bash menu needs nothing beyond bash, coreutils, sed and awk.
+- The bash menu needs nothing beyond bash, coreutils, sed and awk, and tmux for
+  `host: tmux`.
 
 ## Testing
 
@@ -801,6 +867,14 @@ The bash test also scripts whole menu sessions by feeding keys from a file
 printed line, including Enter alone reopening the chat just closed and picking
 an `(open)` chat (asked, declined, confirmed with Enter and with Tab). The
 PowerShell key loop needs a real console and is not covered.
+For `host` it checks each value, that the launch and the screen of a missing,
+`warp` or unknown value are the same and never call tmux, the session names, and
+the running chats' list against a stub tmux. Where tmux is installed it then
+runs the menu end to end on two private tmux servers (`tmux -L`, sockets in the
+temp folder; one is the terminal, the other holds the chats, under a `tmux.conf`
+that works against the menu): a chat started, detached, picked again and ended,
+a second one in the same folder, a past chat, a launch that fails, the menu
+inside tmux, and a `PATH` without tmux. No real agent CLI is run.
 
 `tests/test-setup.ps1` and `tests/test-setup.sh` cover the settings files
 setup changes, with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `WARP_SETTINGS_FILE`,
@@ -822,7 +896,9 @@ SessionStart timeout of 30 in each file; an earlier setup's 10 raised to 30 in
 with its own `ACTION:` line, then a second run; a higher one, or none, kept, and
 a trailing comment kept), and the
 Warp cases (true, false, a missing key or table, a dotted key, CRLF, a comment,
-no file, an empty file).
+no file, an empty file). The bash test also covers `--host`: what `tmux` installs
+and leaves alone, `--check`, a later run without the flag, an existing config,
+and `warp` being the default.
 
 `tests/test-restore-record.ps1` and `tests/test-restore-record.sh` cover the
 open-chat record scripts: they feed fake hook input on stdin, with
