@@ -43,7 +43,7 @@ lock), which would carry them into every tab it opens.
 | command | What the tab runs, e.g. `claude` or `codex`. |
 | args | **Inherited from the user's own config by default** (below). Callers add to the set with extra args (`-C <dir>`, a session id) and replace it only when the user asks. |
 | seed (optional) | Text appended as the command's **final single argument** - e.g. a CLI's initial prompt. Multi-line seeds are collapsed to one line. |
-| start folder (optional) | A folder the tab changes to before running the command, for any CLI. Without it the tab opens in the current tab's folder. |
+| start folder | A folder the tab changes to before running the command, for any CLI. Pass one whenever the folder matters: without it the tab opens where Warp puts it, which is not the caller's folder (seen on Linux: the user's home folder). |
 
 Prepare any seed in a **file** (Write tool), never inline on a command line, so that
 quotes, `$` and backticks survive regardless of shell. The launcher deletes the seed
@@ -109,8 +109,9 @@ commands = ["<the command above, TOML-escaped: \ as \\ and \" for quotes>"]
 Fire the URI for the OS ([reference](references/launch-mechanics.md) OS table)
 from a subshell with the agent variables unset:
 `( unset $(env | awk -F= '/^(CLAUDE|ANTHROPIC)[A-Za-z0-9_]*=/ { print $1 }'); open "warp://tab_config/<name>" )`
-(`xdg-open` on Linux). On every OS the new tab inherits the current tab's working
-directory.
+(`xdg-open` on Linux). The new tab does not take the caller's working folder: only
+the `cd` part puts it in a given folder (what was seen, per OS:
+[reference](references/launch-mechanics.md)).
 
 ## For calling skills
 
