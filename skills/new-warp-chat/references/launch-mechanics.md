@@ -32,6 +32,14 @@ one command **deletes the config itself, then runs your command**:
   `CLAUDE_CODE_CHILD_SESSION`, which turns off a new chat's transcript, into
   every tab it opens.
 
+- **No working folder from the caller.** The tab does not start in the calling
+  session's folder either. Seen on Linux: a config with no start folder, fired
+  from a session whose shell and tab were in a project folder, opened its tab
+  in the user's home folder. macOS and Windows have not been checked. A caller
+  that needs the tab in a given folder passes the start folder (`-StartIn` on
+  Windows, the `cd` part on macOS and Linux) and never relies on where Warp
+  opens it.
+
 ## Resolving launch args (the inheritance rule)
 
 How a CLI is launched on a machine is the user's own setting. Whatever flags it

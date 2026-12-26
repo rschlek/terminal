@@ -44,12 +44,24 @@ the `-resume` variant for a resume). That is how a CLI is launched here, any mac
 or tenant pin (model, reasoning effort, permission mode) included. `new-warp-chat`
 inherits them when you omit the args, so breakout **adds only two things**:
 
-- the **starting folder**, when the user wants to break out into a specific
-  project or folder: pass it as the launcher's start folder (`-StartIn <dir>` on
-  Windows; `cd -- '<dir>' &&` before the command on macOS and Linux), for Claude
-  Code and Codex alike. The tab changes to that folder before the CLI starts, so
-  the chat runs there and the user is left in it when the CLI exits. (Codex also
-  takes `-C <dir>` as a flag, but the start folder covers both CLIs the same way.)
+- the **starting folder**, every time. A tab opened this way does not start in
+  this session's folder (see Notes), so pick the folder and pass it:
+  - a folder or project the user named: that one;
+  - a new chat whose task belongs to a project: that project's folder. When the
+    new chat continues this session's work in a project, that is this session's
+    own working folder;
+  - a general chat tied to no project: the agent menu's home folder, the `home`
+    row printed by the sibling agent-menu skill's script in the same plugin
+    (`../agent-menu/scripts/agent-menu.ps1 <cli> -Entries` on Windows,
+    `bash ../agent-menu/scripts/agent-menu.sh --entries` on macOS and Linux;
+    rows are `<key><TAB><folder>`). Create the folder if it does not exist yet.
+    With no `home` row (no agent menu config), use this session's working folder.
+
+  Pass it as the launcher's start folder (`-StartIn <dir>` on Windows;
+  `cd -- '<dir>' &&` before the command on macOS and Linux), for Claude Code and
+  Codex alike. The tab changes to that folder before the CLI starts, so the chat
+  runs there and the user is left in it when the CLI exits. (Codex also takes
+  `-C <dir>` as a flag, but the start folder covers both CLIs the same way.)
 - the **seed** (step 3).
 
 Drop or override a flag **only when the user asks**: `-ExtraArgs` to add to the set,
@@ -67,7 +79,7 @@ step - since the fresh context inherits none of this conversation. Keep it tight
 
 **4. Launch via `new-warp-chat`.** Follow the sibling skill's SKILL.md: tab name
 `breakout`, the step-1 CLI as the command, **no `-LaunchArgs`** (the standing tab
-config's args are inherited), a step-2 folder as `-StartIn`, any extra flag the
+config's args are inherited), the step-2 folder as `-StartIn`, any extra flag the
 user asked for as `-ExtraArgs`, the step-3 seed file. On Windows that is one call to its bundled helper (with no `-LaunchArgs`
 it reads the user's config itself), the sibling skill's script in the same plugin:
 `../new-warp-chat/scripts/new-warp-chat.ps1` from this skill's folder, called by
@@ -76,27 +88,29 @@ absolute path:
 ```powershell
 # $SkillDir = the absolute path of this skill's folder
 & "$SkillDir/../new-warp-chat/scripts/new-warp-chat.ps1" `
-    -TabName breakout -LaunchCmd <cli> [-StartIn '<dir>'] -SeedFile '<seed>'
+    -TabName breakout -LaunchCmd <cli> -StartIn '<dir>' -SeedFile '<seed>'
 ```
 
-(**Omit `-SeedFile` entirely** for an empty chat; omit `-StartIn` to stay in the
-current tab's folder.) On macOS / Linux follow new-warp-chat's model-driven inline path
-(resolve the args in the same order, compose the self-deleting tab command, write
-the config, fire the URI). **Never hand-assemble the Windows command line** -
+(**Omit `-SeedFile` entirely** for an empty chat; never omit `-StartIn`.) On macOS / Linux follow new-warp-chat's model-driven inline path
+(resolve the args in the same order, compose the self-deleting tab command with its
+`cd` part, write the config, fire the URI). **Never hand-assemble the Windows command line** -
 PowerShell 5.1 truncates a seed at its first `"`; the escaping lives in the launcher
 precisely so that bug cannot regress.
 
-**5. Confirm.** You cannot see the new tab - report what you launched, the args and
-the file they were inherited from (the launcher prints both), and ask what opened.
+**5. Confirm.** You cannot see the new tab - report what you launched, the folder it
+starts in and why that one, the args and the file they were inherited from (the
+launcher prints both), and ask what opened.
 
 ## Notes
 
 - The launcher's throwaway `breakout.toml` is distinct from the standing
   `claude.toml` / `codex.toml` (and any `-resume` variants) in the same dir. It
   self-deletes, so no `breakout` entry lingers in Warp's `+` menu beyond a flicker.
-- New Warp tabs inherit the current tab's working directory, so a handoff that
-  continues work lands in the same project for free; `-StartIn` is only for a
-  different folder.
+- A tab opened through a tab config does not start in the calling session's
+  folder. Seen on Linux: launched with no start folder from a session in a
+  project folder, the tab opened in the user's home folder. macOS and Windows
+  have not been checked. That is why step 2 passes the start folder every time;
+  a chat in the wrong folder misses that folder's instructions and settings.
 - The new session matches the **current** CLI (step 1): a breakout from Claude opens
   Claude, from Codex opens Codex. The Codex branch (`AI_AGENT` starting `codex`,
   seed as a positional prompt) mirrors the Claude path and has been verified
