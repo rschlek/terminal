@@ -982,7 +982,10 @@ tty_size() {
 }
 # draw <line>...: paint the lines from the region's top row, cursor back to that top row.
 draw() {
-  local n=$# i=0 l w=$((TTY_W - 1)) out=""
+  local n=$# i=0 l w out=""
+  # Measured at every draw: a terminal can change its size without telling the menu, for
+  # example when it leaves a full-screen program and gets its own margins back.
+  tty_size; w=$((TTY_W - 1))
   for l in "$@"; do
     i=$((i + 1))
     l="${l:0:$w}"
@@ -1062,17 +1065,27 @@ MODE_KEY_HOME=""; MODE_KEY_PICK=""
 # RUN_NAMES, what a filter looks at: the session's name and its folder's.
 RUN_IDS=(); RUN_ROWS=(); RUN_NAMES=()
 load_running() {
-  local line id name state agent folder
+  local line id name state agent folder title host
   RUN_IDS=(); RUN_ROWS=(); RUN_NAMES=()
   [ "$HAVE_TMUX" = 1 ] || return 0
+  host="$(hostname 2>/dev/null)"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     id="${line%%	*}"; line="${line#*	}"; name="${line%%	*}"; line="${line#*	}"
     state="${line%%	*}"; line="${line#*	}"; agent="${line%%	*}"; folder="${line#*	}"
     RUN_IDS+=("$id")
-    RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")")")
+    # The title the agent gave its terminal says what the chat is about; tmux's default title is
+    # the host name, which says nothing. A leading status mark (one symbol and a space) is cut.
+    title="$(tmux_cmd list-panes -t "$id:" -F '#{pane_title}' 2>/dev/null | head -n 1)"
+    case "$title" in [!A-Za-z0-9]*' '*) title="${title#* }" ;; esac
+    if [ -z "$title" ] || [ "$title" = "$host" ] || [ "$title" = "${host%%.*}" ]; then title=""; fi
+    if [ -n "$title" ]; then
+      RUN_ROWS+=("$(printf '%-24s %-9s %-8s %-16s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")" "$title")")
+    else
+      RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")")")
+    fi
     folder="${folder%/}"; [ "$folder" != "${HOME%/}" ] || folder=""
-    RUN_NAMES+=("$name ${folder##*/}")
+    RUN_NAMES+=("$name ${folder##*/} $title")
   done <<EOF
 $(running_chats)
 EOF
@@ -1187,16 +1200,28 @@ NEW_PROJECT_LABEL="+ new project"
 # load_projects: the project rows, for the project view and the projects layout's list: sets its
 # caller's names, paths and texts (each row as shown).
 load_projects() {
-  local line rest text
+  local line rest text rows first="" mixed=0 seen=0
   names=(); paths=(); texts=()
+  # The scope column is drawn only when the projects differ in scope: a column that says the
+  # same thing on every row tells nothing.
+  rows="$(list_projects "$ROOT")"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    rest="${line#*	}"; rest="${rest#*	}"; rest="${rest%%	*}"
+    if [ "$seen" = 0 ]; then first="$rest"; seen=1
+    elif [ "$rest" != "$first" ]; then mixed=1; break; fi
+  done <<EOF
+$rows
+EOF
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     names+=("${line%%	*}"); rest="${line#*	}"
     paths+=("${rest%%	*}"); rest="${rest#*	}"
-    printf -v text '%-24s %-10s %s' "${line%%	*}" "${rest%%	*}" "${rest#*	}"
+    if [ "$mixed" = 1 ]; then printf -v text '%-24s %-10s %s' "${line%%	*}" "${rest%%	*}" "${rest#*	}"
+    else printf -v text '%-24s %s' "${line%%	*}" "${rest#*	}"; fi
     texts+=("$text")
   done <<EOF
-$(list_projects "$ROOT")
+$rows
 EOF
 }
 
@@ -1658,7 +1683,7 @@ EOF
   while :; do
     pick_launch || true
     [ "$MENU_LEFT" = 0 ] || return 0
-    REGION=0; LOADED_MODE="-"; tty_size
+    REGION=0; LOADED_MODE="-"; sleep 0.3 2>/dev/null; tty_size; printf '\r\033[J' >&3
   done
 }
 
