@@ -52,6 +52,15 @@ home folder itself, so chats started there ask for it on every launch. Unset,
 the menu uses the home folder as before.
 Setup never rewrites an existing config, so add these by hand.
 
+A top-level `layout: projects` (the default is `classic`, the Home, Resume,
+Project... screen) makes the home screen one list the user filters by typing:
+the home folder (or `home_folder`) first, then every project. Picking one opens
+that folder's screen: **New chat**, then its past chats, newest first; for an
+agent without the session list, **New chat** and **Resume**. It works with
+either `host`; the Windows menu ignores the line, and a config that exists gets
+it by hand. Chats started outside the home folder and the projects are not in it
+(`classic` has them under Resume).
+
 An agent block may also list modes (`mode: <name>` lines, with
 `<name>.new`, `<name>.resume`, `<name>.sessions` and so on overriding the
 block's lines for that mode) to launch the same CLI against another backend or

@@ -4,8 +4,9 @@
 # project listing (project.yaml fields, sort order, recent.tsv), scripted menu sessions
 # (keys from a file through AGENT_MENU_TTY_IN), the restore at a fresh Warp start
 # (restore-open.sh, against an injected process table and a stub link opener), the setup
-# script, and `host: tmux` (the host line, Warp's output unchanged, session names, the running
-# chats, and the menu end to end on private tmux servers, skipped where tmux is missing).
+# script, `host: tmux` (the host line, Warp's output unchanged, session names, the running
+# chats, and the menu end to end on private tmux servers, skipped where tmux is missing), and
+# `layout: projects` (the layout line, the classic screens unchanged, the list, a folder's screen).
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR, WARP_SETTINGS_FILE,
 # CODEX_HOME and HOME point into it, so no real config, tab config, settings file or Warp tab
@@ -885,6 +886,177 @@ check tmux-running-scrolls "yes|yes|no|23" "$(plain_screen | grep -q '^ > chat-1
 stubbed session_raw claude "$ESC" > /dev/null 2>&1
 check tmux-running-none-no-section "$(printf '%s\n' "$want_screen" | sed -e $'s/\033\\[[0-9?]*[A-Za-z]//g' -e $'s/\r//g' | head -7)" "$(plain_screen | head -7)"
 
+# --- 7b. The layout line: what the home screen is. Missing, `classic` or a value the menu does
+# not know is the menu as it was.
+layout_config() { host_config "layout: projects${1:+$'\n'$1}"; }
+# frame <text>: the last screen drawn that holds the text, without control sequences and the
+# spaces at the ends of its lines.
+frame() {
+  local all part found="" end=$'A\r'
+  all="$(cat "$work/screen")"
+  while [[ "$all" == *"$end"* ]]; do
+    part="${all%%"$end"*}"; all="${all#*"$end"}"
+    [[ "$part" == *"$1"* ]] && found="$part"
+  done
+  printf '%s\n' "$found" | sed -e $'s/\033\\[[0-9?]*[A-Za-z]\\{0,1\\}//g' -e $'s/\r//g' -e 's/ *$//'
+}
+host_config; check layout-missing "classic" "$(menu_layout 2>&1)"
+for v in "classic|classic" "projects|projects" '"projects"|projects' "'projects'|projects" "projects   |projects" "|classic"; do
+  host_config "layout: ${v%|*}"; check "layout-value <${v%|*}>" "${v##*|}|$root" "$(menu_layout 2>&1)|$(projects_root)"
+done
+host_config "layout: grid"
+check layout-unknown "classic|agent-menu: layout 'grid' is not one the menu knows (use classic or projects); using classic" "$(menu_layout 2>"$work/layout-err")|$(cat "$work/layout-err")"
+session_raw claude "$ENTER" > /dev/null 2>"$work/layout-err"
+check layout-unknown-said-once "1" "$(grep -c "layout 'grid'" "$work/layout-err")"
+for v in classic grid; do
+  host_config "layout: $v"
+  check "layout-$v-same-launch" "$want_home" "$(session_raw claude "$ENTER" 2>/dev/null)"
+  check "layout-$v-same-screen" "$want_screen" "$(cat "$work/screen")"
+done
+
+# The list: the home folder first and set apart, then the project view's folders in its order.
+rm -f "$(recent_file)"
+in_order() { bash "$scripts/agent-menu.sh" --entries | sed -e "s|$root/||" -e "s|$HOME|~|" -e 's/	/ /' | paste -sd, -; }
+layout_config
+check layout-entries "home ~,project alpha,project Beta,project delta,project gamma" "$(in_order)"
+layout_config "start_in: projects_root"
+check layout-entries-start-in-ignored "home ~,project alpha,project Beta,project delta,project gamma" "$(in_order)"
+layout_config
+save_recent "$root/gamma"
+check layout-entries-recent-first "home ~,project gamma,project alpha,project Beta,project delta" "$(in_order)"
+session claude "$ESC" > /dev/null
+check layout-list-screen " claude
+
+ > Home (default)           chats in $HOME
+
+   gamma                    work       The gamma project
+   alpha                               Folded alpha.
+   Beta
+   delta
+
+ filter: _
+ type to filter   Up/Down move   Enter select   Esc cancel" "$(frame Home | cut -c1-200)"
+check layout-escape "" "$(session claude "$ESC")"
+# Enter twice is a fresh chat in the home folder, as Enter alone is in the classic layout.
+check layout-home-new "cd -- '$HOME' && claude --fixture-flag" "$(session claude "$ENTER$ENTER")"
+check layout-home-not-recorded "$root/gamma" "$(cut -f2 "$(recent_file)")"
+check layout-project-new "cd -- '$root/Beta' && claude --fixture-flag" "$(session claude "$DOWN$DOWN$DOWN$ENTER$ENTER")"
+check layout-project-recorded "$root/Beta" "$(head -1 "$(recent_file)" | cut -f2)"
+check layout-filter "cd -- '$root/delta' && claude --fixture-flag" "$(session claude "DEL$ENTER$ENTER")"
+check layout-filter-hides-the-rest " claude
+
+ > delta" "$(frame 'filter: DEL_' | head -3)"
+session claude "home" > /dev/null
+check layout-filter-finds-home "yes|no" "$(frame 'filter: home_' | grep -q '^ > Home (default)' && echo yes || echo no)|$(frame 'filter: home_' | grep -q alpha && echo yes || echo no)"
+check layout-filter-no-match "|yes" "$(session claude "zzz$ENTER")|$(frame 'filter: zzz_' | grep -q '^   no match$' && echo yes || echo no)"
+# home_folder: the entry's folder, found by its name too, made only when a chat starts there.
+hub="$work/layout-hub"
+layout_config "home_folder: $hub"
+check layout-home-folder "home $hub|no" "$(in_order | cut -d, -f1)|$(session claude "$ENTER$ESC$ESC"; [ -e "$hub" ] && echo yes || echo no)"
+check layout-home-folder-created "cd -- '$hub' && claude --fixture-flag|yes" "$(session claude "layout-h$ENTER$ENTER")|$([ -d "$hub" ] && echo yes || echo no)"
+# No projects root: the home folder still works and the list says what to set.
+printf 'layout: projects\nclaude:\n  new: claude {args}\n' > "$AGENT_MENU_DIR/agents.yaml"
+check layout-no-projects-root "cd -- '$HOME' && claude|yes" "$(session claude "$ENTER$ENTER")|$(frame 'chats in' | grep -q '^   no projects root - set projects_root in ' && echo yes || echo no)"
+
+# A folder's screen: New chat, then the chats started there, newest first. A project's include
+# those started below it, not those of a folder whose name starts the same; the home folder's are
+# only its own.
+layout_config; rm -f "$(recent_file)"
+mkdir -p "$root/alpha/sub" "$root/alpha-two" "$root/no-chats" "$HOME/below"
+sess f-alpha-sub s-sub 202601010830 "$(uline "$root/alpha/sub" '"in the subfolder"' feature/y)"
+sess f-alpha-two s-two 202601010840 "$(uline "$root/alpha-two" '"in alpha-two"')"
+sess f-home s-home 202601010100 "$(uline "$HOME" '"in the home folder"')"
+sess f-home-sub s-home-sub 202601010200 "$(uline "$HOME/below" '"below the home folder"')"
+no_age() { sed -E 's/ +[0-9]+[mhdw]  /  AGE  /; s/ +[0-9]+[mhdw]$/  AGE/'; }
+session claude "alpha$ENTER" > /dev/null
+check layout-folder-screen " claude  -  alpha                   $root/alpha
+
+ > New chat
+   Second title  AGE  feature/x
+   in the subfolder  AGE  in sub  feature/y
+   ${long:0:57}...  AGE
+   say \"hi\" \\ tab end  AGE" "$(frame 'New chat' | head -7 | no_age)"
+check layout-folder-hints " filter: _
+ type to filter   Up/Down move   Enter select   Tab another folder   Esc back" "$(frame 'New chat' | tail -2)"
+check layout-folder-resume "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai|$root/alpha" "$(session claude "alpha$ENTER$DOWN$ENTER")|$(head -1 "$(recent_file)" | cut -f2)"
+check layout-folder-resume-below "cd -- '$root/alpha/sub' && claude --fixture-flag --resume s-sub" "$(session claude "alpha$ENTER$DOWN$DOWN$ENTER")"
+check layout-folder-filter "cd -- '$root/alpha' && claude --fixture-flag --resume s-escape" "$(session claude "alpha${ENTER}HI$ENTER")"
+check layout-folder-filter-keeps-new "cd -- '$root/alpha' && claude --fixture-flag" "$(session claude "alpha${ENTER}zzz$ENTER")"
+check layout-folder-up-to-new "cd -- '$root/alpha' && claude --fixture-flag" "$(session claude "alpha$ENTER$DOWN$DOWN$UP$UP$UP$ENTER")"
+session claude "$ENTER" > /dev/null
+check layout-home-chats " > New chat
+   in the home folder  AGE" "$(frame 'New chat' | sed -n '3,5p' | no_age)"
+check layout-folder-no-chats "cd -- '$root/no-chats' && claude --fixture-flag|yes" "$(session claude "no-ch$ENTER$DOWN$ENTER")|$(frame 'New chat' | grep -q '^   no past chats here$' && echo yes || echo no)"
+# Tab reopens the chat in another folder, which is not a project opened.
+save_recent "$root/delta"
+check layout-folder-tab "cd -- '$root/gamma' && claude --fixture-flag --resume s-ai|$root/delta" "$(session claude "alpha$ENTER$DOWN${TAB}gam$ENTER")|$(head -1 "$(recent_file)" | cut -f2)"
+# The newest chats of a folder are found however many newer ones other folders have.
+MENU_HOME="$HOME"
+check layout-folder-cap "s-multi|s-ai,s-sub" "$(list_sessions 1 "" "$root/delta" | cut -f1)|$(list_sessions 2 "" "$root/alpha" | cut -f1 | paste -sd, -)"
+# A projects root reached through a symbolic link: a chat records the real path.
+ln -s "$root" "$work/linked-root" 2>/dev/null
+if [ -L "$work/linked-root" ]; then check layout-folder-linked "s-noai" "$(list_sessions 40 "" "$work/linked-root/gamma" | cut -f1)"; fi
+MENU_HOME=""
+# Esc goes back to the list as it was left, and from there out.
+check layout-folder-escape "" "$(session claude "gam$ENTER$ESC")"
+check layout-folder-escape-to-list "yes" "$(frame 'filter: gam_' | grep -q '^ > gamma ' && echo yes || echo no)"
+# A chat open in another tab is marked and asked about, as in Resume.
+export AGENT_MENU_PROCESS_SNAPSHOT="$work/snapshot.tsv"
+ocrec "$AGENT_MENU_DIR/open-chats" s-ai 9101 2026-11-29T10:00:00.000Z 2026-11-29T10:00:01.000Z
+check layout-folder-open-asks "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai|yes" "$(session claude "alpha$ENTER$DOWN${ENTER}y")|$(frame '(open) Second title' | grep -qF 'this chat is open in another tab' && echo yes || echo no)"
+rm -rf "$AGENT_MENU_DIR/open-chats"; unset AGENT_MENU_PROCESS_SNAPSHOT
+
+# Without a session list: New chat and Resume, the resume line in that folder.
+printf 'codex:\n  args: --fixture-flag\n  new: codex {args}\n  resume: codex resume {args}\n  resume_all: codex resume --all {args}\n' >> "$AGENT_MENU_DIR/agents.yaml"
+session codex "gam$ENTER" > /dev/null
+check layout-no-list-screen " codex  -  gamma                    $root/gamma
+
+ > New chat
+   Resume" "$(frame 'New chat' | head -4)"
+check layout-no-list-hints " Up/Down move   Enter select   Esc back" "$(frame 'New chat' | tail -1)"
+check layout-no-list-new "cd -- '$root/gamma' && codex --fixture-flag" "$(session codex "gam$ENTER$ENTER")"
+check layout-no-list-resume "cd -- '$root/gamma' && codex resume --fixture-flag" "$(session codex "gam$ENTER$DOWN$ENTER")"
+check layout-no-list-resume-home "cd -- '$HOME' && codex resume --fixture-flag" "$(session codex "$ENTER${DOWN}x$ENTER")"
+awk '{ print } $0 == "claude:" { print "  session_list: off" }' "$AGENT_MENU_DIR/agents.yaml" > "$work/layout-off" && cp "$work/layout-off" "$AGENT_MENU_DIR/agents.yaml"
+check layout-list-off "cd -- '$root/alpha' && claude --fixture-flag --resume" "$(session claude "alpha$ENTER$DOWN$ENTER")"
+
+# The new-project row above the projects, never filtered out; Shift+M cycles the mode in both
+# screens, and a folder's chats follow it.
+layout_config; rm -f "$(recent_file)"
+printf 'mc:\n  args: --fixture-flag\n  new: mc {args}\n  resume: mc {args} --resume\n  new_project: mc {args} "Create."\n  session_list: claude\n  mode: First\n  mode: other\n  other.new: alt-launch\n  other.resume: alt-launch --resume\n  other.sessions: %s\n  mode: plain\n  plain.session_list: off\n' "$alt_store" >> "$AGENT_MENU_DIR/agents.yaml"
+session mc "$ESC" > /dev/null
+check layout-new-project-row " mode  [First]| other | plain     (Shift+M: next mode)| mc|| > Home (default)           chats in $HOME||   + new project|   alpha                               Folded alpha." "$(frame Home | head -7 | paste -sd'|' -)"
+check layout-new-project "cd -- '$root' && mc --fixture-flag \"Create.\"|no" "$(session mc "$DOWN$ENTER")|$([ -e "$(recent_file)" ] && echo yes || echo no)"
+check layout-new-project-survives-filter "cd -- '$root' && mc --fixture-flag \"Create.\"" "$(session mc "zzz$ENTER")"
+check layout-filter-before-new-project "cd -- '$root/gamma' && mc --fixture-flag" "$(session mc "gamm$ENTER$ENTER")"
+check layout-mode-in-list "cd -- '$root/gamma' && alt-launch|other" "$(session mc "gamM$ENTER$ENTER")|$(selected_mode mc)"
+check layout-mode-store "cd -- '$root/gamma' && alt-launch --resume s-alt" "$(session mc "gam$ENTER$DOWN$ENTER")"
+check layout-mode-in-folder "cd -- '$root/gamma' && mc --fixture-flag --resume|plain" "$(session mc "gam${ENTER}M$DOWN$ENTER")|$(selected_mode mc)"
+rm -f "$(mode_file)"
+
+# With `host: tmux` the running chats come first and are filtered with the rest.
+layout_config "host: tmux"
+printf '1\t300\t$3\tgamma\tattached\tcodex\t%s\n1\t100\t$1\talpha\tdetached\tclaude\t%s\n' "$root/gamma" "$root/alpha" > "$work/stub.sessions"
+stubbed session_raw claude "$ESC" > /dev/null 2>&1
+check layout-running-first " claude
+
+ Running chats
+ > gamma                    attached  codex    gamma
+   alpha                    detached  claude   alpha
+
+   Home (default)           chats in $HOME
+
+   gamma                    work       The gamma project" "$(frame Home | head -9)"
+: > "$work/stub.log"
+check layout-running-pick "|yes" "$(TMUX=x,1,0 TMUX_PANE=%7 stubbed session_raw claude "alph$ENTER" 2>&1)|$(grep -qF 'switch-client -c client-1 -t $1' "$work/stub.log" && echo yes || echo no)"
+check layout-running-filtered " Running chats| > alpha                    detached  claude   alpha||   alpha                               Folded alpha.|   alpha-two" "$(frame 'filter: alph_' | sed -n '3,7p' | paste -sd'|' -)"
+# Many chats: the list scrolls, the home folder stays in view, and no screen is taller than the terminal.
+for i in $(seq 1 20); do printf '1\t%s\t$%s\tchat-%s\tdetached\tclaude\t/x\n' "$((500 - i))" "$i" "$i"; done > "$work/stub.sessions"
+stubbed session_raw claude "$(printf "$DOWN%.0s" $(seq 1 14))$ESC" > /dev/null 2>&1
+check layout-running-scrolls "yes|yes|yes|24" "$(frame '> chat-15 ' | grep -q '^ > chat-15 ' && echo yes || echo no)|$(frame '> chat-15 ' | grep -q ' more, Up/Down scrolls' && echo yes || echo no)|$(frame '> chat-15 ' | grep -q '^   Home (default)' && echo yes || echo no)|$(frame '> chat-15 ' | wc -l | tr -d ' ')"
+: > "$work/stub.sessions"
+rm -rf "$root/alpha/sub" "$root/alpha-two" "$root/no-chats" "$HOME/below" "$P/f-alpha-sub" "$P/f-alpha-two" "$P/f-home" "$P/f-home-sub"
+
 # --- 8. The menu with `host: tmux` end to end, on two private tmux servers (-L, sockets in the
 # temp folder): the menu's chats run on the inner one, and the outer one is the terminal the
 # menu is used in. No other tmux server is reached. The inner server's tmux.conf sets the options
@@ -973,6 +1145,23 @@ else
   step attached_to gamma,unrelated; outer send-keys -t other x
   keys quit Enter
   check e2e-inside-end-back-to-menu "yes|yes" "$(within attached_to hub,unrelated)|$(within screen_has '> my-app-S ')"
+
+  # The projects layout: a chat started from a folder's screen, detached, first in the list, and
+  # gone from it once it ends; the selection moves on to the chat in its place.
+  { echo "layout: projects"; cat "$AGENT_MENU_DIR/agents.yaml"; } > "$work/layout.yaml" && cp "$work/layout.yaml" "$AGENT_MENU_DIR/agents.yaml"
+  terminal "$work/e2e:$PATH" "$menu_run claude > '$work/menu.out'"
+  step screen_has 'Home (default)'; keys -l delt; step screen_has 'filter: delt_'; keys Enter
+  step screen_has 'New chat'
+  check e2e-layout-folder "yes|yes" "$(within screen_has 'multi first')|$(screen_lacks 'Second title' && echo yes || echo no)"
+  keys Enter
+  check e2e-layout-chat "yes|$root/delta" "$(within attached_to delta,unrelated)|$(step screen_has 'STUB CHAT --fixture-flag'; head -1 "$work/chat.ran")"
+  keys C-b d
+  check e2e-layout-running-first "yes|yes" "$(within screen_has '> delta                    detached  claude   delta')|$(screen_has 'Home (default)' && echo yes || echo no)"
+  inner kill-session -t '=delta'
+  check e2e-layout-list-refreshes "yes|yes" "$(within screen_lacks 'delta                    detached')|$(within screen_has '> my-app-S ')"
+  keys Escape
+  check e2e-layout-escape-leaves "yes" "$(within screen_has 'LEFT 0 <>')"
+  grep -v '^layout:' "$work/layout.yaml" > "$AGENT_MENU_DIR/agents.yaml"
 
   # Without tmux: one line says so, and the chat runs in the menu's own terminal.
   for t in bash cat cut date dirname grep head mkdir mv paste ps sed sort stat stty tail tr tty awk; do

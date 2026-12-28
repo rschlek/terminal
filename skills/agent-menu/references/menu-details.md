@@ -187,7 +187,12 @@ Flat on purpose, so both scripts read it line by line with no YAML library:
   `tmux` (see Chats in tmux, below). Missing or empty is `warp`; for any other
   value the menu prints one line naming it and uses `warp`. The Windows menu
   ignores the key: `tmux` is not supported on Windows.
-- `start_in` (optional, top level): `home` (the default) or `projects_root`,
+- `layout` (optional, top level): the home screen, `classic` (the default:
+  Home, Resume, Project...) or `projects` (one list of folders; see The projects
+  layout, below). Missing or empty is `classic`; for any other value the menu
+  prints one line naming it and uses `classic`. The Windows menu ignores the key
+  and always shows the classic screen.
+- `start_in` (optional, top level; no effect with `layout: projects`): `home` (the default) or `projects_root`,
   which adds a **Projects root** entry last on the home screen and opens
   **Resume** in the projects root (see the menu below).
 - `home_folder` (optional, top level): the folder the menu treats as home for
@@ -273,7 +278,8 @@ ignores `new_project`.
 
 ## The menu
 
-The tab config runs the menu with one argument, the agent's block name.
+The tab config runs the menu with one argument, the agent's block name. This is
+the classic layout; the projects layout, below, has another home screen.
 
 - Home screen (Up/Down, Enter; Esc leaves a plain prompt), in this order:
   **Home** runs `new` in the home folder (`home_folder` when set) and is
@@ -310,6 +316,49 @@ The tab config runs the menu with one argument, the agent's block name.
   so and names the key to set; the other entries still work.
 - The launch changes the tab's own shell to the folder, then runs the line, so
   when the agent exits the user is at a prompt in that folder.
+
+### The projects layout
+
+With `layout: projects` the bash menu's home screen is one list, with no Home,
+Resume or Project... step in between:
+
+- With `host: tmux`, the running chats, while there are any, as described under
+  Chats in tmux.
+- **Home (default)**: the home folder (`home_folder` when set), with a blank
+  line after it.
+- `+ new project`, when the agent's block (or mode) has a `new_project` line and
+  the projects root exists. As in the project view it runs in `projects_root`,
+  records nothing, and is never filtered out.
+- The project view's folders, in the project view's order.
+
+The top row is selected when the menu opens. Typing filters the list by name,
+ignoring case, as in the project view: a project by its folder's name, a running
+chat by its session's name or its folder's, the home entry by `Home` or, with
+`home_folder` set, that folder's name. Letters are filter text, so **Shift+M**
+cycles the modes here. Esc leaves the menu. `start_in` has no effect, and
+without a projects root the list holds the home entry and says what to set.
+
+Enter on the home entry or a project opens that folder's screen:
+
+- **New chat**, selected first, runs `new` there.
+- Then the folder's past chats, newest first, from the session list's store and
+  with its rules (below): at most 40, filtered by typing, `(open)` chats marked
+  and asked about, **Enter** reopening a chat in the folder it was started in
+  and **Tab** in another one. `New chat` is never filtered out. A project has the
+  chats started in its folder or anywhere below it, a row saying `in <folder>`
+  for one started below; the home entry has only the chats started in that
+  folder itself, since the projects may lie below it.
+- When the session list is `off` for the block or the mode there are two rows,
+  **New chat** and **Resume**, which runs the `resume` line (not `resume_all`)
+  in that folder, as Tab and Enter do in the project view.
+- **Shift+M** cycles the modes and reads the new mode's chats. **Esc** goes back
+  to the list as it was left.
+
+A project counts as opened, for the order of the list, when a chat is started or
+reopened from its screen, except with Tab. Chats started anywhere else (in the
+projects root itself, as `+ new project` does, or in a folder outside it) are
+not in this layout; the classic layout's Resume lists them, and so does the
+agent's own resume command.
 
 ### The session list
 
@@ -397,7 +446,8 @@ Non-interactive modes, for checking a config edit:
 `agent-menu.ps1 [<agent>] -List` (with an agent whose block has `new_project`,
 the pinned row comes first), `agent-menu.ps1 <agent> -Entries` (the home
 screen's entries in order, `<key><TAB><folder>`; the `resume` row's folder is
-where Resume opens), `agent-menu.ps1 <agent> -Sessions` (the session list,
+where Resume opens; in bash, with `layout: projects`, `home` and then one
+`project` row per folder), `agent-menu.ps1 <agent> -Sessions` (the session list,
 `<id><TAB><folder><TAB><branch><TAB><title>`, with `(open) ` before the title
 of a chat open in another tab, empty when the list is off),
 `agent-menu.ps1 <agent> -Modes` (the agent's modes in order,
@@ -875,6 +925,12 @@ temp folder; one is the terminal, the other holds the chats, under a `tmux.conf`
 that works against the menu): a chat started, detached, picked again and ended,
 a second one in the same folder, a past chat, a launch that fails, the menu
 inside tmux, and a `PATH` without tmux. No real agent CLI is run.
+For `layout` it checks each value, that the launch and the screen of `classic` or
+an unknown value are those of a missing key, and for `projects` the list's
+contents and order, its filter, a folder's screen (past chats, chats started
+below the folder, no chats, the session list off, Esc, Tab, an `(open)` chat),
+the `+ new project` row, the modes, the running chats, and, in the end to end
+part, a chat started from a folder's screen and detached.
 
 `tests/test-setup.ps1` and `tests/test-setup.sh` cover the settings files
 setup changes, with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `WARP_SETTINGS_FILE`,

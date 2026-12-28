@@ -21,7 +21,8 @@
 #   agent-menu.sh --list [<agent>]           print the project rows: name TAB path TAB scope TAB summary
 #                                            (with an agent whose block has new_project, the
 #                                            pinned `+ new project` row comes first)
-#   agent-menu.sh --entries                  print the home screen's entries: key TAB folder
+#   agent-menu.sh --entries                  print the home screen's entries: key TAB folder (with
+#                                            `layout: projects`, home and then each project)
 #   agent-menu.sh --running                  print the running chats of `host: tmux`: session TAB
 #                                            attached|detached TAB agent TAB folder
 #   agent-menu.sh --sessions <agent>         print the session list: id TAB folder TAB branch TAB title,
@@ -46,6 +47,11 @@
 # open-chat record plus a live process check) is marked "(open)"; the list starts on the newest
 # chat that is not, and Enter or Tab on an open one asks first: y opens a second copy, any
 # other key goes back.
+#
+# `layout: projects` (top level; default `classic`, the screens above) makes the home screen one
+# list with one filter: the running chats of `host: tmux`, the home folder, then the project
+# view's folders. Picking a folder opens its own screen: New chat, then the chats started there,
+# newest first (without a session list: New chat and Resume). Esc there goes back to the list.
 #
 # Restore at a fresh Warp start: the first interactive start in a Warp instance other than the
 # one stored at the last restore reopens the chats that were open when the last Warp closed
@@ -283,17 +289,38 @@ menu_host() {
   esac
 }
 
+# menu_layout: what the home screen is, from the optional top-level layout - `classic` (the
+# default: Home, Resume, Project...) or `projects` (one list: the home folder, then every
+# project). Any other value is refused with a message on stderr, and is `classic`.
+menu_layout() {
+  local v
+  v="$(cfg_get "" layout)" || v=""
+  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+  case "$v" in
+    ''|classic) printf 'classic\n' ;;
+    projects) printf 'projects\n' ;;
+    *) echo "agent-menu: layout '$v' is not one the menu knows (use classic or projects); using classic" >&2
+      printf 'classic\n' ;;
+  esac
+}
+
 # home_entries: the home screen's entries in order, one `key TAB folder` line each.
 # Without `start_in: projects_root` the menu is home, resume, project, with resume in the
 # menu's home folder (menu_home: home_folder when set, else $HOME). With the key set and an
 # existing projects root it is home, resume, project, root (a fresh session in the projects
 # root), and resume opens in the projects root too, where those sessions were started. Home
 # runs in the menu's home folder either way, and comes first, so it is the one selected when
-# the menu opens.
+# the menu opens. With `layout: projects` it is home, then one `project` line per folder in the
+# projects root, whatever start_in says.
 home_entries() {
-  local root start home_dir
+  local root start home_dir line
   root="$(projects_root)"
   home_dir="${MENU_HOME:-$(menu_home)}"
+  if [ "${MENU_LAYOUT:-$(menu_layout)}" = projects ]; then
+    printf 'home\t%s\n' "$home_dir"
+    list_projects "$root" | while IFS= read -r line; do line="${line#*	}"; printf 'project\t%s\n' "${line%%	*}"; done
+    return 0
+  fi
   start="$(cfg_get "" start_in)" || start=""
   if [ "$start" = projects_root ] && [ -n "$root" ] && [ -d "$root" ]; then
     printf 'home\t%s\nresume\t%s\nproject\t%s\nroot\t%s\n' "$home_dir" "$root" "$root" "$root"
@@ -579,17 +606,58 @@ read_session() {
   return 0
 }
 
-# list_sessions [<max>] [<store>]: the session list of a store (default: Claude Code's), newest first by file time, at most max (40) rows:
+# folder_part <cwd> <folder> <the folder's real path>: for a chat started in cwd, exit 0 when it
+# is one of that folder's, with REPLY = where below the folder it started ('' for the folder
+# itself). A project has the chats started anywhere in it; the menu's home folder only those
+# started right there, since every other folder may lie below it. The real path is there because
+# a chat records its folder with symbolic links resolved.
+folder_part() {
+  local d
+  for d in "$2" "$3"; do
+    path_under "$1" "$d" || continue
+    d="${d%/}"; REPLY="${1:${#d}}"; REPLY="${REPLY#/}"; REPLY="${REPLY%/}"
+    [ -z "$REPLY" ] || [ "$2" != "$MENU_HOME" ] || continue
+    return 0
+  done
+  return 1
+}
+real_folder() { (cd -- "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"; }
+
+# files_naming <folder> <its real path> <file>...: the session files whose first 40 lines name
+# the folder, or a path that starts with it, as a chat's folder. One awk over all the files, so
+# that a folder with few chats does not cost a read_session for every chat in the store; which
+# of them are the folder's is for folder_part to say. (An awk without nextfile takes it for a
+# variable and reads each file to its end.)
+files_naming() {
+  local a="${1%/}" b="${2%/}"
+  shift 2
+  a="${a//\\/\\\\}"; a="${a//\"/\\\"}"; b="${b//\\/\\\\}"; b="${b//\"/\\\"}"
+  NAMED_A='"cwd":"'"$a" NAMED_B='"cwd":"'"$b" LC_ALL=C awk '
+    FNR == 1 { hit = 0 }
+    FNR > 40 || hit { nextfile; next }
+    index($0, ENVIRON["NAMED_A"]) || index($0, ENVIRON["NAMED_B"]) { print FILENAME; hit = 1 }' "$@" 2>/dev/null
+}
+
+# list_sessions [<max>] [<store>] [<folder>]: the session list of a store (default: Claude Code's), newest first by file time, at most max (40) rows,
+# with a folder only that folder's chats (folder_part):
 # `id TAB cwd TAB branch TAB mtime TAB title`. Only <projects>/<folder>/<id>.jsonl files
 # count (subfolders, where subagent transcripts live, are never entered). A file is left
 # out when it has no user message, no working folder, a folder that no longer exists, or
 # a throwaway folder.
 list_sessions() {
-  local max="${1:-40}" dir="${2:-}" files=() f line mt size path id kept=0
+  local max="${1:-40}" dir="${2:-}" folder="${3:-}" real="" files=() f line mt size path id kept=0
   [ -n "$dir" ] || dir="$(claude_projects_dir)"
   [ -d "$dir" ] || return 0
   for f in "$dir"/*/*.jsonl; do [ -f "$f" ] && files+=("$f"); done
   [ "${#files[@]}" -gt 0 ] || return 0
+  if [ -n "$folder" ]; then
+    real="$(real_folder "$folder")"; line="$(files_naming "$folder" "$real" "${files[@]}")"
+    [ -n "$line" ] || return 0
+    files=()
+    while IFS= read -r f; do files+=("$f"); done <<EOF
+$line
+EOF
+  fi
   while IFS= read -r line; do
     [ "$kept" -lt "$max" ] || break
     mt="${line%%	*}"; line="${line#*	}"; size="${line%%	*}"; path="${line#*	}"
@@ -599,6 +667,7 @@ list_sessions() {
     [ "$RS_USER" = 1 ] || continue
     skipped_folder "$RS_CWD" && continue
     [ -d "$RS_CWD" ] || continue
+    [ -z "$folder" ] || folder_part "$RS_CWD" "$folder" "$real" || continue
     printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$RS_CWD" "$RS_BRANCH" "$mt" "$RS_TITLE"
     kept=$((kept + 1))
   done <<EOF
@@ -989,21 +1058,51 @@ with_mode_row() {
 }
 MODE_KEY_HOME=""; MODE_KEY_PICK=""
 
-# load_running: RUN_IDS and RUN_ROWS, the home screen's running chats (`host: tmux` only).
-RUN_IDS=(); RUN_ROWS=()
+# load_running: RUN_IDS and RUN_ROWS, the home screen's running chats (`host: tmux` only), and
+# RUN_NAMES, what a filter looks at: the session's name and its folder's.
+RUN_IDS=(); RUN_ROWS=(); RUN_NAMES=()
 load_running() {
-  local line id name state agent
-  RUN_IDS=(); RUN_ROWS=()
+  local line id name state agent folder
+  RUN_IDS=(); RUN_ROWS=(); RUN_NAMES=()
   [ "$HAVE_TMUX" = 1 ] || return 0
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     id="${line%%	*}"; line="${line#*	}"; name="${line%%	*}"; line="${line#*	}"
-    state="${line%%	*}"; line="${line#*	}"; agent="${line%%	*}"
+    state="${line%%	*}"; line="${line#*	}"; agent="${line%%	*}"; folder="${line#*	}"
     RUN_IDS+=("$id")
-    RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$(session_folder "${line#*	}" "$ROOT")")")
+    RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")")")
+    folder="${folder%/}"; [ "$folder" != "${HOME%/}" ] || folder=""
+    RUN_NAMES+=("$name ${folder##*/}")
   done <<EOF
 $(running_chats)
 EOF
+}
+
+# running_section <selected, or -1> <rows that fit> <row>...: adds the Running chats list to its
+# caller's rows, scrolled by its caller's offset so that the selected row shows; nothing when
+# there are no rows.
+running_section() {
+  local run="$1" vis="$2" nrun i=0 text
+  shift 2; nrun=$#
+  [ "$nrun" -gt 0 ] || return 0
+  [ "$run" -ge $((offset + vis)) ] && offset=$((run - vis + 1))
+  [ "$run" -ge 0 ] && [ "$run" -lt "$offset" ] && offset=$run
+  [ "$offset" -gt 0 ] && [ $((offset + vis)) -gt "$nrun" ] && offset=$((nrun > vis ? nrun - vis : 0))
+  rows+=(" Running chats")
+  for text in "$@"; do
+    if [ "$i" -ge "$offset" ] && [ "$i" -lt $((offset + vis)) ]; then
+      if [ "$i" = "$run" ]; then rows+=(" > $text"); else rows+=("   $text"); fi
+    fi
+    i=$((i + 1))
+  done
+  [ "$nrun" -gt "$vis" ] && rows+=("   $((nrun - vis)) more, Up/Down scrolls")
+  rows+=("")
+}
+
+# root_problem: why there are no projects to list; nothing when the projects root is there.
+root_problem() {
+  if [ -z "$ROOT" ]; then printf 'no projects root - set projects_root in %s\n' "$CONFIG"
+  elif [ ! -d "$ROOT" ]; then printf 'projects root %s not found - set projects_root in %s\n' "$ROOT" "$CONFIG"; fi
 }
 
 # home_menu: the home screen. Sets PICK to the entry picked, `chat` with PICK_CHAT for a
@@ -1011,9 +1110,8 @@ EOF
 # selected (run, -1 when an entry is); it is read again every two seconds without a key.
 home_menu() {
   local sel=0 i n text note note_p keys=() labels=() notes=() rows line run=-1 offset=0 nrun=0 vis=0 cur poll=""
-  note_p="pick a project, fresh session there (Tab there: resume)"
-  if [ -z "$ROOT" ]; then note_p="no projects root - set projects_root in $CONFIG"
-  elif [ ! -d "$ROOT" ]; then note_p="projects root $ROOT not found - set projects_root in $CONFIG"; fi
+  note_p="$(root_problem)"
+  [ -n "$note_p" ] || note_p="pick a project, fresh session there (Tab there: resume)"
   while IFS= read -r line; do
     keys+=("${line%%	*}")
     case "${line%%	*}" in
@@ -1034,17 +1132,7 @@ EOF
   fi
   while :; do
     rows=(" $AGENT" "")
-    if [ "$nrun" -gt 0 ]; then
-      [ "$run" -ge $((offset + vis)) ] && offset=$((run - vis + 1))
-      [ "$run" -ge 0 ] && [ "$run" -lt "$offset" ] && offset=$run
-      [ "$offset" -gt 0 ] && [ $((offset + vis)) -gt "$nrun" ] && offset=$((nrun > vis ? nrun - vis : 0))
-      rows+=(" Running chats")
-      for ((i = offset; i < nrun && i < offset + vis; i++)); do
-        if [ "$i" = "$run" ]; then rows+=(" > ${RUN_ROWS[$i]}"); else rows+=("   ${RUN_ROWS[$i]}"); fi
-      done
-      [ "$nrun" -gt "$vis" ] && rows+=("   $((nrun - vis)) more, Up/Down scrolls")
-      rows+=("")
-    fi
+    running_section "$run" "$vis" ${RUN_ROWS[@]+"${RUN_ROWS[@]}"}
     for ((i = 0; i < n; i++)); do
       note="${notes[$i]}"
       if [ "${keys[$i]}" = resume ]; then
@@ -1096,29 +1184,160 @@ has_new_project() {
 }
 NEW_PROJECT_LABEL="+ new project"
 
+# load_projects: the project rows, for the project view and the projects layout's list: sets its
+# caller's names, paths and texts (each row as shown).
+load_projects() {
+  local line rest text
+  names=(); paths=(); texts=()
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    names+=("${line%%	*}"); rest="${line#*	}"
+    paths+=("${rest%%	*}"); rest="${rest#*	}"
+    printf -v text '%-24s %-10s %s' "${line%%	*}" "${rest%%	*}" "${rest#*	}"
+    texts+=("$text")
+  done <<EOF
+$(list_projects "$ROOT")
+EOF
+}
+
+# match_names <filter> <name>...: VIEW = the indexes of the names that hold the filter's text,
+# all of them for an empty filter. Case is ignored: the screens that filter set nocasematch.
+VIEW=()
+match_names() {
+  local filter="$1" i=0 name
+  shift; VIEW=()
+  for name in "$@"; do
+    if [ -z "$filter" ] || [[ "$name" == *"$filter"* ]]; then VIEW+=("$i"); fi
+    i=$((i + 1))
+  done
+}
+
+# home_list: the home screen with `layout: projects`: the running chats, the menu's home folder,
+# the `+ new project` row and every project, one list with one filter. Sets PICK as home_menu
+# does: `folder` with PICK_DIR for the home folder or a project, `chat` with PICK_CHAT,
+# `new_project`, or '' on Esc. LIST_FILTER and LIST_DIR (the folder last opened) bring the list
+# back as it was when the user comes back from a folder's screen.
+LIST_FILTER=""; LIST_DIR=""; PICK_DIR=""
+home_list() {
+  local names=() paths=() texts=() items=() chats=() rows filter="$LIST_FILTER" want="" sel=0 typed=0
+  local offset=0 below=0 tall=0 nchat first np room vis prows i r cur problem poll="" home_names=Home
+  # The filter finds the home entry by its label and, with home_folder set, by that folder's name.
+  [ "$MENU_HOME" = "$HOME" ] || home_names="Home ${MENU_HOME##*/}"
+  problem="$(root_problem)"; load_projects
+  if [ "$HAVE_TMUX" = 1 ]; then poll=2; load_running; fi
+  if [ -n "$LIST_DIR" ]; then
+    want=home
+    for ((i = 0; i < ${#paths[@]}; i++)); do [ "${paths[$i]}" = "$LIST_DIR" ] && want="project $i"; done
+  fi
+  shopt -s nocasematch
+  while :; do
+    # The rows the filter leaves, in order: `chat <n>`, `home`, `new_project` (never filtered
+    # out), `project <n>`.
+    items=(); chats=()
+    match_names "$filter" ${RUN_NAMES[@]+"${RUN_NAMES[@]}"}
+    for i in ${VIEW[@]+"${VIEW[@]}"}; do items+=("chat $i"); chats+=("${RUN_ROWS[$i]}"); done
+    nchat=${#items[@]}
+    # What the other lines leave goes to the projects; the running chats get up to half of it,
+    # and more when the projects need less.
+    room=$((TTY_H - 5 - HAS_NP - (MODE_COUNT > 0 ? 1 : 0))); vis=0
+    match_names "$filter" "$home_names"
+    [ "${#VIEW[@]}" -gt 0 ] && { items+=(home); room=$((room - 2)); }
+    if [ "$nchat" -gt 0 ]; then
+      room=$((room - 3)); vis=$((room / 2))
+      [ $((room - ${#names[@]})) -gt "$vis" ] && vis=$((room - ${#names[@]}))
+      [ "$vis" -gt "$nchat" ] && vis=$nchat
+      [ "$vis" -lt 1 ] && vis=1
+      room=$((room - vis))
+    fi
+    prows=${#names[@]}
+    [ "$prows" -gt "$room" ] && prows=$((room > 1 ? room : 1))
+    [ "$HAS_NP" = 1 ] && items+=(new_project)
+    first=${#items[@]}
+    match_names "$filter" ${names[@]+"${names[@]}"}
+    for i in ${VIEW[@]+"${VIEW[@]}"}; do items+=("project $i"); done
+    np=$((${#items[@]} - first))
+    if [ "$typed" = 1 ]; then
+      # The first row found; `+ new project` only when there is no other.
+      typed=0; sel=0; below=0; offset=0
+      [ "${items[0]:-}" = new_project ] && [ "$np" -gt 0 ] && sel=1
+    elif [ -n "$want" ]; then
+      for ((i = 0; i < ${#items[@]}; i++)); do [ "${items[$i]}" = "$want" ] && sel=$i; done
+    fi
+    want=""
+    [ "$sel" -lt "${#items[@]}" ] || sel=$((${#items[@]} > 0 ? ${#items[@]} - 1 : 0))
+    r=$((sel - first))
+    [ "$r" -ge $((below + prows)) ] && below=$((r - prows + 1))
+    [ "$r" -lt "$below" ] && below=$((r > 0 ? r : 0))
+    rows=(" $AGENT" "")
+    running_section "$((sel < nchat ? sel : -1))" "$vis" ${chats[@]+"${chats[@]}"}
+    for ((i = nchat; i < first; i++)); do
+      cur="   "; [ "$i" = "$sel" ] && cur=" > "
+      if [ "${items[$i]}" = home ]; then rows+=("$(printf '%s%-24s chats in %s' "$cur" "Home (default)" "$MENU_HOME")" "")
+      else rows+=("$cur$NEW_PROJECT_LABEL"); fi
+    done
+    for ((r = below; r < below + prows; r++)); do
+      if [ "$r" -ge "$np" ]; then rows+=(""); continue; fi
+      cur="   "; [ $((first + r)) = "$sel" ] && cur=" > "
+      i="${items[$((first + r))]#project }"; rows+=("$cur${texts[$i]}")
+    done
+    if [ "${#names[@]}" -eq 0 ]; then rows+=("   ${problem:-no projects in $ROOT}")
+    elif [ $((np - below - prows)) -gt 0 ]; then rows+=("   ... $((np - below - prows)) more")
+    elif [ $((${#items[@]} - HAS_NP)) -eq 0 ]; then rows+=("   no match")
+    else rows+=(""); fi
+    # The filter line stays where it is while typing takes rows away.
+    while [ "${#rows[@]}" -lt "$tall" ]; do rows+=(""); done
+    tall=${#rows[@]}
+    rows+=(" filter: ${filter}_" " type to filter   Up/Down move   ${MODE_KEY_PICK}Enter select   Esc cancel")
+    with_mode_row "Shift+M: next mode" "${rows[@]}"
+    draw "${ROWS[@]}"
+    read_key "$poll"
+    cur="${items[$sel]:-}"
+    case "$KEY" in
+      up) [ "$sel" -gt 0 ] && sel=$((sel - 1)) ;;
+      down) [ "$sel" -lt $((${#items[@]} - 1)) ] && sel=$((sel + 1)) ;;
+      refresh)
+        # The selection stays on its row; when that chat is gone, on the chat in its place.
+        r=""; i=${#RUN_IDS[@]}
+        case "$cur" in chat*) r="${RUN_IDS[${cur#chat }]}" ;; *) want="$cur" ;; esac
+        load_running
+        [ "${#RUN_IDS[@]}" = "$i" ] || { clear_region; tall=0; }
+        if [ -n "$r" ]; then
+          for ((i = 0; i < ${#RUN_IDS[@]}; i++)); do [ "${RUN_IDS[$i]}" = "$r" ] && want="chat $i"; done
+          [ -n "$want" ] || [ "$sel" -lt $((nchat - 1)) ] || sel=$((nchat > 1 ? nchat - 2 : 0))
+        fi ;;
+      backspace) [ -n "$filter" ] && { filter="${filter%?}"; typed=1; } ;;
+      esc) shopt -u nocasematch; clear_region; PICK=""; return ;;
+      enter)
+        [ -n "$cur" ] || continue
+        shopt -u nocasematch; clear_region
+        case "$cur" in
+          chat*) PICK=chat; PICK_CHAT="${RUN_IDS[${cur#chat }]}"; return ;;
+          new_project) PICK=new_project; return ;;
+          home) PICK_DIR="$MENU_HOME" ;;
+          *) PICK_DIR="${paths[${cur#project }]}" ;;
+        esac
+        PICK=folder; LIST_FILTER="$filter"; LIST_DIR="$PICK_DIR"; return ;;
+      char:*)
+        # Shift+M cycles the mode, as in the project view (a lower-case m is filter text).
+        if [ "$KEY" = char:M ] && [ "$MODE_COUNT" -gt 1 ]; then want="$cur"; step_mode
+        else filter="$filter${KEY#char:}"; typed=1; fi ;;
+    esac
+  done
+}
+
 # project_picker [<chat title>]: sets CHOICE_DIR and CHOICE_MODE (new_project for the pinned
 # row), or CHOICE_DIR="" on Esc. With a chat title it only picks a folder to reopen that
 # chat in: no Tab toggle and no pinned row.
 project_picker() {
-  local pick_for="${1:-}" names=() paths=() scopes=() sums=() line rest
-  while IFS= read -r line; do
-    names+=("${line%%	*}"); rest="${line#*	}"
-    paths+=("${rest%%	*}"); rest="${rest#*	}"
-    scopes+=("${rest%%	*}"); sums+=("${rest#*	}")
-  done <<EOF
-$(list_projects "$ROOT")
-EOF
+  local pick_for="${1:-}" names=() paths=() texts=()
+  load_projects
   local filter="" mode=new sel=0 offset=0 nrows i r view=() rows head hint more text
   local pin=0 on_pin=0 prows
   [ -n "$pick_for" ] && mode=pick
   nrows=$((TTY_H - 8)); [ "$nrows" -gt 12 ] && nrows=12; [ "$nrows" -lt 3 ] && nrows=3
   shopt -s nocasematch
   while :; do
-    view=()
-    for ((i = 0; i < ${#names[@]}; i++)); do
-      [ -z "${names[$i]}" ] && continue
-      if [ -z "$filter" ] || [[ "${names[$i]}" == *"$filter"* ]]; then view+=("$i"); fi
-    done
+    match_names "$filter" ${names[@]+"${names[@]}"}; view=(${VIEW[@]+"${VIEW[@]}"})
     pin=0; [ "$HAS_NP" = 1 ] && [ "$mode" = new ] && pin=1
     if [ "$pin" = 0 ]; then on_pin=0; elif [ "${#view[@]}" -eq 0 ]; then on_pin=1; fi
     prows=$((nrows - pin))
@@ -1135,8 +1354,7 @@ EOF
     for ((r = 0; r < prows; r++)); do
       i=$((offset + r))
       if [ "$i" -lt "${#view[@]}" ]; then
-        local j="${view[$i]}"
-        text="$(printf '%-24s %-10s %s' "${names[$j]}" "${scopes[$j]}" "${sums[$j]}")"
+        text="${texts[${view[$i]}]}"
         if [ "$i" = "$sel" ] && [ "$on_pin" = 0 ]; then rows+=(" > $text"); else rows+=("   $text"); fi
       else
         rows+=("")
@@ -1182,18 +1400,19 @@ EOF
   done
 }
 
-# load_sessions: SESSIONS from the selected mode's store (read again only after a mode change).
-LOADED_MODE="-"
+# load_sessions: SESSIONS from the selected mode's store, only SESSION_DIR's chats when that is
+# set (read again only after a change of mode or folder).
+LOADED_MODE="-"; SESSION_DIR=""
 load_sessions() {
   local s
-  [ "$LOADED_MODE" = "$MODE" ] && return 0
+  [ "$LOADED_MODE" = "$MODE	$SESSION_DIR" ] && return 0
   SESSIONS=()
   if [ -n "$SESSION_KIND" ]; then
     while IFS= read -r s; do [ -n "$s" ] && SESSIONS+=("$s"); done <<EOF
-$(list_sessions 40 "$(sessions_dir "$AGENT" "$MODE")")
+$(list_sessions 40 "$(sessions_dir "$AGENT" "$MODE")" "$SESSION_DIR")
 EOF
   fi
-  LOADED_MODE="$MODE"
+  LOADED_MODE="$MODE	$SESSION_DIR"
 }
 
 # session_picker: the session list (SESSIONS, list_sessions rows). Sets SESSION_IDX (an
@@ -1202,24 +1421,37 @@ EOF
 # Filters on title and folder. A chat in OPEN_IDS (still running in another tab; newline
 # separated, newline first and last) is marked "(open)"; the list starts on the newest chat
 # that is not, and Enter or Tab on an open one asks first: only y goes on.
+# With SESSION_DIR set (`layout: projects`) it is that folder's screen: `New chat` is pinned
+# above the folder's chats and selected first, and in a mode without a session list a pinned
+# `Resume` stands in for them. SESSION_IDX is then also `new` or `resume`.
 OPEN_IDS=$'\n'
 session_picker() {
   SESSION_RELOAD=0
   local ids=() cwds=() branches=() ages=() titles=() folders=() opens=() line rest now
+  local pinned=() pin=0 on_pin=-1 head real=""
   now="$(date +%s)"
+  if [ -n "$SESSION_DIR" ]; then
+    real="$(real_folder "$SESSION_DIR")"
+    pinned=("New chat"); [ -n "$SESSION_KIND" ] || pinned+=("Resume")
+    pin=${#pinned[@]}; on_pin=0
+    head="${SESSION_DIR##*/}"; [ "$SESSION_DIR" != "$MENU_HOME" ] || head="Home (default)"
+    head="$(printf '%-34s%s' " $AGENT  -  $head" "  $SESSION_DIR")"
+  else head="$(printf '%-44s%s' " $AGENT  -  RESUME a chat from any folder" "(Tab: reopen in another folder)")"; fi
   for line in "${SESSIONS[@]}"; do
     ids+=("${line%%	*}"); rest="${line#*	}"
     cwds+=("${rest%%	*}"); rest="${rest#*	}"
     branches+=("${rest%%	*}"); rest="${rest#*	}"
     ages+=("$(format_age $((now - ${rest%%	*})))"); titles+=("${rest#*	}")
-    folders+=("$(session_folder "${cwds[${#cwds[@]} - 1]}" "$ROOT")")
+    if [ "$pin" -gt 0 ]; then REPLY=""; folder_part "${cwds[${#cwds[@]} - 1]}" "$SESSION_DIR" "$real"; folders+=("$REPLY")
+    else folders+=("$(session_folder "${cwds[${#cwds[@]} - 1]}" "$ROOT")"); fi
     case "$OPEN_IDS" in *$'\n'"${line%%	*}"$'\n'*) opens+=(1) ;; *) opens+=(0) ;; esac
   done
   local filter="" sel=0 offset=0 nrows i r j view=() rows more text title asking=""
   # After a tab is closed by accident the newest chat not open is the one just closed, so
   # Enter alone brings it back.
-  for ((i = 0; i < ${#ids[@]}; i++)); do [ "${opens[$i]}" = 0 ] && { sel=$i; break; }; done
+  [ "$pin" -gt 0 ] || for ((i = 0; i < ${#ids[@]}; i++)); do [ "${opens[$i]}" = 0 ] && { sel=$i; break; }; done
   nrows=$((TTY_H - 8)); [ "$nrows" -gt 15 ] && nrows=15; [ "$nrows" -lt 3 ] && nrows=3
+  nrows=$((nrows - pin))
   shopt -s nocasematch
   while :; do
     view=()
@@ -1229,24 +1461,33 @@ session_picker() {
     [ "$sel" -ge "${#view[@]}" ] && sel=$(( ${#view[@]} > 0 ? ${#view[@]} - 1 : 0 ))
     [ "$sel" -lt "$offset" ] && offset=$sel
     [ "$sel" -ge $((offset + nrows)) ] && offset=$((sel - nrows + 1))
-    rows=("$(printf '%-44s%s' " $AGENT  -  RESUME a chat from any folder" "(Tab: reopen in another folder)")" "")
+    [ "$pin" -gt 0 ] && [ "$on_pin" -lt 0 ] && [ "${#view[@]}" -eq 0 ] && on_pin=0
+    rows=("$head" "")
+    for ((i = 0; i < pin; i++)); do
+      if [ "$i" = "$on_pin" ]; then rows+=(" > ${pinned[$i]}"); else rows+=("   ${pinned[$i]}"); fi
+    done
     for ((r = 0; r < nrows; r++)); do
       i=$((offset + r))
       if [ "$i" -lt "${#view[@]}" ]; then
         j="${view[$i]}"
         title="${titles[$j]}"; [ "${opens[$j]}" = 1 ] && title="(open) $title"
-        text="$(printf '%-50s %-24s %4s  %s' "$title" "${folders[$j]}" "${ages[$j]}" "${branches[$j]}")"
-        if [ "$i" = "$sel" ]; then rows+=(" > $text"); else rows+=("   $text"); fi
+        if [ "$pin" -gt 0 ]; then text="$(printf '%-50s %4s  %s%s' "$title" "${ages[$j]}" "${folders[$j]:+in ${folders[$j]}  }" "${branches[$j]}")"
+        else text="$(printf '%-50s %-24s %4s  %s' "$title" "${folders[$j]}" "${ages[$j]}" "${branches[$j]}")"; fi
+        if [ "$i" = "$sel" ] && [ "$on_pin" -lt 0 ]; then rows+=(" > $text"); else rows+=("   $text"); fi
       else
         rows+=("")
       fi
     done
     more=$(( ${#view[@]} - offset - nrows ))
     if [ "$more" -gt 0 ]; then rows+=("   ... $more more")
+    elif [ "$pin" -gt 1 ]; then rows+=("")
+    elif [ "${#ids[@]}" -eq 0 ] && [ "$pin" = 1 ]; then rows+=("   no past chats here")
     elif [ "${#ids[@]}" -eq 0 ]; then rows+=("   no chats in this mode's store")
     elif [ "${#view[@]}" -eq 0 ]; then rows+=("   no match")
     else rows+=(""); fi
     if [ -n "$asking" ]; then rows+=(" filter: ${filter}_" " this chat is open in another tab:   y open a second copy here   any other key back")
+    elif [ "$pin" -gt 1 ]; then rows+=("" " Up/Down move   Enter select   ${MODE_KEY_PICK}Esc back")
+    elif [ "$pin" = 1 ]; then rows+=(" filter: ${filter}_" " type to filter   Up/Down move   Enter select   Tab another folder   ${MODE_KEY_PICK}Esc back")
     else rows+=(" filter: ${filter}_" " type to filter   Up/Down move   Enter reopen in its folder   Tab another folder   ${MODE_KEY_PICK}Esc back"); fi
     with_mode_row "Shift+M: next mode" "${rows[@]}"
     draw "${ROWS[@]}"
@@ -1262,12 +1503,25 @@ session_picker() {
       asking=""; continue
     fi
     case "$KEY" in
-      up) [ "$sel" -gt 0 ] && sel=$((sel - 1)) ;;
-      down) [ "$sel" -lt $(( ${#view[@]} - 1 )) ] && sel=$((sel + 1)) ;;
-      backspace) [ -n "$filter" ] && { filter="${filter%?}"; sel=0; } ;;
+      up)
+        if [ "$on_pin" -ge 0 ]; then [ "$on_pin" -gt 0 ] && on_pin=$((on_pin - 1))
+        elif [ "$sel" -gt 0 ]; then sel=$((sel - 1))
+        else on_pin=$((pin - 1)); fi ;;
+      down)
+        if [ "$on_pin" -ge 0 ]; then
+          if [ "$on_pin" -lt $((pin - 1)) ]; then on_pin=$((on_pin + 1))
+          elif [ "${#view[@]}" -gt 0 ]; then on_pin=-1; sel=0; fi
+        elif [ "$sel" -lt $(( ${#view[@]} - 1 )) ]; then sel=$((sel + 1)); fi ;;
+      backspace)
+        [ -n "$filter" ] && { filter="${filter%?}"; sel=0; on_pin=-1; [ -n "$filter" ] || [ "$pin" = 0 ] || on_pin=0; } ;;
       esc) shopt -u nocasematch; clear_region; SESSION_IDX=""; return ;;
       enter|tab)
-        if [ "${#view[@]}" -gt 0 ]; then
+        if [ "$on_pin" -ge 0 ]; then
+          [ "$KEY" = enter ] || continue
+          shopt -u nocasematch; clear_region
+          SESSION_IDX=new; [ "$on_pin" = 0 ] || SESSION_IDX=resume
+          SESSION_OTHER=0; return
+        elif [ "${#view[@]}" -gt 0 ]; then
           if [ "${opens[${view[$sel]}]}" = 1 ]; then asking="$KEY"; continue; fi
           shopt -u nocasematch; clear_region
           SESSION_IDX="${view[$sel]}"; SESSION_OTHER=0; [ "$KEY" = tab ] && SESSION_OTHER=1
@@ -1277,7 +1531,8 @@ session_picker() {
         if [ "$KEY" = char:M ] && [ "$MODE_COUNT" -gt 1 ]; then
           step_mode; shopt -u nocasematch; SESSION_IDX=""; SESSION_RELOAD=1; return
         fi
-        filter="$filter${KEY#char:}"; sel=0 ;;
+        # Nothing to filter without a session list.
+        [ "$pin" -gt 1 ] || { filter="$filter${KEY#char:}"; sel=0; on_pin=-1; } ;;
     esac
   done
 }
@@ -1295,8 +1550,9 @@ main() {
   if [ -z "${AGENT_MENU_REFRESHED:-}" ] && refresh_menu "$self_dir" 2>/dev/null; then
     AGENT_MENU_REFRESHED=1 exec bash "$self_dir/agent-menu.sh" "$@"
   fi
-  # The menu's home folder, worked out once below (home_entries works it out itself until then).
-  MENU_HOME=""
+  # The menu's home folder and layout, worked out once below (home_entries works them out itself
+  # until then).
+  MENU_HOME=""; MENU_LAYOUT=""
   # --mode <name> first: use that mode instead of the remembered one (not saved).
   local mode_arg="" agent_arg=""
   if [ "${1:-}" = --mode ]; then
@@ -1367,7 +1623,7 @@ EOF
     else echo "agent-menu: tmux is not installed; chats run directly in this terminal until it is" >&2; fi
   fi
   ROOT="$(projects_root)"
-  MENU_HOME="$(menu_home)"
+  MENU_HOME="$(menu_home)"; MENU_LAYOUT="$(menu_layout)"
   AGENT_MODES="$(agent_modes "$AGENT")"
   MODE_COUNT=0; [ -n "$AGENT_MODES" ] && MODE_COUNT="$(printf '%s\n' "$AGENT_MODES" | grep -c .)"
   if [ "$MODE_COUNT" -gt 1 ]; then MODE_KEY_HOME="M mode   "; MODE_KEY_PICK="Shift+M mode   "; fi
@@ -1428,31 +1684,44 @@ lend_terminal() {
 # shell or, with `host: tmux`, started here. MENU_LEFT=1 when Esc left the menu.
 pick_launch() {
   local dir="" mode="" sid="" s in_home=0
+  LIST_FILTER=""; LIST_DIR=""
   while :; do
-    home_menu
+    if [ "$MENU_LAYOUT" = projects ]; then home_list; else home_menu; fi
     case "$PICK" in
       '') MENU_LEFT=1; return 0 ;;
       chat) lend_terminal enter_chat "$PICK_CHAT"; return ;;
       root) dir="$ROOT"; mode=new; break ;;
       home) dir="$(home_entries | sed -n 's/^home	//p')"; mode=new; in_home=1; break ;;
-      resume)
-        if [ -n "$SESSION_KIND" ]; then
+      new_project) dir="$ROOT"; mode=new_project; break ;;
+      resume|folder)
+        # `folder` is a pick in the projects layout's list: the session list of that folder alone.
+        SESSION_DIR=""; [ "$PICK" = resume ] || SESSION_DIR="$PICK_DIR"
+        if [ -n "$SESSION_KIND$SESSION_DIR" ]; then
           load_sessions
           # The "(open)" marks, read once per Resume (from the record of Warp tabs).
           [ "$MENU_HOST" != warp ] || OPEN_IDS=$'\n'"$(open_chat_ids "$(menu_dir)/open-chats")"$'\n'
-          if [ "${#SESSIONS[@]}" -gt 0 ]; then
+          if [ "${#SESSIONS[@]}" -gt 0 ] || [ -n "$SESSION_DIR" ]; then
             while :; do
               session_picker
               if [ "$SESSION_RELOAD" = 1 ]; then load_sessions; continue; fi
-              [ -n "$SESSION_IDX" ] || break
+              case "$SESSION_IDX" in
+                '') break ;;
+                new|resume) mode="$SESSION_IDX"; dir="$SESSION_DIR"; break ;;
+              esac
               s="${SESSIONS[$SESSION_IDX]}"
               if [ "$SESSION_OTHER" = 0 ]; then sid="${s%%	*}"; s="${s#*	}"; dir="${s%%	*}"; break; fi
               [ -n "$ROOT" ] && [ -d "$ROOT" ] || continue
               project_picker "${s##*	}"
               if [ -n "$CHOICE_DIR" ]; then sid="${s%%	*}"; dir="$CHOICE_DIR"; break; fi
             done
-            [ -n "$sid" ] || continue
-            mode=resume; break
+            [ -n "$sid$mode" ] || continue
+            [ -n "$mode" ] || mode=resume
+            # A project counts as opened, as in the project view, unless the chat went elsewhere.
+            if [ -n "$SESSION_DIR" ]; then
+              if [ "$SESSION_DIR" = "$MENU_HOME" ]; then [ "$dir" != "$MENU_HOME" ] || in_home=1
+              elif [ "$SESSION_OTHER" = 0 ]; then save_recent "$SESSION_DIR"; fi
+            fi
+            break
           fi
         fi
         dir="$(home_entries | sed -n 's/^resume	//p')"; mode=resume_all
