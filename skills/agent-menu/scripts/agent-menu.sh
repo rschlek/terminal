@@ -1202,12 +1202,13 @@ NEW_PROJECT_LABEL="+ new project"
 load_projects() {
   local line rest text rows first="" mixed=0 seen=0
   names=(); paths=(); texts=()
-  # The scope column is drawn only when the projects differ in scope: a column that says the
-  # same thing on every row tells nothing.
+  # The scope column is drawn only when the projects name two or more scopes: a column that
+  # says the same thing on every row that has one tells nothing.
   rows="$(list_projects "$ROOT")"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     rest="${line#*	}"; rest="${rest#*	}"; rest="${rest%%	*}"
+    [ -n "$rest" ] || continue
     if [ "$seen" = 0 ]; then first="$rest"; seen=1
     elif [ "$rest" != "$first" ]; then mixed=1; break; fi
   done <<EOF
