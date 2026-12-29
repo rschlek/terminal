@@ -929,8 +929,8 @@ check layout-list-screen " claude
 
  > Home (default)           chats in $HOME
 
-   gamma                    work       The gamma project
-   alpha                               Folded alpha.
+   gamma                    The gamma project
+   alpha                    Folded alpha.
    Beta
    delta
 
@@ -1025,7 +1025,7 @@ check layout-list-off "cd -- '$root/alpha' && claude --fixture-flag --resume" "$
 layout_config; rm -f "$(recent_file)"
 printf 'mc:\n  args: --fixture-flag\n  new: mc {args}\n  resume: mc {args} --resume\n  new_project: mc {args} "Create."\n  session_list: claude\n  mode: First\n  mode: other\n  other.new: alt-launch\n  other.resume: alt-launch --resume\n  other.sessions: %s\n  mode: plain\n  plain.session_list: off\n' "$alt_store" >> "$AGENT_MENU_DIR/agents.yaml"
 session mc "$ESC" > /dev/null
-check layout-new-project-row " mode  [First]| other | plain     (Shift+M: next mode)| mc|| > Home (default)           chats in $HOME||   + new project|   alpha                               Folded alpha." "$(frame Home | head -7 | paste -sd'|' -)"
+check layout-new-project-row " mode  [First]| other | plain     (Shift+M: next mode)| mc|| > Home (default)           chats in $HOME||   + new project|   alpha                    Folded alpha." "$(frame Home | head -7 | paste -sd'|' -)"
 check layout-new-project "cd -- '$root' && mc --fixture-flag \"Create.\"|no" "$(session mc "$DOWN$ENTER")|$([ -e "$(recent_file)" ] && echo yes || echo no)"
 check layout-new-project-survives-filter "cd -- '$root' && mc --fixture-flag \"Create.\"" "$(session mc "zzz$ENTER")"
 check layout-filter-before-new-project "cd -- '$root/gamma' && mc --fixture-flag" "$(session mc "gamm$ENTER$ENTER")"
@@ -1046,10 +1046,10 @@ check layout-running-first " claude
 
    Home (default)           chats in $HOME
 
-   gamma                    work       The gamma project" "$(frame Home | head -9)"
+   gamma                    The gamma project" "$(frame Home | head -9)"
 : > "$work/stub.log"
 check layout-running-pick "|yes" "$(TMUX=x,1,0 TMUX_PANE=%7 stubbed session_raw claude "alph$ENTER" 2>&1)|$(grep -qF 'switch-client -c client-1 -t $1' "$work/stub.log" && echo yes || echo no)"
-check layout-running-filtered " Running chats| > alpha                    detached  claude   alpha||   alpha                               Folded alpha.|   alpha-two" "$(frame 'filter: alph_' | sed -n '3,7p' | paste -sd'|' -)"
+check layout-running-filtered " Running chats| > alpha                    detached  claude   alpha||   alpha                    Folded alpha.|   alpha-two" "$(frame 'filter: alph_' | sed -n '3,7p' | paste -sd'|' -)"
 # Many chats: the list scrolls, the home folder stays in view, and no screen is taller than the terminal.
 for i in $(seq 1 20); do printf '1\t%s\t$%s\tchat-%s\tdetached\tclaude\t/x\n' "$((500 - i))" "$i" "$i"; done > "$work/stub.sessions"
 stubbed session_raw claude "$(printf "$DOWN%.0s" $(seq 1 14))$ESC" > /dev/null 2>&1
