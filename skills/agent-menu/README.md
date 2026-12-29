@@ -30,7 +30,8 @@ menu ignores the line.
 
 With `layout: projects` in the config the bash menu's home screen is one list,
 the home folder and then every project, and picking a folder shows a new chat
-and that folder's past chats. The Windows menu ignores this line too.
+and that folder's past chats. Its sections (an optional status, the running
+chats, the projects) are in color. The Windows menu ignores this line too.
 
 ## Open-chat record
 

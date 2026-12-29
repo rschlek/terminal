@@ -22,7 +22,7 @@
 #                                            (with an agent whose block has new_project, the
 #                                            pinned `+ new project` row comes first)
 #   agent-menu.sh --entries                  print the home screen's entries: key TAB folder (with
-#                                            `layout: projects`, home and then each project)
+#                                            `layout: projects`, home and then each other project)
 #   agent-menu.sh --running                  print the running chats of `host: tmux`: session TAB
 #                                            attached|detached TAB agent TAB folder
 #   agent-menu.sh --sessions <agent>         print the session list: id TAB folder TAB branch TAB title,
@@ -49,9 +49,12 @@
 # other key goes back.
 #
 # `layout: projects` (top level; default `classic`, the screens above) makes the home screen one
-# list with one filter: the running chats of `host: tmux`, the home folder, then the project
-# view's folders. Picking a folder opens its own screen: New chat, then the chats started there,
-# newest first (without a session list: New chat and Resume). Esc there goes back to the list.
+# list with one filter, in sections: Status (what the optional `status_command` prints), the
+# running chats of `host: tmux`, then the project view's folders. The home folder is the first of
+# these, marked as the default, when it is a folder in the projects root, and has a row of its own
+# above them when it is not. Picking a folder opens its own screen: New chat, then the chats
+# started there, newest first (without a session list: New chat and Resume). Esc there goes back to
+# the list. This home screen is in color, unless NO_COLOR is set or TERM is `dumb`.
 #
 # Restore at a fresh Warp start: the first interactive start in a Warp instance other than the
 # one stored at the last restore reopens the chats that were open when the last Warp closed
@@ -291,7 +294,7 @@ menu_host() {
 
 # menu_layout: what the home screen is, from the optional top-level layout - `classic` (the
 # default: Home, Resume, Project...) or `projects` (one list: the home folder, then every
-# project). Any other value is refused with a message on stderr, and is `classic`.
+# other project). Any other value is refused with a message on stderr, and is `classic`.
 menu_layout() {
   local v
   v="$(cfg_get "" layout)" || v=""
@@ -311,14 +314,17 @@ menu_layout() {
 # root), and resume opens in the projects root too, where those sessions were started. Home
 # runs in the menu's home folder either way, and comes first, so it is the one selected when
 # the menu opens. With `layout: projects` it is home, then one `project` line per folder in the
-# projects root, whatever start_in says.
+# projects root (but not the home folder again), whatever start_in says.
 home_entries() {
   local root start home_dir line
   root="$(projects_root)"
   home_dir="${MENU_HOME:-$(menu_home)}"
   if [ "${MENU_LAYOUT:-$(menu_layout)}" = projects ]; then
     printf 'home\t%s\n' "$home_dir"
-    list_projects "$root" | while IFS= read -r line; do line="${line#*	}"; printf 'project\t%s\n' "${line%%	*}"; done
+    list_projects "$root" | while IFS= read -r line; do
+      line="${line#*	}"; line="${line%%	*}"
+      [ "$line" = "$home_dir" ] || printf 'project\t%s\n' "$line"
+    done
     return 0
   fi
   start="$(cfg_get "" start_in)" || start=""
@@ -973,6 +979,11 @@ tmux_chat() {
 # --- Drawing on /dev/tty: a fixed block of rows redrawn in place with relative cursor
 # moves; every row is cut to the terminal width so nothing wraps.
 TTY_W=80; TTY_H=24; REGION=0
+# Colors (SGR codes) of the home screen with `layout: projects`, from the terminal's own basic
+# colors. MENU_COLOR stays 0 on the classic screens, with NO_COLOR (https://no-color.org) set to
+# anything but an empty value, and with TERM=dumb.
+MENU_COLOR=0
+SGR_STATUS_HEAD="1;33"; SGR_RUN_HEAD="1;32"; SGR_RUN="32"; SGR_PROJECTS_HEAD="1;36"; SGR_HOME="35"
 tty_size() {
   local s
   s="$(stty size <&4 2>/dev/null)" || s=""
@@ -980,15 +991,34 @@ tty_size() {
   [ "$TTY_W" -gt 40 ] 2>/dev/null || TTY_W=80
   [ "$TTY_H" -gt 10 ] 2>/dev/null || TTY_H=24
 }
-# draw <line>...: paint the lines from the region's top row, cursor back to that top row.
+# clear_screen: the whole screen emptied and the block's top row at its top. The scrollback is
+# left alone: it may hold what the user did before the menu.
+clear_screen() { printf '\033[H\033[2J' >&3; REGION=0; }
+# styled <sgr codes> <text>: REPLY = the text with its color as an escape sequence in front, where
+# draw looks for it; the text alone without color.
+styled() {
+  REPLY="$2"
+  [ "$MENU_COLOR" = 0 ] || [ -z "$1" ] || REPLY=$'\033['"$1m$2"
+}
+# add_row <1 when selected> <sgr codes> <text>: a list's row, added to its caller's rows. The
+# selected one has the `>` and, in color, is drawn in reverse.
+add_row() {
+  if [ "$1" = 1 ]; then styled "${2:+$2;}7" " > $3"; else styled "$2" "   $3"; fi
+  rows+=("$REPLY")
+}
+# draw <line>...: paint the lines from the region's top row, cursor back to that top row. A line's
+# color (styled) is taken off before the cut, so only what shows counts, and is reset at its end.
 draw() {
-  local n=$# i=0 l w out=""
+  local n=$# i=0 l w sgr out=""
   # Measured at every draw: a terminal can change its size without telling the menu, for
   # example when it leaves a full-screen program and gets its own margins back.
   tty_size; w=$((TTY_W - 1))
   for l in "$@"; do
     i=$((i + 1))
+    sgr=""
+    case "$l" in $'\033['*) sgr="${l%%m*}m"; l="${l#*m}" ;; esac
     l="${l:0:$w}"
+    [ -z "$sgr" ] || l="$sgr$l"$'\033[0m'
     out="$out"$'\r\033[K'"$l"
     [ "$i" -lt "$n" ] && out="$out"$'\n'
   done
@@ -1079,7 +1109,10 @@ load_running() {
     title="$(tmux_cmd list-panes -t "$id:" -F '#{pane_title}' 2>/dev/null | head -n 1)"
     case "$title" in [!A-Za-z0-9]*' '*) title="${title#* }" ;; esac
     if [ -z "$title" ] || [ "$title" = "$host" ] || [ "$title" = "${host%%.*}" ]; then title=""; fi
-    if [ -n "$title" ]; then
+    if [ -n "$title" ] && [ "$MENU_LAYOUT" = projects ]; then
+      # In the folder's place: the session is named after its folder already.
+      RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$title")")
+    elif [ -n "$title" ]; then
       RUN_ROWS+=("$(printf '%-24s %-9s %-8s %-16s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")" "$title")")
     else
       RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")")")
@@ -1101,16 +1134,48 @@ running_section() {
   [ "$run" -ge $((offset + vis)) ] && offset=$((run - vis + 1))
   [ "$run" -ge 0 ] && [ "$run" -lt "$offset" ] && offset=$run
   [ "$offset" -gt 0 ] && [ $((offset + vis)) -gt "$nrun" ] && offset=$((nrun > vis ? nrun - vis : 0))
-  rows+=(" Running chats")
+  styled "$SGR_RUN_HEAD" " Running chats"; rows+=("$REPLY")
   for text in "$@"; do
-    if [ "$i" -ge "$offset" ] && [ "$i" -lt $((offset + vis)) ]; then
-      if [ "$i" = "$run" ]; then rows+=(" > $text"); else rows+=("   $text"); fi
-    fi
+    if [ "$i" -ge "$offset" ] && [ "$i" -lt $((offset + vis)) ]; then add_row "$((i == run))" "$SGR_RUN" "$text"; fi
     i=$((i + 1))
   done
-  [ "$nrun" -gt "$vis" ] && rows+=("   $((nrun - vis)) more, Up/Down scrolls")
+  [ "$nrun" -gt "$vis" ] && add_row 0 "$SGR_RUN" "$((nrun - vis)) more, Up/Down scrolls"
   rows+=("")
 }
+
+# load_status: STATUS_ROWS, the Status section of the home screen with `layout: projects`: the first
+# three lines of what the optional top-level status_command prints, and nothing when it prints
+# nothing, fails or takes longer than STATUS_WAIT seconds. Read once for each round of the menu
+# (pick_launch), never on a key.
+STATUS_ROWS=(); STATUS_WAIT=2
+load_status() {
+  local cmd out line
+  STATUS_ROWS=()
+  cmd="$(cfg_get "" status_command)" && [ -n "$cmd" ] || return 0
+  out="$(status_output "$cmd" 2>/dev/null)" && [[ "$out" == *[![:space:]]* ]] || return 0
+  while IFS= read -r line; do STATUS_ROWS+=("$line"); done <<EOF
+$out
+EOF
+}
+# status_output <command line>: runs it with the user's shell, as a launch line is, but away from
+# the terminal: no input, and a process group of its own, so that it cannot take the menu's keys
+# and is ended with all it started when its time is up. Its output goes through a file, since a
+# process it leaves behind would hold a pipe open. Printed without escape sequences and control
+# characters, which would upset the drawing.
+status_output() (
+  out="$(mktemp "${TMPDIR:-/tmp}/agent-menu.XXXXXX")" || exit 1
+  trap 'rm -f "$out"' EXIT
+  set -m
+  "${SHELL:-/bin/sh}" -c "$1" < /dev/null > "$out" 3>&- 4<&- &
+  pid=$!
+  set +m
+  ( sleep "$STATUS_WAIT"; kill -KILL -- "-$pid" ) > /dev/null 3>&- 4<&- &
+  timer=$!
+  wait "$pid"; rc=$?
+  kill "$timer"
+  [ "$rc" = 0 ] || exit 1
+  head -n 3 "$out" | sed -e $'s/\033\\[[0-9;?]*[A-Za-z]//g' -e $'s/\033[(][A-Z0-9]//g' | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -d '\000-\011\013-\037\177'
+)
 
 # root_problem: why there are no projects to list; nothing when the projects root is there.
 root_problem() {
@@ -1197,11 +1262,13 @@ has_new_project() {
 }
 NEW_PROJECT_LABEL="+ new project"
 
-# load_projects: the project rows, for the project view and the projects layout's list: sets its
-# caller's names, paths and texts (each row as shown).
+# load_projects [<home folder>]: the project rows, for the project view and the projects layout's
+# list: sets its caller's names, paths and texts (each row as shown). A project that is the home
+# folder given is left out of them: HOME_TEXT is its row, marked as the default, else empty.
+HOME_TEXT=""
 load_projects() {
-  local line rest text rows first="" mixed=0 seen=0
-  names=(); paths=(); texts=()
+  local line name path rest text rows first="" mixed=0 seen=0
+  names=(); paths=(); texts=(); HOME_TEXT=""
   # The scope column is drawn only when the projects name two or more scopes: a column that
   # says the same thing on every row that has one tells nothing.
   rows="$(list_projects "$ROOT")"
@@ -1216,11 +1283,13 @@ $rows
 EOF
   while IFS= read -r line; do
     [ -n "$line" ] || continue
-    names+=("${line%%	*}"); rest="${line#*	}"
-    paths+=("${rest%%	*}"); rest="${rest#*	}"
-    if [ "$mixed" = 1 ]; then printf -v text '%-24s %-10s %s' "${line%%	*}" "${rest%%	*}" "${rest#*	}"
-    else printf -v text '%-24s %s' "${line%%	*}" "${rest#*	}"; fi
-    texts+=("$text")
+    name="${line%%	*}"; rest="${line#*	}"
+    path="${rest%%	*}"; rest="${rest#*	}"
+    [ "$path" != "${1:-}" ] || name="$name (default)"
+    if [ "$mixed" = 1 ]; then printf -v text '%-24s %-10s %s' "$name" "${rest%%	*}" "${rest#*	}"
+    else printf -v text '%-24s %s' "$name" "${rest#*	}"; fi
+    if [ "$path" = "${1:-}" ]; then HOME_TEXT="$text"; continue; fi
+    names+=("$name"); paths+=("$path"); texts+=("$text")
   done <<EOF
 $rows
 EOF
@@ -1238,18 +1307,27 @@ match_names() {
   done
 }
 
-# home_list: the home screen with `layout: projects`: the running chats, the menu's home folder,
-# the `+ new project` row and every project, one list with one filter. Sets PICK as home_menu
-# does: `folder` with PICK_DIR for the home folder or a project, `chat` with PICK_CHAT,
-# `new_project`, or '' on Esc. LIST_FILTER and LIST_DIR (the folder last opened) bring the list
-# back as it was when the user comes back from a folder's screen.
+# home_list: the home screen with `layout: projects`: the status lines, then one list with one
+# filter: the running chats, the menu's home folder, the `+ new project` row and every other
+# project. The home folder is the first row under the Projects header when it is a project, and
+# has a row above that header when it is not. Sets PICK as home_menu does: `folder` with PICK_DIR
+# for the home folder or a project, `chat` with PICK_CHAT, `new_project`, or '' on Esc.
+# LIST_FILTER and LIST_DIR (the folder last opened) bring the list back as it was when the user
+# comes back from a folder's screen.
 LIST_FILTER=""; LIST_DIR=""; PICK_DIR=""
 home_list() {
   local names=() paths=() texts=() items=() chats=() rows filter="$LIST_FILTER" want="" sel=0 typed=0
   local offset=0 below=0 tall=0 nchat first np room vis prows i r cur problem poll="" home_names=Home
-  # The filter finds the home entry by its label and, with home_folder set, by that folder's name.
-  [ "$MENU_HOME" = "$HOME" ] || home_names="Home ${MENU_HOME##*/}"
-  problem="$(root_problem)"; load_projects
+  local home_in=0 nstatus
+  problem="$(root_problem)"; load_projects "$MENU_HOME"
+  if [ -n "$HOME_TEXT" ]; then
+    # The home folder is a project, found by its name as any other.
+    home_in=1; home_names="${MENU_HOME##*/}"
+  else
+    # The filter finds the Home row by its label and, with home_folder set, by that folder's name.
+    [ "$MENU_HOME" = "$HOME" ] || home_names="Home ${MENU_HOME##*/}"
+    printf -v HOME_TEXT '%-24s chats in %s' "Home (default)" "$MENU_HOME"
+  fi
   if [ "$HAVE_TMUX" = 1 ]; then poll=2; load_running; fi
   if [ -n "$LIST_DIR" ]; then
     want=home
@@ -1265,9 +1343,13 @@ home_list() {
     nchat=${#items[@]}
     # What the other lines leave goes to the projects; the running chats get up to half of it,
     # and more when the projects need less.
-    room=$((TTY_H - 5 - HAS_NP - (MODE_COUNT > 0 ? 1 : 0))); vis=0
+    room=$((TTY_H - 6 - HAS_NP - (MODE_COUNT > 0 ? 1 : 0))); vis=0
+    # No status on a terminal too short for it and at least a row of everything else.
+    nstatus=${#STATUS_ROWS[@]}
+    [ $((room - nstatus)) -ge 9 ] || nstatus=0
+    [ "$nstatus" = 0 ] || room=$((room - nstatus - 2))
     match_names "$filter" "$home_names"
-    [ "${#VIEW[@]}" -gt 0 ] && { items+=(home); room=$((room - 2)); }
+    [ "${#VIEW[@]}" -gt 0 ] && { items+=(home); room=$((room - 2 + home_in)); }
     if [ "$nchat" -gt 0 ]; then
       room=$((room - 3)); vis=$((room / 2))
       [ $((room - ${#names[@]})) -gt "$vis" ] && vis=$((room - ${#names[@]}))
@@ -1295,18 +1377,25 @@ home_list() {
     [ "$r" -ge $((below + prows)) ] && below=$((r - prows + 1))
     [ "$r" -lt "$below" ] && below=$((r > 0 ? r : 0))
     rows=(" $AGENT" "")
+    if [ "$nstatus" -gt 0 ]; then
+      styled "$SGR_STATUS_HEAD" " Status"; rows+=("$REPLY")
+      for cur in "${STATUS_ROWS[@]}"; do add_row 0 "" "$cur"; done
+      rows+=("")
+    fi
     running_section "$((sel < nchat ? sel : -1))" "$vis" ${chats[@]+"${chats[@]}"}
-    for ((i = nchat; i < first; i++)); do
-      cur="   "; [ "$i" = "$sel" ] && cur=" > "
-      if [ "${items[$i]}" = home ]; then rows+=("$(printf '%s%-24s chats in %s' "$cur" "Home (default)" "$MENU_HOME")" "")
-      else rows+=("$cur$NEW_PROJECT_LABEL"); fi
-    done
+    i=$nchat; styled "$SGR_PROJECTS_HEAD" " Projects"; cur="$REPLY"
+    [ "$home_in" = 0 ] || rows+=("$cur")
+    if [ "${items[$i]:-}" = home ]; then
+      add_row "$((i == sel))" "$SGR_HOME" "$HOME_TEXT"; i=$((i + 1))
+      [ "$home_in" = 1 ] || rows+=("")
+    fi
+    [ "$home_in" = 1 ] || rows+=("$cur")
+    [ "$HAS_NP" = 0 ] || add_row "$((i == sel))" "" "$NEW_PROJECT_LABEL"
     for ((r = below; r < below + prows; r++)); do
       if [ "$r" -ge "$np" ]; then rows+=(""); continue; fi
-      cur="   "; [ $((first + r)) = "$sel" ] && cur=" > "
-      i="${items[$((first + r))]#project }"; rows+=("$cur${texts[$i]}")
+      i="${items[$((first + r))]#project }"; add_row "$((first + r == sel))" "" "${texts[$i]}"
     done
-    if [ "${#names[@]}" -eq 0 ]; then rows+=("   ${problem:-no projects in $ROOT}")
+    if [ "${#names[@]}" -eq 0 ] && [ "$home_in" = 0 ]; then rows+=("   ${problem:-no projects in $ROOT}")
     elif [ $((np - below - prows)) -gt 0 ]; then rows+=("   ... $((np - below - prows)) more")
     elif [ $((${#items[@]} - HAS_NP)) -eq 0 ]; then rows+=("   no match")
     else rows+=(""); fi
@@ -1640,6 +1729,12 @@ EOF
   AGENT="$1"; CONFIG="$(menu_dir)/agents.yaml"
   if [ ! -f "$CONFIG" ]; then echo "agent-menu: no config at $CONFIG - run the agent-menu setup" >&2; return 1; fi
   if ! cfg_has_block "$AGENT"; then echo "agent-menu: $CONFIG has no '$AGENT' block" >&2; return 1; fi
+  # Keys come from fd 4 and drawing goes to fd 3, both the terminal; the two
+  # AGENT_MENU_TTY_* variables swap in files so tests can script a session.
+  exec 3>"${AGENT_MENU_TTY_OUT:-/dev/tty}" 4<"${AGENT_MENU_TTY_IN:-/dev/tty}" || { echo "agent-menu: no terminal" >&2; return 1; }
+  # The menu starts on an empty screen, but for the classic one in a Warp tab. Cleared before the
+  # config's values are read, so that a message about one of them stays, above the menu.
+  if [ "$(menu_host 2>/dev/null)" = tmux ] || [ "$(menu_layout 2>/dev/null)" = projects ]; then clear_screen; fi
   MENU_HOST="$(menu_host)"
   if [ "$MENU_HOST" = tmux ]; then
     MENU_SELF="$(cd "$self_dir" && pwd)/${BASH_SOURCE[0]##*/}"
@@ -1650,14 +1745,12 @@ EOF
   fi
   ROOT="$(projects_root)"
   MENU_HOME="$(menu_home)"; MENU_LAYOUT="$(menu_layout)"
+  if [ "$MENU_LAYOUT" = projects ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then MENU_COLOR=1; fi
   AGENT_MODES="$(agent_modes "$AGENT")"
   MODE_COUNT=0; [ -n "$AGENT_MODES" ] && MODE_COUNT="$(printf '%s\n' "$AGENT_MODES" | grep -c .)"
   if [ "$MODE_COUNT" -gt 1 ]; then MODE_KEY_HOME="M mode   "; MODE_KEY_PICK="Shift+M mode   "; fi
   SESSIONS=()
   set_mode "$am"
-  # Keys come from fd 4 and drawing goes to fd 3, both the terminal; the two
-  # AGENT_MENU_TTY_* variables swap in files so tests can script a session.
-  exec 3>"${AGENT_MENU_TTY_OUT:-/dev/tty}" 4<"${AGENT_MENU_TTY_IN:-/dev/tty}" || { echo "agent-menu: no terminal" >&2; return 1; }
   tty_size
   # Restore at a fresh Warp start (restore-open.sh): the chats due back after the first open in
   # new tabs, and this tab becomes the first one instead of showing the menu.
@@ -1679,12 +1772,16 @@ EOF
   trap 'printf "\033[?25h" >&3' EXIT
   trap 'clear_region; exit 130' INT
   if [ "$MENU_HOST" = warp ]; then pick_launch; return; fi
-  # With `host: tmux` the menu comes back after each chat, until Esc.
+  # With `host: tmux` the menu comes back after each chat, until Esc, on an empty screen: tmux
+  # leaves a line there for each chat left. Only when a launch failed, or the menu had something
+  # to say about it, does what is there stay, above the menu.
   MENU_LEFT=0
   while :; do
-    pick_launch || true
+    MENU_SAID=0
+    pick_launch || MENU_SAID=1
     [ "$MENU_LEFT" = 0 ] || return 0
-    REGION=0; LOADED_MODE="-"; sleep 0.3 2>/dev/null; tty_size; printf '\r\033[J' >&3
+    REGION=0; LOADED_MODE="-"; sleep 0.3 2>/dev/null; tty_size
+    if [ "$MENU_SAID" = 0 ]; then clear_screen; else printf '\r\033[J' >&3; fi
   done
 }
 
@@ -1711,6 +1808,7 @@ lend_terminal() {
 pick_launch() {
   local dir="" mode="" sid="" s in_home=0
   LIST_FILTER=""; LIST_DIR=""
+  [ "$MENU_LAYOUT" != projects ] || load_status
   while :; do
     if [ "$MENU_LAYOUT" = projects ]; then home_list; else home_menu; fi
     case "$PICK" in
@@ -1770,7 +1868,10 @@ pick_launch() {
   fi
   [ -z "$sid" ] || line="$line $sid"
   # The home folder (home_folder) is created, or found unusable, only now that a chat starts there.
-  [ "$in_home" = 0 ] || dir="$(ensure_menu_home "$dir")"
+  if [ "$in_home" = 1 ]; then
+    s="$dir"; dir="$(ensure_menu_home "$s")"
+    [ "$dir" = "$s" ] || MENU_SAID=1
+  fi
   if [ -n "$MODE" ]; then printf '[%s] %s> %s\n' "$MODE" "$dir" "$line" >&3
   else printf '%s> %s\n' "$dir" "$line" >&3; fi
   if [ "$MENU_HOST" = tmux ]; then lend_terminal host_chat "$dir" "$line"; return; fi

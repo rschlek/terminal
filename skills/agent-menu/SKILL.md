@@ -54,7 +54,10 @@ Setup never rewrites an existing config, so add these by hand.
 
 A top-level `layout: projects` (the default is `classic`, the Home, Resume,
 Project... screen) makes the home screen one list the user filters by typing:
-the home folder (or `home_folder`) first, then every project. Picking one opens
+the home folder (or `home_folder`) first, then every project; a home folder that
+is itself a project is the first project, marked `(default)`. An optional
+top-level `status_command: <command line>` shows the first three lines of that
+command's output above the list. Picking a folder opens
 that folder's screen: **New chat**, then its past chats, newest first; for an
 agent without the session list, **New chat** and **Resume**. It works with
 either `host`; the Windows menu ignores the line, and a config that exists gets

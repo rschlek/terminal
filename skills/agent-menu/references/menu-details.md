@@ -192,6 +192,10 @@ Flat on purpose, so both scripts read it line by line with no YAML library:
   layout, below). Missing or empty is `classic`; for any other value the menu
   prints one line naming it and uses `classic`. The Windows menu ignores the key
   and always shows the classic screen.
+- `status_command` (optional, top level; only with `layout: projects`): a command
+  line whose output is the home screen's **Status** section, for example
+  `status_command: uptime` (see The projects layout, below). Without the key
+  nothing runs. The Windows menu ignores it.
 - `start_in` (optional, top level; no effect with `layout: projects`): `home` (the default) or `projects_root`,
   which adds a **Projects root** entry last on the home screen and opens
   **Resume** in the projects root (see the menu below).
@@ -320,23 +324,41 @@ the classic layout; the projects layout, below, has another home screen.
 ### The projects layout
 
 With `layout: projects` the bash menu's home screen is one list, with no Home,
-Resume or Project... step in between:
+Resume or Project... step in between, in these sections:
 
-- With `host: tmux`, the running chats, while there are any, as described under
-  Chats in tmux.
-- **Home (default)**: the home folder (`home_folder` when set), with a blank
-  line after it.
+- **Status**, with a `status_command`: the first three lines the command prints,
+  each cut to the width, without colors. The user's shell runs it, as it does a
+  launch line, when the menu opens and again each time the menu comes back from a
+  chat, never on a key; the menu waits for it. There is no section when it prints
+  nothing, fails, or is still running after two seconds (it is then ended), and
+  none on a terminal too short for it. It gets no input and cannot ask for any.
+  For a menu that itself runs inside tmux, "comes back" is the moment it has
+  switched to the chat, so the lines are as old as that.
+- **Running chats**, with `host: tmux` and while there are any, as described
+  under Chats in tmux.
+- **Projects**, from here on. When the home folder (`home_folder` when set) is a
+  folder directly in the projects root, it is the first row, marked `(default)`,
+  and is not listed again. Any other home folder has a row of its own above this
+  header, **Home (default)**, with a blank line after it. Either is the home
+  entry below. The two paths are compared as they are written, so a home folder
+  that reaches a project through a symbolic link keeps its own row.
 - `+ new project`, when the agent's block (or mode) has a `new_project` line and
   the projects root exists. As in the project view it runs in `projects_root`,
   records nothing, and is never filtered out.
 - The project view's folders, in the project view's order.
 
-The top row is selected when the menu opens. Typing filters the list by name,
-ignoring case, as in the project view: a project by its folder's name, a running
-chat by its session's name or its folder's, the home entry by `Home` or, with
-`home_folder` set, that folder's name. Letters are filter text, so **Shift+M**
+The top row that can be picked is selected when the menu opens. Typing filters
+the list by name, ignoring case, as in the project view: a project, the default
+one too, by its folder's name, a running chat by its session's name, its folder's
+or its title, the **Home (default)** row by `Home` or, with `home_folder` set,
+that folder's name. Letters are filter text, so **Shift+M**
 cycles the modes here. Esc leaves the menu. `start_in` has no effect, and
 without a projects root the list holds the home entry and says what to set.
+
+This screen is in color, from the terminal's own basic colors: each header in its
+own, the running chats in their header's, the home entry in another, the other
+projects in the default color, and the selected row in reverse beside its `>`.
+With `NO_COLOR` set to anything but an empty value, or `TERM=dumb`, it has none.
 
 Enter on the home entry or a project opens that folder's screen:
 
@@ -495,12 +517,18 @@ happens after it.
 - **Running chats.** While any chat runs, the home screen starts with this list:
   session name, `attached` or `detached` (whether any terminal shows it now),
   agent, and the folder it started in, the last one attached to first and
-  selected. It lists the chats of every agent's menu, and only those: the menu
+  selected. A title the agent gave its terminal follows the folder; with
+  `layout: projects` it takes the folder's place, since the session is named
+  after the folder. It lists the chats of every agent's menu, and only those: the menu
   marks its sessions with the tmux user option `@agent_menu 1`
   (`@agent_menu_agent` holds the agent's block name). The list is read again
   every two seconds. Enter attaches, also when another terminal is attached.
 - **Coming back.** Detaching, or the chat ending, brings the menu back; Esc on
-  the home screen leaves it for the prompt. A chat that fails within 10 seconds
+  the home screen leaves it for the prompt. The menu clears the screen when it
+  starts and each time it comes back, so nothing tmux or a login printed stays
+  above it, and leaves the scrollback alone; after a launch that failed it does
+  not, so that the message can be read. (In a Warp tab only `layout: projects`
+  clears the screen, when it starts.) A chat that fails within 10 seconds
   waits for Enter first, so its message can be read. On its own sessions the
   menu sets tmux's `destroy-unattached` and `remain-on-exit` off and sets
   `detach-on-destroy`, whatever the user's `tmux.conf` says.
@@ -929,8 +957,12 @@ For `layout` it checks each value, that the launch and the screen of `classic` o
 an unknown value are those of a missing key, and for `projects` the list's
 contents and order, its filter, a folder's screen (past chats, chats started
 below the folder, no chats, the session list off, Esc, Tab, an `(open)` chat),
-the `+ new project` row, the modes, the running chats, and, in the end to end
-part, a chat started from a folder's screen and detached.
+a home folder that is a project, the `+ new project` row, the modes, the running
+chats, the status lines (none, two, more than three, a command that fails, is
+silent or is too slow), the colors and the cut of a colored line, no color with
+`NO_COLOR` or `TERM=dumb`, and, in the end to end part, a chat started from a
+folder's screen and detached, and a launch that fails. The other cases run with
+`NO_COLOR` set.
 
 `tests/test-setup.ps1` and `tests/test-setup.sh` cover the settings files
 setup changes, with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `WARP_SETTINGS_FILE`,
