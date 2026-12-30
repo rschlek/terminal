@@ -39,10 +39,24 @@
 # detaches from a chat or it ends. Any other value is refused with a message.
 host: warp
 
-# The folder whose subfolders the menu lists under "Project...".
+# The home screen. classic (the default): Home, Resume, Project..., as described below.
+# projects (macOS and Linux; the Windows menu ignores this line): one list to filter by
+# typing, the home folder first and then every folder in projects_root (a home_folder that is
+# one of these is the first of them); picking one opens its own screen, New chat and then that
+# folder's past chats. start_in changes nothing there. Any other value is refused with a message.
+layout: classic
+
+# Optional, for layout: projects: a command whose first three lines of output the home screen
+# shows under Status, above the running chats. It runs when the menu opens and after each chat,
+# for two seconds at most; with no output, or when it fails, there is no such section. Remove the
+# "# " before it to turn it on.
+# status_command: uptime
+
+# The folder whose subfolders the menu lists under "Project...", or in the one list of
+# layout: projects.
 projects_root:
 
-# The menu is Home, Resume, Project... either way. home (the default) keeps
+# For layout: classic. The menu is Home, Resume, Project... either way. home (the default) keeps
 # Resume in the home folder; projects_root opens Resume in projects_root and
 # adds a last entry, Projects root (a fresh session in projects_root).
 start_in: home
