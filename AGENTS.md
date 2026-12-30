@@ -89,6 +89,8 @@ config files (the agent menu's `agents.yaml`, Warp's settings).
   Claude Code's session hooks; `restore-due.ps1` / `restore-due.sh` pick the
   recorded chats due back at a fresh Warp start, and `restore-open.ps1` /
   `restore-open.sh`, which the menu loads at start, reopen them in Warp tabs.
+  `claude-chat-state.sh` tells the menu what the open Claude Code chats in tmux
+  are doing (the config's `chat_state_command`).
   `user-settings.ps1` / `user-settings.sh` hold the edits setup makes to the
   user's own settings files (the record's hooks in each harness's settings,
   `restore_session = false` in Warp's); the list of harnesses is in one place

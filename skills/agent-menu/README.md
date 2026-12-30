@@ -24,14 +24,20 @@ first tab opened with + or Ctrl+T.
 With `host: tmux` in the config the same bash menu serves a machine reached
 over SSH instead of a Warp tab: each chat runs in a tmux session of its own,
 the menu lists the ones still running, and it comes back when the user detaches
-or a chat ends. Setup then installs only the menu and the config, so the
+or a chat ends. Setup then installs only the menu, the chat state helper and the config, so the
 open-chat record and the settings changes below are not part of it. The Windows
 menu ignores the line.
 
 With `layout: projects` in the config the bash menu's home screen is one list,
 the home folder and then every project, and picking a folder shows a new chat
-and that folder's past chats. Its sections (an optional status, the running
+and that folder's past chats. Its sections (an optional status, the recent
 chats, the projects) are in color. The Windows menu ignores this line too.
+Recent chats holds the open chats of `host: tmux` and the ones closed last. What
+an open chat is doing comes from a command the config names
+(`chat_state_command`), so the menu itself knows no agent's internals;
+`scripts/claude-chat-state.sh` is that command for Claude Code. It reads Claude
+Code's own files for running chats, which are not a documented interface, so
+check it after a Claude Code update when the marks look wrong.
 
 ## Open-chat record
 

@@ -897,13 +897,14 @@ msg="$(tmux_setup --check --host tmux)"
 check host-tmux-check-reports "yes yes yes no no no" "$(ok has "$msg" "  host: tmux (from --host)") $(ok has "$msg" "no Warp tab configs, no open-chat record, no change to Warp's settings") $(ok has "$msg" "found tmux 3.3a") $(ok has "$msg" "would ") $(ok has "$msg" ".toml") $(ok has "$msg" hooks)"
 check host-tmux-check-changes-nothing "no no" "$(ok test -e "$AGENT_MENU_DIR") $(ok test -e "$WARP_TAB_CONFIGS_DIR")"
 msg="$(tmux_setup --host tmux --projects-root /fixture/projects)"
-check host-tmux-installs "agent-menu.sh,agents.yaml,plugin-source.txt host: tmux yes" "$(files "$AGENT_MENU_DIR") $(hosts) $(ok grep -qxF 'projects_root: /fixture/projects' "$AGENT_MENU_DIR/agents.yaml")"
+check host-tmux-installs "agent-menu.sh,agents.yaml,claude-chat-state.sh,plugin-source.txt host: tmux yes" "$(files "$AGENT_MENU_DIR") $(hosts) $(ok grep -qxF 'projects_root: /fixture/projects' "$AGENT_MENU_DIR/agents.yaml")"
 check host-tmux-leaves-warp-and-agents "no settings.json  settings.toml {} yes" "$(ok test -e "$WARP_TAB_CONFIGS_DIR") $(files "$CLAUDE_CONFIG_DIR") $(files "$CODEX_HOME") $(files "$(dirname "$toml")") $(cat "$json") $([ "$(cat "$toml")" = "${warp_base%$'\n'}" ] && echo yes || echo no)"
 check host-tmux-says-how-to-start "yes yes" "$(ok has "$msg" "start the claude menu with: bash '$AGENT_MENU_DIR/agent-menu.sh' claude") $(ok has "$msg" "start the codex menu with: bash '$AGENT_MENU_DIR/agent-menu.sh' codex")"
+check host-tmux-says-chat-state "yes" "$(ok has "$msg" "chat_state_command: bash '$AGENT_MENU_DIR/claude-chat-state.sh'")"
 # A second run without the flag follows the config's own line.
 before="$(cat "$AGENT_MENU_DIR/agents.yaml")"
 tmux_setup > /dev/null
-check host-tmux-rerun-follows-config "agent-menu.sh,agents.yaml,plugin-source.txt no yes" "$(files "$AGENT_MENU_DIR") $(ok test -e "$WARP_TAB_CONFIGS_DIR") $([ "$before" = "$(cat "$AGENT_MENU_DIR/agents.yaml")" ] && echo yes || echo no)"
+check host-tmux-rerun-follows-config "agent-menu.sh,agents.yaml,claude-chat-state.sh,plugin-source.txt no yes" "$(files "$AGENT_MENU_DIR") $(ok test -e "$WARP_TAB_CONFIGS_DIR") $([ "$before" = "$(cat "$AGENT_MENU_DIR/agents.yaml")" ] && echo yes || echo no)"
 # tmux missing: said, and setup goes on.
 msg="$(command() { [ "$2" != tmux ] || return 1; builtin command "$@"; }; export -f command; run_setup --check)"
 check host-tmux-missing-reported "yes" "$(ok has "$msg" "WARNING: tmux is not installed; until it is, the menu runs chats directly in its own terminal")"

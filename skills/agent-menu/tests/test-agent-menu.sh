@@ -7,7 +7,8 @@
 # script, `host: tmux` (the host line, Warp's output unchanged, session names, the running
 # chats, and the menu end to end on private tmux servers, skipped where tmux is missing), and
 # `layout: projects` (the layout line, the classic screens unchanged, the list, a folder's screen,
-# the status lines, the colors).
+# the status lines, the colors, the recent chats with their states, and claude-chat-state.sh against
+# made-up session files and processes).
 #
 # Everything runs in a temp folder: AGENT_MENU_DIR, WARP_TAB_CONFIGS_DIR, WARP_SETTINGS_FILE,
 # CODEX_HOME and HOME point into it, so no real config, tab config, settings file or Warp tab
@@ -32,6 +33,8 @@ export WARP_SETTINGS_FILE="$work/warp/settings.toml" CODEX_HOME="$work/codex-non
 unset CLAUDE_CONFIG_DIR AGENT_MENU_TEMP_DIR AGENT_MENU_REFRESHED AGENT_MENU_PROCESS_SNAPSHOT
 # No color but in the cases about color, which clear this.
 export NO_COLOR=1
+# One time zone, so that a file's time reads the same everywhere.
+export TZ=UTC
 mkdir -p "$HOME" "$AGENT_MENU_DIR" "$WARP_TAB_CONFIGS_DIR"
 # No Warp above the menu (an empty stand-in for the process table), so no menu run here
 # restores, except in 4d, which sets its own.
@@ -804,7 +807,7 @@ check refresh-not-again "1" "$(bash "$installed" --entries > /dev/null; grep -c 
 # With `host: tmux`, set up without the restore scripts, a refresh does not bring them in.
 export AGENT_MENU_DIR="$work/menu5"
 bash "$cache/1.4.0/skills/agent-menu/scripts/setup.sh" --host tmux > /dev/null
-check refresh-tmux-no-restore-scripts "yes|agent-menu.sh,agents.yaml,plugin-source.txt" "$(bash "$AGENT_MENU_DIR/agent-menu.sh" --entries > /dev/null; grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/agent-menu.sh" && echo yes || echo no)|$(ls "$AGENT_MENU_DIR" | paste -sd, -)"
+check refresh-tmux-no-restore-scripts "yes|agent-menu.sh,agents.yaml,claude-chat-state.sh,plugin-source.txt" "$(bash "$AGENT_MENU_DIR/agent-menu.sh" --entries > /dev/null; grep -q 'marker-1.5.0' "$AGENT_MENU_DIR/agent-menu.sh" && echo yes || echo no)|$(ls "$AGENT_MENU_DIR" | paste -sd, -)"
 export AGENT_MENU_DIR="$work/menu4"
 # A record that is not a version, or a plugin that is gone: the menu runs as it is, silently.
 write_source_record "$AGENT_MENU_DIR" "$cache/1.5.0" terminal garbage
@@ -840,7 +843,7 @@ done
 host_config "host: screen"
 check host-unknown "warp|agent-menu: host 'screen' is not one the menu knows (use warp or tmux); using warp" "$(menu_host 2>"$work/host-err")|$(cat "$work/host-err")"
 
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n[ "$2" != list-sessions ] || cat "%s" 2>/dev/null\n[ "$2" != list-panes ] || cat "%s-${4%%:}" 2>/dev/null\n[ "$2" != display-message ] || echo client-1\n' "$work/stub.log" "$work/stub.sessions" "$work/stub.title" > "$work/stub/tmux"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n[ "$2" != list-sessions ] || cat "%s" 2>/dev/null\nif [ "$2 $3" = "list-panes -a" ]; then for f in "%s"-*; do [ -f "$f" ] && printf "%%s\\t%%s\\n" "${f##*-}" "$(cat "$f")"; done\nelif [ "$2" = list-panes ]; then cat "%s-${4%%:}" 2>/dev/null; fi\n[ "$2" != display-message ] || echo client-1\n' "$work/stub.log" "$work/stub.sessions" "$work/stub.title" "$work/stub.title" > "$work/stub/tmux"
 chmod +x "$work/stub/tmux"
 # The title a stub session's pane has, in stub.title-<session id>; none without the file.
 printf '1\t100\t$1\talpha\tattached\tclaude\t%s\n' "$root/alpha" > "$work/stub.sessions"
@@ -897,7 +900,8 @@ check tmux-running-none-no-section "$(printf '%s\n' "$want_screen" | sed -e $'s/
 
 # --- 7b. The layout line: what the home screen is. Missing, `classic` or a value the menu does
 # not know is the menu as it was.
-layout_config() { host_config "layout: projects${1:+$'\n'$1}"; }
+# Without recent chats, which have their own part below.
+layout_config() { host_config "layout: projects"$'\n'"recent_chats: 0${1:+$'\n'$1}"; }
 # frame <text>: the last screen drawn that holds the text, without control sequences and the
 # spaces at the ends of its lines.
 frame() {
@@ -1002,11 +1006,11 @@ session claude "$ENTER$ESC$ESC" > /dev/null
 check layout-home-project-escape-to-list "yes" "$(frame Projects | grep -q '^ > alpha (default)' && echo yes || echo no)"
 # The only project: no word of a list without projects.
 mkdir -p "$work/one/hub"
-printf 'layout: projects\nprojects_root: %s\nhome_folder: %s\nclaude:\n  new: claude {args}\n' "$work/one" "$work/one/hub" > "$AGENT_MENU_DIR/agents.yaml"
+printf 'layout: projects\nrecent_chats: 0\nprojects_root: %s\nhome_folder: %s\nclaude:\n  new: claude {args}\n' "$work/one" "$work/one/hub" > "$AGENT_MENU_DIR/agents.yaml"
 session claude "$ESC" > /dev/null
 check layout-home-project-alone " Projects| > hub (default)|| filter: _" "$(frame Projects | sed -n '3,6p' | paste -sd'|' -)"
 # No projects root: the home folder still works and the list says what to set.
-printf 'layout: projects\nclaude:\n  new: claude {args}\n' > "$AGENT_MENU_DIR/agents.yaml"
+printf 'layout: projects\nrecent_chats: 0\nclaude:\n  new: claude {args}\n' > "$AGENT_MENU_DIR/agents.yaml"
 check layout-no-projects-root "cd -- '$HOME' && claude|yes" "$(session claude "$ENTER$ENTER")|$(frame 'chats in' | grep -q '^   no projects root - set projects_root in ' && echo yes || echo no)"
 
 # A folder's screen: New chat, then the chats started there, newest first. A project's include
@@ -1090,44 +1094,58 @@ check layout-mode-store "cd -- '$root/gamma' && alt-launch --resume s-alt" "$(se
 check layout-mode-in-folder "cd -- '$root/gamma' && mc --fixture-flag --resume|plain" "$(session mc "gam${ENTER}M$DOWN$ENTER")|$(selected_mode mc)"
 rm -f "$(mode_file)"
 
-# With `host: tmux` the running chats come first and are filtered with the rest.
-layout_config "host: tmux"
-printf '1\t300\t$3\tgamma\tattached\tcodex\t%s\n1\t100\t$1\talpha\tdetached\tclaude\t%s\n' "$root/gamma" "$root/alpha" > "$work/stub.sessions"
-stubbed session_raw claude "$ESC" > /dev/null 2>&1
-check layout-running-first " claude
+# --- 7c. Recent chats. First with `host: tmux`, no past chats and no chat_state_command: the open
+# chats, idle, the one used last first. In a plain locale, so with the ASCII marks.
+lc_all_before="${LC_ALL-unset}"; export LC_ALL=C
+no_past="$work/claude-empty"
+recent_config() { host_config "layout: projects"$'\n'"host: tmux${1:+$'\n'$1}"; }
+open_row() { printf '1\t%s\t$%s\t%s\tdetached\tclaude\t%s\t%s\n' "$1" "$1" "$2" "$3" "$4"; } # open_row <number> <name> <folder> <activity>
+recent_config
+{ open_row 3 gamma "$root/gamma" 1767261600; open_row 1 alpha-2 "$root/alpha" 1767258000; } > "$work/stub.sessions"
+CLAUDE_CONFIG_DIR="$no_past" stubbed session_raw claude "$ESC" > /dev/null 2>&1
+check recent-open-first " claude
 
- Running chats
- > gamma                    attached  codex    gamma
-   alpha                    detached  claude   alpha
+ Recent chats                                     Project  Last active
+>o gamma                                          gamma    Thu Jan 1, 10:00 AM
+ o alpha                                          alpha    Thu Jan 1, 9:00 AM
+   All chats...
 
    Home (default)           chats in $HOME
 
  Projects
-   gamma                    The gamma project" "$(frame Home | head -10)"
+   gamma                    The gamma project" "$(frame Home | head -11)"
 : > "$work/stub.log"
-check layout-running-pick "|yes" "$(TMUX=x,1,0 TMUX_PANE=%7 stubbed session_raw claude "alph$ENTER" 2>&1)|$(grep -qF 'switch-client -c client-1 -t $1' "$work/stub.log" && echo yes || echo no)"
-check layout-running-filtered " Running chats| > alpha                    detached  claude   alpha|| Projects|   alpha                    Folded alpha.|   alpha-two" "$(frame 'filter: alph_' | sed -n '3,8p' | paste -sd'|' -)"
-# A chat with a title shows it in the folder's place, in line with the folders of the others.
+check recent-open-pick "|yes" "$(CLAUDE_CONFIG_DIR="$no_past" TMUX=x,1,0 TMUX_PANE=%7 stubbed session_raw claude "alph$ENTER" 2>&1)|$(grep -qF 'switch-client -c client-1 -t $1' "$work/stub.log" && echo yes || echo no)"
+check recent-open-filtered " Recent chats                                     Project  Last active|>o alpha                                          alpha    Thu Jan 1, 9:00 AM|| Projects|   alpha                    Folded alpha.|   alpha-two" "$(frame 'filter: alph_' | sed -n '3,8p' | paste -sd'|' -)"
+check recent-open-by-session-name "yes" "$(CLAUDE_CONFIG_DIR="$no_past" stubbed session_raw claude "pha-2$ESC" > /dev/null 2>&1; frame 'filter: pha-2_' | grep -q '^>o alpha ' && echo yes || echo no)"
+# The title of its terminal, without the status mark in front, says what an open chat is about;
+# the host's name and the agent's say nothing.
 echo '* Fix the parser' > "$work/stub.title-\$1"
-stubbed session_raw claude "$ESC" > /dev/null 2>&1
-check layout-running-title " > gamma                    attached  codex    gamma|   alpha                    detached  claude   Fix the parser" "$(frame Home | sed -n '4,5p' | paste -sd'|' -)"
+for v in "$(hostname)" "* Claude Code" "claude" ""; do
+  echo "$v" > "$work/stub.title-\$3"
+  CLAUDE_CONFIG_DIR="$no_past" stubbed session_raw claude "$ESC" > /dev/null 2>&1
+  check "recent-open-title <$([ "$v" = "$(hostname)" ] && echo host || echo "$v")>" "gamma|Fix the parser" "$(frame Home | sed -n '4,5p' | cut -c4-49 | sed 's/ *$//' | paste -sd'|' -)"
+done
+rm -f "$work/stub.title-\$3"
 
-# The status lines, above the running chats: the first three of what status_command prints, read
+export CLAUDE_CONFIG_DIR="$no_past"
+# The status lines, above the recent chats: the first three of what status_command prints, read
 # once however many keys come, and no section when it prints nothing, fails or takes too long.
-status_config() { layout_config "host: tmux"$'\n'"home_folder: $root/gamma"$'\n'"$1"; }
-status_top() { stubbed session_raw claude "${1:-}$ESC" > /dev/null 2>&1; frame Projects | sed -n '3,8p' | paste -sd'|' -; }
-no_status=" Running chats| > gamma                    attached  codex    gamma|   alpha                    detached  claude   Fix the parser|| Projects|   gamma (default)          The gamma project"
+status_config() { recent_config "home_folder: $root/gamma"$'\n'"$1"; }
+status_top() { stubbed session_raw claude "${1:-}$ESC" > /dev/null 2>&1; frame Projects | sed -n '3,9p' | paste -sd'|' -; }
+chats_top=" Recent chats                                     Project  Last active|>o gamma                                          gamma    Thu Jan 1, 10:00 AM"
+no_status="$chats_top| o Fix the parser                                 alpha    Thu Jan 1, 9:00 AM|   All chats...|| Projects|   gamma (default)          The gamma project"
 status_config ""
 check layout-status-no-key "$no_status" "$(status_top)"
 status_config "status_command: echo run >> '$work/status.runs'; echo 'load 0.10'; echo 'disk 40%'"
-check layout-status-two-lines " Status|   load 0.10|   disk 40%|| Running chats| > gamma                    attached  codex    gamma" "$(status_top)"
+check layout-status-two-lines " Status|   load 0.10|   disk 40%||$chats_top| o Fix the parser                                 alpha    Thu Jan 1, 9:00 AM" "$(status_top)"
 # Keys, a filter and a folder's screen do not read it again; coming back from a chat does.
 rm -f "$work/status.runs"; status_top "$DOWN$DOWN${UP}gam$DOWN$ENTER" > /dev/null
 check layout-status-run-once "yes|1" "$(frame 'New chat' | grep -q '^ > New chat' && echo yes || echo no)|$(grep -c run "$work/status.runs")"
 rm -f "$work/status.runs"; status_top "$ENTER" > /dev/null
 check layout-status-run-after-chat "2" "$(grep -c run "$work/status.runs")"
 status_config "status_command: seq 1 5"
-check layout-status-three-at-most " Status|   1|   2|   3|| Running chats" "$(status_top)"
+check layout-status-three-at-most " Status|   1|   2|   3||$chats_top" "$(status_top)"
 for v in "false" "echo text; exit 3" "true" "echo '  '" "no-such-command-here"; do
   status_config "status_command: $v"; check "layout-status-none <$v>" "$no_status" "$(status_top)"
 done
@@ -1148,13 +1166,14 @@ in_color() { NO_COLOR='' TERM="${2:-xterm}" stubbed session_raw claude "$1$ESC" 
 status_config "status_command: echo 'load 0.10'"
 wide="$(printf 'word %.0s' $(seq 1 30))"; echo "* $wide" > "$work/stub.title-\$1"
 in_color ""
-check layout-color-headers "^[[1;33m Status^[[0m|^[[1;32m Running chats^[[0m|^[[1;36m Projects^[[0m" "$(painted Status)|$(painted Running)|$(painted ' Projects')"
-check layout-color-rows "   load 0.10|^[[32;7m > gamma                    attached  codex    gamma^[[0m|^[[35m   gamma (default)          The gamma project^[[0m|   delta                    " "$(painted load)|$(painted ' > ')|$(painted '(default)')|$(painted '   delta')"
-row="   alpha                    detached  claude   $wide"
-check layout-color-cut "^[[32m${row:0:79}^[[0m" "$(painted '   alpha                    detached')"
-in_color "$DOWN$DOWN"
-check layout-color-selected-default "^[[35;7m > gamma (default)          The gamma project^[[0m" "$(painted ' > ')"
+check layout-color-headers "^[[1;33m Status^[[0m|^[[1;32m Recent chats                                     Project  Last active^[[0m|^[[1;36m Projects^[[0m" "$(painted Status)|$(painted Recent)|$(painted ' Projects')"
+check layout-color-rows "   load 0.10|^[[7m>^[[2mo^[[22m gamma                                          gamma    Thu Jan 1, 10:00 AM^[[0m|^[[35m   gamma (default)          The gamma project^[[0m|   delta                    " "$(painted load)|$(painted '>')|$(painted '(default)')|$(painted '   delta')"
+check layout-color-cut " ^[[2mo^[[22m ${wide:0:42}...  alpha    Thu Jan 1, 9:00 AM^[[0m" "$(painted word)"
+check layout-color-cut-on-text $'\033[1;32mabc\033[0m|\033[7m>\033[32mo\033[39m a\033[0m|\033[7m>\033[32m\033[39m\033[0m|abcd' \
+  "$(cut_styled $'\033[1;32mabcdef' 3; printf '%s|' "$REPLY"; cut_styled $'\033[7m>\033[32mo\033[39m abc' 4; printf '%s|' "$REPLY"; cut_styled $'\033[7m>\033[32mo\033[39m abc' 1; printf '%s|' "$REPLY"; cut_styled abcdef 4; printf '%s' "$REPLY")"
 in_color "$DOWN$DOWN$DOWN"
+check layout-color-selected-default "^[[35;7m > gamma (default)          The gamma project^[[0m" "$(painted ' > ')"
+in_color "$DOWN$DOWN$DOWN$DOWN"
 check layout-color-selected-project "^[[7m > alpha                    Folded alpha.^[[0m" "$(painted ' > ')"
 # No color: only the escape sequences that move the cursor and clear, and the same text.
 no_sgr() { grep -q $'\033\\[[0-9;]*m' "$work/screen" && echo no || echo yes; }
@@ -1164,14 +1183,225 @@ for v in "1|xterm" "0|xterm" "|dumb"; do
   check "layout-no-color <$v>" "yes|yes" "$(no_sgr)|$([ "$(plain_screen)" = "$got" ] && echo yes || echo no)"
 done
 rm -f "$work"/stub.title-*
-layout_config "host: tmux"
-# Many chats: the list scrolls, the home folder stays in view, and no screen is taller than the terminal.
-for i in $(seq 1 20); do printf '1\t%s\t$%s\tchat-%s\tdetached\tclaude\t/x\n' "$((500 - i))" "$i" "$i"; done > "$work/stub.sessions"
-stubbed session_raw claude "$(printf "$DOWN%.0s" $(seq 1 14))$ESC" > /dev/null 2>&1
-check layout-running-scrolls "yes|yes|yes|24" "$(frame '> chat-15 ' | grep -q '^ > chat-15 ' && echo yes || echo no)|$(frame '> chat-15 ' | grep -q ' more, Up/Down scrolls' && echo yes || echo no)|$(frame '> chat-15 ' | grep -q '^   Home (default)' && echo yes || echo no)|$(frame '> chat-15 ' | wc -l | tr -d ' ')"
-status_config "status_command: seq 1 3"
-stubbed session_raw claude "$(printf "$DOWN%.0s" $(seq 1 14))$ESC" > /dev/null 2>&1
-check layout-status-with-many-chats "24|   gamma (default)          The gamma project" "$(frame '> chat-15 ' | wc -l | tr -d ' ')|$(frame '> chat-15 ' | grep default)"
+export CLAUDE_CONFIG_DIR="$work/claude"
+
+# What chat_state_command says: the order, the marks, the words. Chats at work or waiting first,
+# then the rest, open or closed, each part by last activity. A chat it leaves out is idle with
+# tmux's time, as is one whose line says something else.
+states="$work/states"
+state_config() { recent_config "chat_state_command: cat '$states'"$'\n'"${1:-}"; }
+recent() { stubbed bash "$scripts/agent-menu.sh" --recent "${1:-claude}" 2>&1; }
+brief() { cut -f1,2 | sed 's/	/ /' | paste -sd, -; }
+state_config
+{ open_row 1 one "$root/alpha" 1767258000; open_row 2 two "$root/alpha" 1767258001; open_row 3 three "$root/gamma" 1767258002
+  open_row 4 four "$HOME" 1767258003; open_row 5 five "$root/alpha/sub" 1767265200; } > "$work/stub.sessions"
+for i in 1 2 3 4 5; do echo "* Chat $i" > "$work/stub.title-\$$i"; done
+printf '$1\tidle\t1767254400\tid-1\r\n$2\tworking\t1767250000\n$3\twaiting\t1767250005\tid-3\n$4\tasleep\tsoon\tnot an id\n$9\tworking\t1\tid-9\n' > "$states"
+check recent-states "waiting	three	gamma	1767250005	Now - waiting on you	Chat 3
+working	two	alpha	1767250000	Now	Chat 2
+idle	five	alpha	1767265200	Thu Jan 1, 11:00 AM	Chat 5
+idle	four	home	1767258003	Thu Jan 1, 9:00 AM	Chat 4
+closed	s-ai	alpha	1767258000	Thu Jan 1, 9:00 AM	Second title" "$(recent)"
+stubbed session_raw claude "$ESC" > /dev/null 2>&1
+check recent-marks ">? Chat 3                                         gamma    Now - waiting on you
+ * Chat 2                                         alpha    Now
+ o Chat 5                                         alpha    Thu Jan 1, 11:00 AM
+ o Chat 4                                         home     Thu Jan 1, 9:00 AM
+   Second title                                   alpha    Thu Jan 1, 9:00 AM
+   All chats..." "$(frame Home | sed -n '4,9p')"
+NO_COLOR='' TERM=xterm stubbed session_raw claude "$ESC" > /dev/null 2>&1
+check recent-mark-colors "^[[7m>^[[33m?^[[39m Chat 3| ^[[32m*^[[39m Chat 2| ^[[2mo^[[22m Chat 5|   Second title" \
+  "$(painted 'Chat 3' | sed 's/  .*//')|$(painted 'Chat 2' | sed 's/  .*//')|$(painted 'Chat 5' | sed 's/  .*//')|$(painted 'Second title' | sed 's/\(title\) .*/\1/')"
+utf8="$(locale -a 2>/dev/null | grep -i 'utf-\{0,1\}8$' | head -1)"
+if [ -n "$utf8" ]; then
+  LC_ALL="$utf8" stubbed session_raw claude "$ESC" > /dev/null 2>&1
+  # The columns are counted in characters, so the marks move nothing.
+  check recent-marks-utf8 $'>\xe2\x97\x90 Chat 3                                         gamma    Now \xc2\xb7 waiting on you\n \xe2\x97\x8f Chat 2                                         alpha    Now\n \xe2\x97\x8b Chat 5                                         alpha    Thu Jan 1, 11:00 AM|   All chats\xe2\x80\xa6' \
+    "$(frame Home | sed -n '4,6p')|$(frame Home | sed -n 9p)"
+fi
+
+# One list: a chat that is open is not among the closed ones too, known by its id, or without one
+# by its folder and title. Closed ones are in the order of their last message, whatever touched
+# the file later.
+state_config "recent_chats: 4"
+open_row 1 one "$root/alpha" 1767258000 > "$work/stub.sessions"
+printf '$1\tidle\t1767254400\ts-ai\n' > "$states"
+check recent-open-not-closed-by-id "closed s-two,closed s-sub,idle one,closed s-noai" "$(recent | brief)"
+printf '$1\tidle\t1767254400\n' > "$states"; echo '* Second title' > "$work/stub.title-\$1"
+check recent-open-not-closed-by-title "closed s-two,closed s-sub,idle one,closed s-noai" "$(recent | brief)"
+echo '* Chat 1' > "$work/stub.title-\$1"
+check recent-other-title-both "closed s-ai,closed s-two,closed s-sub,idle one" "$(recent | brief)"
+sess f-late s-late 202601011200 "$(uline "$root/gamma" '"asked long ago"' | sed 's/}$/,"timestamp":"2025-12-31T23:30:00.123Z"}/')" \
+  '{"type":"system","subtype":"informational","content":"a notice","timestamp":"2026-01-01T12:00:00.000Z"}'
+sess f-late s-newer 202601011100 "$(uline "$root/gamma" '"asked later"' | sed 's/}$/,"timestamp":"2026-01-01T10:59:59.000Z"}/')"
+check recent-last-message "closed	s-newer	gamma	1767265199	Thu Jan 1, 10:59 AM	asked later" "$(recent | head -1)"
+recent_config "recent_chats: 20"; : > "$work/stub.sessions"
+check recent-last-message-order "yes" "$(recent | awk -F'\t' '$2 == "s-late" { ok = ($4 == 1767223800 && last >= $4) } { last = $4 } END { print ok ? "yes" : "no" }')"
+rm -rf "$P/f-late"
+# No useful title on its terminal: the chat's title in the store, and without one the project.
+state_config "recent_chats: 1"; open_row 1 one "$root/alpha" 1767258000 > "$work/stub.sessions"
+echo '* Claude Code' > "$work/stub.title-\$1"
+printf '$1\tworking\t1767254400\ts-ai\n' > "$states"; check recent-title-from-store "Second title" "$(recent | cut -f6)"
+printf '$1\tworking\t1767254400\tno-such-chat\n' > "$states"; check recent-title-from-project "alpha" "$(recent | cut -f6)"
+# A chat that began with a slash command is not called after what that leaves in it.
+sess f-slash s-slash 202601011300 "$(uline "$root/gamma" '"<command-name>/model</command-name>"')" "$(uline "$root/gamma" '"the real question"')"
+check recent-title-slash-command "the real question" "$(: > "$work/stub.sessions"; recent | cut -f6)"
+rm -rf "$P/f-slash"
+
+# The size rule: recent_chats rows (5 without the key), and every chat at work or waiting past it.
+for n in "|5" "recent_chats: 3|3" "recent_chats: '2'|2" "recent_chats: 0|0" "recent_chats: |5"; do
+  recent_config "${n%|*}"; check "recent-size <${n%|*}>" "${n##*|}" "$(recent | grep -c .)"
+done
+recent_config "recent_chats: many"
+check recent-size-refused "agent-menu: recent_chats 'many' is not a number of rows (0 to 999); using 5|6" "$(recent | head -1)|$(recent | grep -c .)"
+for i in 1 2 3 4 5 6 7 8; do open_row "$i" "c$i" "$root/alpha" "$((1767260000 + i))"; echo "* Chat $i" > "$work/stub.title-\$$i"; done > "$work/stub.sessions"
+for i in 1 2 3 4 5 6 7; do printf '$%s\t%s\t%s\tid-%s\n' "$i" "$([ $((i % 2)) = 0 ] && echo waiting || echo working)" "$((1767250000 + i))" "$i"; done > "$states"
+state_config
+check recent-more-than-five-busy "working c7,waiting c6,working c5,waiting c4,working c3,waiting c2,working c1" "$(recent | brief)"
+stubbed session_raw claude "$ESC" > /dev/null 2>&1
+check recent-more-than-five-drawn "7|yes" "$(frame Home | grep -c ' Now')|$(frame Home | grep -q '^   All chats' && echo yes || echo no)"
+state_config "recent_chats: 0"
+check recent-zero-still-busy "7" "$(recent | grep -c .)"
+grep -v '^\$[4-7]' "$states" > "$states.few" && mv "$states.few" "$states"; state_config
+check recent-idle-fill-the-rest "working c3,waiting c2,working c1,idle c8,idle c7" "$(recent | brief)"
+# An open chat past the rule is found by the filter.
+: > "$work/stub.log"
+TMUX=x,1,0 TMUX_PANE=%7 stubbed session_raw claude "Chat 4$ENTER" > /dev/null 2>&1
+check recent-filter-finds-hidden-open "yes" "$(grep -qF 'switch-client -c client-1 -t $4' "$work/stub.log" && echo yes || echo no)"
+
+# Without the command, or when it fails, is too slow or prints something else: every open chat is
+# idle with tmux's time.
+printf '$1\tworking\t1767254400\tid-1\n' > "$states"
+{ open_row 1 one "$root/alpha" 1767268800; open_row 2 two "$root/alpha" 1767268801; } > "$work/stub.sessions"
+want="idle	two	alpha	1767268801	Thu Jan 1, 12:00 PM	Chat 2
+idle	one	alpha	1767268800	Thu Jan 1, 12:00 PM	Chat 1"
+recent_config; check recent-no-state-command "$want" "$(recent | head -2)"
+for v in "cat '$states'; exit 3" "no-such-command-here" "true" "echo nonsense" "cat '$states'; sleep 31.6"; do
+  recent_config "chat_state_command: $v"; began=$SECONDS
+  check "recent-state-command-none <${v##*; }>" "$want|yes" "$(recent | head -2)|$([ $((SECONDS - began)) -lt 5 ] && echo yes || echo no)"
+done
+
+# Enter: an open chat is shown, a closed one resumed in its folder, `All chats` opens the session
+# list, where an open chat is marked and Enter goes to it instead of opening it twice.
+recent_config; : > "$work/stub.sessions"; rm -f "$work"/stub.title-*
+check recent-warp-pick "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai" "$(host_config "layout: projects"; session claude "$ENTER")"
+check recent-warp-pick-second "cd -- '$root/alpha-two' && claude --fixture-flag --resume s-two" "$(session claude "$DOWN$ENTER")"
+check recent-warp-all "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai|yes" "$(session claude "All ch$ENTER$ENTER")|$(frame RESUME | grep -q 'RESUME a chat from any folder' && echo yes || echo no)"
+check recent-all-escape-to-list "yes" "$(session claude "$DOWN$DOWN$DOWN$DOWN$DOWN$ENTER$ESC$ESC"; frame Home | grep -q '^>  All chats\.\.\.$' && echo yes || echo no)"
+# The project a typed name finds comes before its past chats, and a past chat's own title finds it.
+check recent-filter-project-first "cd -- '$root/gamma' && claude --fixture-flag" "$(session claude "gam$ENTER$ENTER")"
+check recent-filter-title "cd -- '$root/alpha' && claude --fixture-flag --resume s-ai" "$(session claude "SECOND$ENTER")"
+# A chat open in another Warp tab is left out: it cannot be shown from here.
+export AGENT_MENU_PROCESS_SNAPSHOT="$work/snapshot.tsv"
+ocrec "$AGENT_MENU_DIR/open-chats" s-ai 9101 2026-11-29T10:00:00.000Z 2026-11-29T10:00:01.000Z
+check recent-warp-open-left-out "s-two" "$(recent | head -1 | cut -f2)"
+rm -rf "$AGENT_MENU_DIR/open-chats"; unset AGENT_MENU_PROCESS_SNAPSHOT
+# Another mode has another store, and so other chats.
+printf 'mc:\n  args:\n  new: mc {args}\n  resume: mc {args} --resume\n  session_list: claude\n  mode: first\n  mode: other\n  other.sessions: %s\n' "$alt_store" >> "$AGENT_MENU_DIR/agents.yaml"
+check recent-follows-mode "cd -- '$root/gamma' && mc --resume s-alt" "$(session mc "${DOWN}M$UP$UP$UP$UP$ENTER")"
+rm -f "$(mode_file)"
+# Without a session list, `All chats` is the agent's own resume line in the home folder.
+printf 'codex:\n  new: codex\n  resume_all: codex resume --all\n' >> "$AGENT_MENU_DIR/agents.yaml"
+awk '{ print } $0 == "layout: projects" { print "host: tmux" }' "$AGENT_MENU_DIR/agents.yaml" > "$work/recent-codex" && cp "$work/recent-codex" "$AGENT_MENU_DIR/agents.yaml"
+open_row 1 one "$root/alpha" 1767268800 > "$work/stub.sessions"
+stubbed session_raw codex "$DOWN$ENTER$ESC" > /dev/null 2>&1
+check recent-no-list "yes|yes" "$(frame Home | grep -q '^ o alpha\|^>o alpha' && echo yes || echo no)|$(grep -qF "$HOME> codex resume --all" "$work/screen" && echo yes || echo no)"
+state_config; echo '* Chat 1' > "$work/stub.title-\$1"; printf '$1\tidle\t1767254400\ts-ai\n' > "$states"; : > "$work/stub.log"
+TMUX=x,1,0 TMUX_PANE=%7 stubbed session_raw claude "All ch${ENTER}second$ENTER" > /dev/null 2>&1
+check recent-all-enters-open "yes|yes|no" "$(frame '(open) Second title' | grep -q '^ > (open) Second title' && echo yes || echo no)|$(grep -qF 'switch-client -c client-1 -t $1' "$work/stub.log" && echo yes || echo no)|$(grep -q new-session "$work/stub.log" && echo yes || echo no)"
+
+# Refreshing keeps the selection on its chat: moved, ended and now closed, or gone.
+AGENT=claude; MODE=""; SESSION_KIND=claude; ROOT="$root"; MENU_HOME="$HOME"; HAVE_TMUX=1; MENU_HOST=tmux; RECENT_MAX=5; HOST_NAME=""
+refreshed() { # refreshed <item> <sessions> <states>: what the item is after they changed
+  reload_recent chat >/dev/null 2>&1; load_recent; printf '%s' "$2" > "$work/stub.sessions"; printf '%s' "$3" > "$states"; reload_recent "$1"; printf '%s|' "$REPLY"
+}
+s1="$(open_row 1 one "$root/alpha" 1767268800)"$'\n'; s2="$(open_row 2 two "$root/alpha" 1767268801)"$'\n'
+printf '%s' "$s1$s2" > "$work/stub.sessions"; printf '$1\tidle\t1767268800\ts-ai\n' > "$states"
+check recent-selection-kept "chat 0|chat 0|all|" "$(PATH="$work/stub:$PATH"; load_recent
+  printf '$1\tworking\t1767268800\ts-ai\n' > "$states"; reload_recent "chat 1"; printf '%s|' "$REPLY"
+  printf '%s' "$s2" > "$work/stub.sessions"; load_open; printf '%s' "$s1" > "$work/stub.sessions"; load_recent; : > "$work/stub.sessions"; reload_recent "chat 0"; printf '%s|' "$REPLY"
+  reload_recent all; printf '%s|' "$REPLY")"
+printf '%s' "$s1$s2" > "$work/stub.sessions"; : > "$states"
+check recent-selection-gone "chat gone" "$(PATH="$work/stub:$PATH"; load_recent; : > "$work/stub.sessions"; reload_recent "chat 0"; printf '%s' "$REPLY")"
+# What was read of the store is read again only when the file changed.
+check recent-store-read-once "yes|0|1" "$(PATH="$work/stub:$PATH"; load_past 3; first="${PAST[*]}"; reads=0
+  eval "real_$(declare -f read_session)"; read_session() { reads=$((reads + 1)); real_read_session "$@"; }
+  load_past 3; [ "$first" = "${PAST[*]}" ] && printf 'yes|%s|' "$reads"; touch -t 202601010901 "$P/f-alpha/s-ai.jsonl"; load_past 3; printf '%s' "$reads")"
+touch -t 202601010900 "$P/f-alpha/s-ai.jsonl"
+HAVE_TMUX=0; MENU_HOST=warp; MENU_HOME=""; ROOT=""; MODE=""; HOST_NAME=""
+
+# Dates, in the zone of the user; the day before is found across a change of the clocks.
+when() { last_active "$(( $1 ))" "$2"; printf '%s|' "$REPLY"; }
+now=1798670400 # Wed Dec 30 2026, 22:40 UTC
+check recent-dates "Today, 10:40 PM|Today, 12:00 AM|Yesterday, 11:59 PM|Yesterday, 12:00 AM|Mon Dec 28, 11:59 PM|Tue Dec 1, 12:05 PM||" \
+  "$(when now "$now"; when 1798588800 "$now"; when 1798588799 "$now"; when 1798502400 "$now"; when 1798502399 "$now"; when 1796126700 "$now"; when 0 "$now")"
+if [ "$(TZ=America/New_York date +%Z)" != "$(TZ=UTC date +%Z)" ]; then
+  # Nov 1 2026 has 25 hours there, Mar 14 2027 has 23: half past midnight and late in the day after.
+  check recent-dates-clock-change "Yesterday, 11:30 PM|Yesterday, 12:30 AM|Yesterday, 12:30 AM|" \
+    "$(export TZ=America/New_York; when 1793593800 1793597400; when 1793507400 1793680200; when 1805002200 1805167800)"
+fi
+
+# The project a chat belongs to.
+ROOT="$root"; MENU_HOME="$work/chats"
+check recent-project-label "alpha|alpha|home|home|projects|elsewhere" "$(for v in "$root/alpha" "$root/alpha/sub/deep/" "$HOME" "$work/chats" "$root" /x/elsewhere; do project_label "$v"; echo "$REPLY"; done | paste -sd'|' -)"
+MENU_HOME="$root/alpha"; check recent-project-label-home-project "alpha" "$(project_label "$root/alpha"; echo "$REPLY")"
+ROOT=""; MENU_HOME=""
+
+# On a narrow terminal the project's column goes, and nothing is wider than the terminal.
+rows=(); offset=0; all=1; RC_STATE=(working closed); RC_DESC=("A chat with quite a long title indeed" Short); RC_PROJ=(alpha beta); RC_WHEN=(Now "Mon Dec 28, 12:40 PM"); TTY_W=46
+recent_section 1 2 0 1
+check recent-narrow " Recent chats            Last active
+ * A chat with quite...  Now
+>  Short                 Mon Dec 28, 12:40 PM
+   All chats..." "$(printf '%s\n' "${rows[@]}" | sed '/^$/d')"
+TTY_W=80
+
+# Many chats at work: the list scrolls, `All chats` and the home folder stay in view, and no screen
+# is taller than the terminal.
+for i in $(seq 1 20); do open_row "$i" "chat-$i" "/x/chat-$i" "$((1767260000 - i))"; done > "$work/stub.sessions"
+for i in $(seq 1 20); do printf '$%s\tworking\t%s\n' "$i" "$((1767250000 - i))"; done > "$states"
+rm -f "$work"/stub.title-*
+fourteen="$(printf "$DOWN%.0s" $(seq 1 14))"
+state_config; stubbed session_raw claude "$fourteen$ESC" > /dev/null 2>&1
+check recent-scrolls "yes|yes|yes|yes|24" "$(frame '>* chat-15 ' | grep -q '^>\* chat-15 ' && echo yes || echo no)|$(frame '>* chat-15 ' | grep -q ' more, Up/Down scrolls' && echo yes || echo no)|$(frame '>* chat-15 ' | grep -q '^   All chats' && echo yes || echo no)|$(frame '>* chat-15 ' | grep -q '^   Home (default)' && echo yes || echo no)|$(frame '>* chat-15 ' | wc -l | tr -d ' ')"
+state_config "home_folder: $root/gamma"$'\n'"status_command: seq 1 3"
+stubbed session_raw claude "$fourteen$ESC" > /dev/null 2>&1
+check recent-with-status "yes|   gamma (default)          The gamma project" "$([ "$(frame '>* chat-15 ' | wc -l)" -le 24 ] && echo yes || echo no)|$(frame '>* chat-15 ' | grep default)"
+
+# claude-chat-state.sh: made-up session files, panes and processes (ids no real process has).
+helper="$scripts/claude-chat-state.sh"; cs="$work/chat-state"; mkdir -p "$cs/bin" "$cs/config/sessions"
+printf '#!/usr/bin/env bash\ncat "%s"\n' "$cs/panes" > "$cs/bin/tmux"
+printf '#!/usr/bin/env bash\ncat "%s"\n' "$cs/procs" > "$cs/bin/ps"
+chmod +x "$cs/bin/tmux" "$cs/bin/ps"
+helped() { CLAUDE_CONFIG_DIR="$cs/config" PATH="$cs/bin:$PATH" bash "$helper" | LC_ALL=C sort; }
+# csess <pid> <id> <status> <status time> [<more>]: a session file, without a newline at its end.
+csess() { printf '{"pid":%s,"sessionId":"%s","cwd":"/x","startedAt":1767250000123,"name":"says \\"status\\":\\"waiting\\" in its name","status":"%s"%s%s}' "$1" "$2" "$3" "${4:+,\"statusUpdatedAt\":$4}" "${5:-}" > "$cs/config/sessions/$1.json"; }
+printf '1\t$1\t90000100\n1\t$2\t90000200\n1\t$3\t90000300\n1\t$4\t90000400\n1\t$5\t90000500\n\t$6\t90000600\n1\t$7\t90000700\n' > "$cs/panes"
+{ for i in 1 2 3 4 5 6 7; do printf '90000%s00 1 Ss bash menu\n90000%s01 90000%s00 Sl+ claude\n' "$i" "$i" "$i"; done
+  printf '%s\n' '90000102 90000101 Sl node /x/@example/mcp/cli.js' '90000103 90000101 S /bin/sh -c ~/bin/statusline.sh' '90000104 90000101 Z sleep' '90000105 90000101 S caffeinate -i' \
+    '90000402 90000401 Ss /bin/bash -c source /x/shell-snapshots/s.sh && grep mcp x' '90000202 90000201 Ss /bin/bash -c claude -p' '90000203 90000202 S claude -p'; } > "$cs/procs"
+csess 90000101 id-1 idle 1767250100999; csess 90000201 id-2 waiting 1767250200000; csess 90000203 id-2-inner busy 1767250299000
+csess 90000301 id-3 busy 1767250300000; csess 90000401 id-4 idle 1767250400000; csess 90000501 id-5 "something new" ""
+csess 90000601 id-6 busy 1767250600000; csess 90000801 id-gone busy 1767250800000; echo '{"pid":900' > "$cs/config/sessions/90000701.json.tmp"
+check state-helper "\$1	idle	1767250100	id-1
+\$2	waiting	1767250200	id-2
+\$3	working	1767250300	id-3
+\$4	working	1767250400	id-4
+\$5	idle	1767250000	id-5" "$(helped)"
+# A half written file gives no more than an idle chat, and a process id used again gives none.
+printf '{"pid":90000701,"sess' > "$cs/config/sessions/90000701.json"
+check state-helper-half-written "\$7	idle	0	" "$(helped | tail -1)"
+rm -f "$cs/config/sessions"/*
+if [ -r "/proc/$$/stat" ]; then
+  printf '1\t$1\t%s\n' "$$" > "$cs/panes"; printf '%s 1 Ss bash\n' "$$" > "$cs/procs"
+  start="$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)"
+  csess "$$" id-now busy 1767250100000 ",\"procStart\":\"$start\""; got="$(helped)"
+  csess "$$" id-old busy 1767250100000 ',"procStart":"1"'
+  check state-helper-process-id-used-again "\$1	working	1767250100	id-now|" "$got|$(helped)"
+fi
+rm -f "$cs/config/sessions"/*; check state-helper-no-chats "|0" "$(helped)|$(CLAUDE_CONFIG_DIR="$cs/none" PATH="$cs/bin:$PATH" bash "$helper"; echo $?)"
+printf '#!/bin/sh\nexit 1\n' > "$cs/bin/tmux"; check state-helper-no-tmux-server "1" "$(CLAUDE_CONFIG_DIR="$cs/config" PATH="$cs/bin:$PATH" bash "$helper"; echo $?)"
+if [ "$lc_all_before" = unset ]; then unset LC_ALL; else LC_ALL="$lc_all_before"; fi
 : > "$work/stub.sessions"
 rm -rf "$root/alpha/sub" "$root/alpha-two" "$root/no-chats" "$HOME/below" "$P/f-alpha-sub" "$P/f-alpha-two" "$P/f-home" "$P/f-home-sub"
 
@@ -1196,6 +1426,8 @@ else
   outer() { "$real_tmux" -L "$outer_server" -f /dev/null "$@"; }
   screen_has() { outer capture-pane -p -t '=term:' 2>/dev/null | grep -qF -- "$1"; }
   screen_lacks() { ! screen_has "$1"; }
+  screen_like() { outer capture-pane -p -t '=term:' 2>/dev/null | grep -q -- "$1"; }   # a regular expression
+  screen_unlike() { ! screen_like "$1"; }
   attached_to() { [ "$(inner list-clients -F '#{client_session}' 2>/dev/null | LC_ALL=C sort | paste -sd, -)" = "$1" ]; }
   # within <command...>: yes once it succeeds, no after ten seconds.
   within() { local i; for ((i = 0; i < 200; i++)); do "$@" && { echo yes; return; }; sleep 0.05; done; echo no; }
@@ -1280,10 +1512,10 @@ else
   keys Enter
   check e2e-layout-chat "yes|$root/delta" "$(within attached_to delta,unrelated)|$(step screen_has 'STUB CHAT --fixture-flag'; head -1 "$work/chat.ran")"
   keys C-b d
-  check e2e-layout-running-first "yes|yes" "$(within screen_has '> delta                    detached  claude   delta')|$(screen_has 'Home (default)' && echo yes || echo no)"
+  check e2e-layout-running-first "yes|yes" "$(within screen_like '^>. delta  *delta  *Today, ')|$(screen_has 'Home (default)' && echo yes || echo no)"
   check e2e-layout-status-again " claude|yes" "$(top_line)|$(screen_has 'status 2' && echo yes || echo no)"
   inner kill-session -t '=delta'
-  check e2e-layout-list-refreshes "yes|yes" "$(within screen_lacks 'delta                    detached')|$(within screen_has '> my-app-S ')"
+  check e2e-layout-list-refreshes "yes|yes" "$(within screen_unlike 'delta  *delta  *Today, ')|$(within screen_like '^>. my\.app #S;  *my\.app #S;  *Today, ')"
   keys Escape
   check e2e-layout-escape-leaves "yes" "$(within screen_has 'LEFT 0 <>')"
   # A launch that fails: what was said about it stays, above the menu.
