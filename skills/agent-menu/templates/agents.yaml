@@ -47,10 +47,23 @@ host: warp
 layout: classic
 
 # Optional, for layout: projects: a command whose first three lines of output the home screen
-# shows under Status, above the running chats. It runs when the menu opens and after each chat,
+# shows under Status, above the recent chats. It runs when the menu opens and after each chat,
 # for two seconds at most; with no output, or when it fails, there is no such section. Remove the
 # "# " before it to turn it on.
 # status_command: uptime
+
+# For layout: projects: how many rows Recent chats has, the open chats and the ones closed last in
+# one list (0 to 999). With host: tmux, chats at work or waiting for the user are always shown,
+# past that number too.
+recent_chats: 5
+
+# Optional, for host: tmux: a command that says what each open chat is doing. It prints a line per
+# chat: the tmux session id, working, waiting or idle, the time it was last active in unix
+# seconds, and (optional) the chat's id, with a tab between them. It runs every two seconds, for
+# one second at most. Without it every open chat shows as idle. claude-chat-state.sh, which setup
+# puts beside the menu with host: tmux, is one for Claude Code. Remove the "# " before it, and
+# correct the path if the menu folder is another one, to turn it on.
+# chat_state_command: bash ~/.config/agent-menu/claude-chat-state.sh
 
 # The folder whose subfolders the menu lists under "Project...", or in the one list of
 # layout: projects.

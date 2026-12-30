@@ -57,12 +57,19 @@ Project... screen) makes the home screen one list the user filters by typing:
 the home folder (or `home_folder`) first, then every project; a home folder that
 is itself a project is the first project, marked `(default)`. An optional
 top-level `status_command: <command line>` shows the first three lines of that
-command's output above the list. Picking a folder opens
+command's output above the list. **Recent chats** comes before the projects: the
+open chats of `host: tmux` and the ones closed last, `recent_chats: <number>`
+rows of them (5 without the key), then **All chats...**, the Resume list. Enter
+goes to an open chat and resumes a closed one in its folder. With an optional
+top-level `chat_state_command: <command line>` the open ones show whether they
+are working, waiting for the user or idle; for Claude Code that is
+`bash '<menu folder>/claude-chat-state.sh'`, installed with `host: tmux`.
+Picking a folder opens
 that folder's screen: **New chat**, then its past chats, newest first; for an
 agent without the session list, **New chat** and **Resume**. It works with
 either `host`; the Windows menu ignores the line, and a config that exists gets
-it by hand. Chats started outside the home folder and the projects are not in it
-(`classic` has them under Resume).
+it by hand. Chats started outside the home folder and the projects are only under
+**All chats...** (and Recent chats).
 
 An agent block may also list modes (`mode: <name>` lines, with
 `<name>.new`, `<name>.resume`, `<name>.sessions` and so on overriding the
@@ -76,7 +83,8 @@ writes the line into a config it creates and installs only the menu and the
 config: no Warp tab configs, no open-chat record, no Warp settings. Give the
 user the command it prints, `bash '<menu folder>/agent-menu.sh' <agent>`; they
 run it in their SSH session. The home screen then starts with **Running
-chats**, the ones the menu started, and Enter attaches to one. Detaching from a
+chats** (Recent chats with `layout: projects`), the ones the menu started, and
+Enter attaches to one. Detaching from a
 chat (`Ctrl+B d` with tmux's default keys), or the chat ending, comes back to
 the menu; Esc leaves it. For a config that exists, tell the user to add the
 line by hand. A launch line there names a program on PATH, not a shell alias or

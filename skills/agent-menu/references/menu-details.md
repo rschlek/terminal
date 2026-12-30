@@ -196,6 +196,15 @@ Flat on purpose, so both scripts read it line by line with no YAML library:
   line whose output is the home screen's **Status** section, for example
   `status_command: uptime` (see The projects layout, below). Without the key
   nothing runs. The Windows menu ignores it.
+- `recent_chats` (optional, top level; only with `layout: projects`): how many
+  rows **Recent chats** has, 0 to 999; 5 when missing or empty. Chats at work or
+  waiting for the user are shown past it, so with 0 the section holds only
+  those. For any other value the menu prints one line naming it and uses 5. The
+  Windows menu ignores it.
+- `chat_state_command` (optional, top level; only with `host: tmux`): a command
+  line that says what each open chat is doing (see Chat states, below), for
+  example `chat_state_command: bash ~/.config/agent-menu/claude-chat-state.sh`.
+  Without it every open chat is shown as idle. The Windows menu ignores it.
 - `start_in` (optional, top level; no effect with `layout: projects`): `home` (the default) or `projects_root`,
   which adds a **Projects root** entry last on the home screen and opens
   **Resume** in the projects root (see the menu below).
@@ -334,8 +343,8 @@ Resume or Project... step in between, in these sections:
   none on a terminal too short for it. It gets no input and cannot ask for any.
   For a menu that itself runs inside tmux, "comes back" is the moment it has
   switched to the chat, so the lines are as old as that.
-- **Running chats**, with `host: tmux` and while there are any, as described
-  under Chats in tmux.
+- **Recent chats**, while there are any: the open chats and the closed ones in
+  one list (see below).
 - **Projects**, from here on. When the home folder (`home_folder` when set) is a
   folder directly in the projects root, it is the first row, marked `(default)`,
   and is not listed again. Any other home folder has a row of its own above this
@@ -349,16 +358,60 @@ Resume or Project... step in between, in these sections:
 
 The top row that can be picked is selected when the menu opens. Typing filters
 the list by name, ignoring case, as in the project view: a project, the default
-one too, by its folder's name, a running chat by its session's name, its folder's
-or its title, the **Home (default)** row by `Home` or, with `home_folder` set,
-that folder's name. Letters are filter text, so **Shift+M**
+one too, by its folder's name, a recent chat by its description, its project or,
+when it is open, its session's name, the **Home (default)** row by `Home` or, with `home_folder` set,
+that folder's name. The first row found is selected, an open chat before a
+folder and a folder before a closed chat, so a project's name and Enter still
+open the project. Letters are filter text, so **Shift+M**
 cycles the modes here. Esc leaves the menu. `start_in` has no effect, and
 without a projects root the list holds the home entry and says what to set.
 
 This screen is in color, from the terminal's own basic colors: each header in its
-own, the running chats in their header's, the home entry in another, the other
-projects in the default color, and the selected row in reverse beside its `>`.
+own, the marks of the recent chats (green, yellow, dim), the home entry in
+another, everything else in the default color, and the selected row in reverse beside its `>`.
 With `NO_COLOR` set to anything but an empty value, or `TERM=dumb`, it has none.
+
+**Recent chats** has a row for each chat: a mark, what the chat is about, its
+project and when it was last active.
+
+| Mark | Plain | The chat is | Last active | Enter |
+| --- | --- | --- | --- | --- |
+| `●` | `*` | open and working | `Now` | goes to it |
+| `◐` | `?` | open, waiting for the user | `Now · waiting on you` | goes to it |
+| `○` | `o` | open and idle | the time | goes to it |
+| none | none | closed | the time | resumes it in its folder |
+
+- The plain marks, and `-` and `...` for `·` and `…`, are used when the locale
+  (`LC_ALL`, `LC_CTYPE`, `LANG`) is not UTF-8. A time is `Today, 2:40 PM`,
+  `Yesterday, 7:48 PM` or `Mon Dec 28, 2:40 PM`.
+- **Which chats.** Open chats are the ones in the menu's own tmux sessions, of
+  every agent, so there are none without `host: tmux`; a chat open in another
+  Warp tab is left out, since the menu cannot show it. Closed chats come from the
+  session list's store for the selected mode, with that list's rules; there are
+  none when the list is `off`. An open chat is not listed as a closed one too:
+  it is known by the chat id the `chat_state_command` gives, or without one by its
+  folder and title, which misses a chat whose terminal has no title yet. A chat
+  that runs outside the menu's sessions counts as closed, as in Resume.
+- **Order and number.** Working and waiting chats first, then the others, each
+  part the last active first. `recent_chats` rows, and every working or waiting
+  chat past that. A closed chat's time is that of its last message, not of its
+  file, which an agent may touch while a chat is only open. When the rows do not
+  fit the list scrolls with the selection. A filter also finds the open chats the
+  number leaves out.
+- **What it is about.** An open chat: the title its agent gave the terminal,
+  without a leading status mark; when that is empty, the host's name or only the
+  agent's name, the chat's title in the store, else the project. A closed chat:
+  its title in the session list.
+- **Project** is the folder in the projects root the chat was started in or
+  below, `home` for the home folder, and the folder's own name elsewhere. On a
+  narrow terminal the column is left out.
+- **All chats** opens Resume: the session list of every folder, or without one the
+  `resume_all` line in the home folder. With `host: tmux` a chat whose id is known
+  is marked `(open)` there, and Enter goes to it instead of opening it twice; Tab
+  still opens a second copy elsewhere, after asking.
+- With `host: tmux` the section is read again every two seconds and the selection
+  stays on its chat, also when that chat ends and becomes a closed one. In a Warp
+  tab it is read when the list is shown.
 
 Enter on the home entry or a project opens that folder's screen:
 
@@ -479,7 +532,10 @@ launching); `agent-menu.sh --print <agent> <kind>`,
 `agent-menu.sh --list [<agent>]`, `agent-menu.sh --entries`,
 `agent-menu.sh --sessions <agent>`, `agent-menu.sh --modes <agent>`,
 `agent-menu.sh --running` (the running chats of `host: tmux`,
-`<session><TAB><attached or detached><TAB><agent><TAB><folder>`). With
+`<session><TAB><attached or detached><TAB><agent><TAB><folder>`),
+`agent-menu.sh --recent <agent>` (the rows of Recent chats, `<working, waiting,
+idle or closed><TAB><session, or a closed chat's id><TAB><project><TAB><last
+active, unix seconds><TAB><the same in words><TAB><description>`). With
 modes, `-Print`, `-Sessions`, `-List` and the menu use the remembered mode;
 `-Mode <name>` (`agent-menu.sh --mode <name> ...`, first) uses another one
 without saving it.
@@ -491,7 +547,8 @@ on it. Every screen works as above; what differs is where a chat runs and what
 happens after it.
 
 - **Setup.** `setup.sh --host tmux` writes `host: tmux` into the config when it
-  creates it, installs the menu script and records the plugin source. It skips
+  creates it, installs the menu script and `claude-chat-state.sh`, and records the
+  plugin source. It skips
   the restore scripts, the Warp tab configs, the open-chat record's hooks and
   Warp's settings, and prints the command that starts each menu; `--check` says
   the same and whether tmux is there. An existing config is never rewritten: a
@@ -514,12 +571,11 @@ happens after it.
   shell functions are not there, so a line that needs one names a script, or
   says `bash -ic '...'` itself. The chat gets the menu's `PATH`; other variables
   come from the tmux server, as in any tmux session.
-- **Running chats.** While any chat runs, the home screen starts with this list:
+- **Running chats** (`layout: classic`; with `layout: projects` they are in
+  Recent chats, above). While any chat runs, the home screen starts with this list:
   session name, `attached` or `detached` (whether any terminal shows it now),
   agent, and the folder it started in, the last one attached to first and
-  selected. A title the agent gave its terminal follows the folder; with
-  `layout: projects` it takes the folder's place, since the session is named
-  after the folder. It lists the chats of every agent's menu, and only those: the menu
+  selected. A title the agent gave its terminal follows the folder. It lists the chats of every agent's menu, and only those: the menu
   marks its sessions with the tmux user option `@agent_menu 1`
   (`@agent_menu_agent` holds the agent's block name). The list is read again
   every two seconds. Enter attaches, also when another terminal is attached.
@@ -537,9 +593,28 @@ happens after it.
   menu's pane when the chat ends. Detaching there leaves tmux altogether, as it
   does in any session; to go back to the menu with the chat still running,
   switch to the last session (`Ctrl+B L` with the default keys).
-- **Not there.** The restore at a fresh Warp start, the open-chat record and the
-  `(open)` marks in the session list. A chat that still runs is under Running
-  chats; picking it in Resume as well opens a second copy on the same transcript.
+- **Chat states.** The optional `chat_state_command` prints one line for each open
+  chat it knows, `<tmux session id><TAB><working, waiting or idle><TAB><last
+  active, unix seconds><TAB><chat id>`. The session id is tmux's own (`$3`); the
+  chat id is what the `resume` line takes, and may be left out. The user's shell
+  runs it, without input, each time the open chats are read, and it has one
+  second; make it faster than that, since the menu waits for it. A chat without a
+  line, and every chat when the command fails or is too slow, is idle, with
+  tmux's time of the last key or attach. For more than one agent CLI, name a
+  script that prints the lines of each.
+- **Claude Code's states.** `claude-chat-state.sh`, installed beside the menu with
+  `host: tmux`, is such a command. It reads tmux's panes, the process table and
+  `<config dir>/sessions/<pid>.json`, the small file Claude Code keeps for each
+  running chat (seen in 2.1.358; not a documented interface), and prints no title
+  or message. A menu that refreshed itself from an older version gets the file when
+  setup runs once more. A chat is working during a turn, which includes its helper agents,
+  and while a command it started still runs. An MCP server is told from such a
+  command by the word `mcp` in its command line; one without it makes its chat
+  look like it is working all the time.
+- **Not there.** The restore at a fresh Warp start, the open-chat record and,
+  without a `chat_state_command` that gives chat ids, the `(open)` marks in the
+  session list: picking a chat there that still runs then opens a second copy on
+  the same transcript.
 - **Without tmux** the menu says so in one line when it starts, and runs each
   chat directly in its own terminal, then comes back.
 - Chats outlive the SSH connection, not a restart of the machine; past chats are
@@ -957,12 +1032,16 @@ For `layout` it checks each value, that the launch and the screen of `classic` o
 an unknown value are those of a missing key, and for `projects` the list's
 contents and order, its filter, a folder's screen (past chats, chats started
 below the folder, no chats, the session list off, Esc, Tab, an `(open)` chat),
-a home folder that is a project, the `+ new project` row, the modes, the running
-chats, the status lines (none, two, more than three, a command that fails, is
+a home folder that is a project, the `+ new project` row, the modes, the recent
+chats (their states, marks and order, open and closed ones merged, the number of
+rows with more than five at work, a missing, failing or slow
+`chat_state_command`, dates, a narrow terminal, the selection after a refresh),
+the status lines (none, two, more than three, a command that fails, is
 silent or is too slow), the colors and the cut of a colored line, no color with
 `NO_COLOR` or `TERM=dumb`, and, in the end to end part, a chat started from a
 folder's screen and detached, and a launch that fails. The other cases run with
-`NO_COLOR` set.
+`NO_COLOR` set. `claude-chat-state.sh` runs against made-up session files, with
+stubs for `tmux` and `ps`.
 
 `tests/test-setup.ps1` and `tests/test-setup.sh` cover the settings files
 setup changes, with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `WARP_SETTINGS_FILE`,
