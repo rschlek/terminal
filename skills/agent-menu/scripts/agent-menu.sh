@@ -25,6 +25,10 @@
 #                                            `layout: projects`, home and then each other project)
 #   agent-menu.sh --running                  print the running chats of `host: tmux`: session TAB
 #                                            attached|detached TAB agent TAB folder
+#   agent-menu.sh --recent <agent>           print the Recent chats of `layout: projects`:
+#                                            working|waiting|idle|closed TAB session, or a closed
+#                                            chat's id TAB project TAB last active (unix seconds)
+#                                            TAB the same in words TAB description
 #   agent-menu.sh --sessions <agent>         print the session list: id TAB folder TAB branch TAB title,
 #                                            `(open) ` before the title of a chat open in another
 #                                            tab (nothing when the agent's list is off)
@@ -49,8 +53,9 @@
 # other key goes back.
 #
 # `layout: projects` (top level; default `classic`, the screens above) makes the home screen one
-# list with one filter, in sections: Status (what the optional `status_command` prints), the
-# running chats of `host: tmux`, then the project view's folders. The home folder is the first of
+# list with one filter, in sections: Status (what the optional `status_command` prints), Recent
+# chats (the open ones of `host: tmux` and the last closed ones, `recent_chats` rows of them, with
+# what the optional `chat_state_command` says about the open ones), then the project view's folders. The home folder is the first of
 # these, marked as the default, when it is a folder in the projects root, and has a row of its own
 # above them when it is not. Picking a folder opens its own screen: New chat, then the chats
 # started there, newest first (without a session list: New chat and Resume). Esc there goes back to
@@ -307,6 +312,21 @@ menu_layout() {
   esac
 }
 
+# menu_recent: how many rows Recent chats has with `layout: projects`, from the optional top-level
+# recent_chats (5 when missing). Chats at work or waiting for the user are shown past it. Any
+# value but a number of up to three digits is refused with a message on stderr, and is 5.
+menu_recent() {
+  local v
+  v="$(cfg_get "" recent_chats)" || v=""
+  case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
+  case "$v" in
+    '') printf '5\n' ;;
+    *[!0-9]*|????*) echo "agent-menu: recent_chats '$v' is not a number of rows (0 to 999); using 5" >&2
+      printf '5\n' ;;
+    *) printf '%s\n' "$((10#$v))" ;;
+  esac
+}
+
 # home_entries: the home screen's entries in order, one `key TAB folder` line each.
 # Without `start_in: projects_root` the menu is home, resume, project, with resume in the
 # menu's home folder (menu_home: home_folder when set, else $HOME). With the key set and an
@@ -559,7 +579,8 @@ file_mtime() {
 }
 
 # read_session <file> <bytes>: sets RS_CWD, RS_BRANCH, RS_USER (1 when the file has a user
-# message) and RS_TITLE from the head and tail only; exit 1 when the head has no working
+# message), RS_TITLE and RS_LAST (when the newest message in the tail was written, in unix
+# seconds; with none there, the newest line of any kind; empty without one) from the head and tail only; exit 1 when the head has no working
 # folder. The ORIGINAL folder is the first "cwd"
 # in the file (a chat resumed elsewhere records later lines with the new folder). The first
 # 40 lines of the first 256 KB are read (4 MB when no folder turns up in those), and the
@@ -567,7 +588,7 @@ file_mtime() {
 # first user message's text (a string or the first text block of an array).
 read_session() {
   local f="$1" size="${2:-0}" head limit cut tail_out utext ai lp
-  RS_CWD=""; RS_BRANCH=""; RS_USER=0; RS_TITLE=""
+  RS_CWD=""; RS_BRANCH=""; RS_USER=0; RS_TITLE=""; RS_LAST=""
   for limit in 262144 4194304; do
     cut=0; [ "$size" -gt "$limit" ] && cut=1
     head="$(head -c "$limit" "$f" 2>/dev/null | awk -v cut="$cut" '
@@ -584,6 +605,8 @@ read_session() {
             user = 1; rest = substr(l, RSTART + RLENGTH)
             if (match(rest, /^"([^"\\]|\\.)*"/)) { gottext = 1; ut = substr(rest, 2, RLENGTH - 2) }
             else if (match(rest, /"type":"text","text":"([^"\\]|\\.)*"/)) { gottext = 1; ut = substr(rest, RSTART + 22, RLENGTH - 23) }
+            # What a slash command leaves in the chat is not something the user wrote.
+            if (ut ~ /^<(local-command|command)-/) { gottext = 0; ut = "" }
           }
           if (gotcwd && gottext) break
         }
@@ -600,8 +623,24 @@ read_session() {
     match($0, /^\{"type":"ai-title","aiTitle":"([^"\\]|\\.)*"/) { ai = substr($0, 31, RLENGTH - 31) }
     match($0, /^\{"type":"last-prompt","lastPrompt":"([^"\\]|\\.)*"/) { lp = substr($0, 37, RLENGTH - 37) }
     index($0, "\"type\":\"user\"") { u = 1 }
-    END { printf "%s\t%s\t%s\n", u + 0, ai, lp }')"
+    {
+      # ISO 8601 in UTC, so the newest is the last one in text order. Lines that are no message
+      # do not count beside one: notices are written to a chat that is only kept open too.
+      l = $0; said = index(l, "\"type\":\"user\"") || index(l, "\"type\":\"assistant\"")
+      while (match(l, /"timestamp":"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][^"]*Z"/)) {
+        t = substr(l, RSTART + 13, 19); if (t > any) any = t; if (said && t > ts) ts = t
+        l = substr(l, RSTART + RLENGTH)
+      }
+    }
+    function unix(t,   y, m, d) {   # days since 1970 counted in years that start in March
+      y = substr(t, 1, 4) + 0; m = substr(t, 6, 2) + 0; d = substr(t, 9, 2) + 0
+      if (m <= 2) { y--; m += 12 }
+      d = 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d - 719469
+      return d * 86400 + substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 2)
+    }
+    END { if (ts == "") ts = any; if (ts != "") ts = sprintf("%.0f", unix(ts)); printf "%s\t%s\t%s\t%s\n", u + 0, ts, ai, lp }')"
   [ "${tail_out%%	*}" = 1 ] && RS_USER=1
+  tail_out="${tail_out#*	}"; RS_LAST="${tail_out%%	*}"
   tail_out="${tail_out#*	}"; ai="${tail_out%%	*}"; lp="${tail_out#*	}"
   _unescape "$ai"; _title "$REPLY"; RS_TITLE="$REPLY"
   [ -n "$RS_TITLE" ] || { _unescape "$lp"; _title "$REPLY"; RS_TITLE="$REPLY"; }
@@ -644,6 +683,19 @@ files_naming() {
     index($0, ENVIRON["NAMED_A"]) || index($0, ENVIRON["NAMED_B"]) { print FILENAME; hit = 1 }' "$@" 2>/dev/null
 }
 
+# session_row <file> <bytes> <mtime>: REPLY = the chat's row in the session list,
+# `id TAB cwd TAB branch TAB mtime TAB title`, with read_session's variables; exit 1 when the
+# list leaves the file out.
+session_row() {
+  local id="${1##*/}"
+  id="${id%.jsonl}"
+  [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  read_session "$1" "$2" && [ "$RS_USER" = 1 ] || return 1
+  skipped_folder "$RS_CWD" && return 1
+  [ -d "$RS_CWD" ] || return 1
+  REPLY="$id	$RS_CWD	$RS_BRANCH	$3	$RS_TITLE"
+}
+
 # list_sessions [<max>] [<store>] [<folder>]: the session list of a store (default: Claude Code's), newest first by file time, at most max (40) rows,
 # with a folder only that folder's chats (folder_part):
 # `id TAB cwd TAB branch TAB mtime TAB title`. Only <projects>/<folder>/<id>.jsonl files
@@ -651,7 +703,7 @@ files_naming() {
 # out when it has no user message, no working folder, a folder that no longer exists, or
 # a throwaway folder.
 list_sessions() {
-  local max="${1:-40}" dir="${2:-}" folder="${3:-}" real="" files=() f line mt size path id kept=0
+  local max="${1:-40}" dir="${2:-}" folder="${3:-}" real="" files=() f line mt size path row kept=0
   [ -n "$dir" ] || dir="$(claude_projects_dir)"
   [ -d "$dir" ] || return 0
   for f in "$dir"/*/*.jsonl; do [ -f "$f" ] && files+=("$f"); done
@@ -667,14 +719,10 @@ EOF
   while IFS= read -r line; do
     [ "$kept" -lt "$max" ] || break
     mt="${line%%	*}"; line="${line#*	}"; size="${line%%	*}"; path="${line#*	}"
-    id="${path##*/}"; id="${id%.jsonl}"
-    [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
-    read_session "$path" "$size" || continue
-    [ "$RS_USER" = 1 ] || continue
-    skipped_folder "$RS_CWD" && continue
-    [ -d "$RS_CWD" ] || continue
+    session_row "$path" "$size" "$mt" || continue
+    row="$REPLY"
     [ -z "$folder" ] || folder_part "$RS_CWD" "$folder" "$real" || continue
-    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$RS_CWD" "$RS_BRANCH" "$mt" "$RS_TITLE"
+    printf '%s\n' "$row"
     kept=$((kept + 1))
   done <<EOF
 $(file_mtime "${files[@]}" | LC_ALL=C sort -t '	' -k1,1nr)
@@ -859,6 +907,12 @@ refresh_menu() {
     cp -f "$newer/skills/agent-menu/scripts/$f" "$d/$f.tmp.$$" 2>/dev/null &&
       mv -f "$d/$f.tmp.$$" "$d/$f" || rm -f "$d/$f.tmp.$$"
   done
+  # The chat state helper is the other way round: only with `host: tmux`.
+  f=claude-chat-state.sh
+  if [ -f "$newer/skills/agent-menu/scripts/$f" ] && { [ -f "$d/$f" ] || [ "$(menu_host)" = tmux ]; }; then
+    cp -f "$newer/skills/agent-menu/scripts/$f" "$d/$f.tmp.$$" 2>/dev/null &&
+      mv -f "$d/$f.tmp.$$" "$d/$f" || rm -f "$d/$f.tmp.$$"
+  fi
   write_source_record "$d" "$newer" "$(manifest_field "$newer" name || true)" "$(manifest_field "$newer" version)" 2>/dev/null || true
   return 0
 }
@@ -898,10 +952,11 @@ free_session_name() {
 
 # running_chats: the chats the menu started that still run, the one attached to last first (the
 # newest, when two were in the same second):
-# `session id TAB name TAB attached|detached TAB agent TAB folder` (the folder it started in).
+# `session id TAB name TAB attached|detached TAB agent TAB folder TAB last activity` (the folder it
+# started in; tmux's time of the last key or attach, in unix seconds).
 running_chats() {
   local T=$'\t' line
-  tmux_cmd list-sessions -F "#{@agent_menu}$T#{?session_last_attached,#{session_last_attached},#{session_created}}$T#{session_id}$T#{session_name}$T#{?session_attached,attached,detached}$T#{@agent_menu_agent}$T#{session_path}" 2>/dev/null |
+  tmux_cmd list-sessions -F "#{@agent_menu}$T#{?session_last_attached,#{session_last_attached},#{session_created}}$T#{session_id}$T#{session_name}$T#{?session_attached,attached,detached}$T#{@agent_menu_agent}$T#{session_path}$T#{session_activity}" 2>/dev/null |
     LC_ALL=C sort -t "$T" -k2,2nr -k3.2,3nr |
     while IFS= read -r line; do
       case "$line" in "1$T"*) line="${line#*"$T"}"; printf '%s\n' "${line#*"$T"}" ;; esac
@@ -983,7 +1038,7 @@ TTY_W=80; TTY_H=24; REGION=0
 # colors. MENU_COLOR stays 0 on the classic screens, with NO_COLOR (https://no-color.org) set to
 # anything but an empty value, and with TERM=dumb.
 MENU_COLOR=0
-SGR_STATUS_HEAD="1;33"; SGR_RUN_HEAD="1;32"; SGR_RUN="32"; SGR_PROJECTS_HEAD="1;36"; SGR_HOME="35"
+SGR_STATUS_HEAD="1;33"; SGR_CHATS_HEAD="1;32"; SGR_PROJECTS_HEAD="1;36"; SGR_HOME="35"
 tty_size() {
   local s
   s="$(stty size <&4 2>/dev/null)" || s=""
@@ -994,8 +1049,8 @@ tty_size() {
 # clear_screen: the whole screen emptied and the block's top row at its top. The scrollback is
 # left alone: it may hold what the user did before the menu.
 clear_screen() { printf '\033[H\033[2J' >&3; REGION=0; }
-# styled <sgr codes> <text>: REPLY = the text with its color as an escape sequence in front, where
-# draw looks for it; the text alone without color.
+# styled <sgr codes> <text>: REPLY = the text with its color as an escape sequence in front (draw
+# resets it at the end of the line); the text alone without color.
 styled() {
   REPLY="$2"
   [ "$MENU_COLOR" = 0 ] || [ -z "$1" ] || REPLY=$'\033['"$1m$2"
@@ -1006,20 +1061,28 @@ add_row() {
   if [ "$1" = 1 ]; then styled "${2:+$2;}7" " > $3"; else styled "$2" "   $3"; fi
   rows+=("$REPLY")
 }
-# draw <line>...: paint the lines from the region's top row, cursor back to that top row. A line's
-# color (styled) is taken off before the cut, so only what shows counts, and is reset at its end.
+# cut_styled <text> <width>: REPLY = the text cut to that many characters. Its color sequences
+# are kept and not counted, and are reset at its end.
+cut_styled() {
+  local l="$1" w="$2" pre out="" any=0
+  while [[ "$l" == *$'\033['* ]]; do
+    pre="${l%%$'\033['*}"; l="${l#*$'\033['}"; any=1
+    out="$out${pre:0:$w}"$'\033['"${l%%m*}m"; l="${l#*m}"
+    w=$((w > ${#pre} ? w - ${#pre} : 0))
+  done
+  REPLY="$out${l:0:$w}"
+  [ "$any" = 0 ] || REPLY="$REPLY"$'\033[0m'
+}
+# draw <line>...: paint the lines from the region's top row, cursor back to that top row.
 draw() {
-  local n=$# i=0 l w sgr out=""
+  local n=$# i=0 l w out=""
   # Measured at every draw: a terminal can change its size without telling the menu, for
   # example when it leaves a full-screen program and gets its own margins back.
   tty_size; w=$((TTY_W - 1))
   for l in "$@"; do
     i=$((i + 1))
-    sgr=""
-    case "$l" in $'\033['*) sgr="${l%%m*}m"; l="${l#*m}" ;; esac
-    l="${l:0:$w}"
-    [ -z "$sgr" ] || l="$sgr$l"$'\033[0m'
-    out="$out"$'\r\033[K'"$l"
+    cut_styled "$l" "$w"
+    out="$out"$'\r\033[K'"$REPLY"
     [ "$i" -lt "$n" ] && out="$out"$'\n'
   done
   [ "$n" -gt 1 ] && out="$out"$'\033['"$((n - 1))"'A'
@@ -1091,34 +1154,34 @@ with_mode_row() {
 }
 MODE_KEY_HOME=""; MODE_KEY_PICK=""
 
-# load_running: RUN_IDS and RUN_ROWS, the home screen's running chats (`host: tmux` only), and
-# RUN_NAMES, what a filter looks at: the session's name and its folder's.
-RUN_IDS=(); RUN_ROWS=(); RUN_NAMES=()
+# pane_text <pane title>: REPLY = what the title an agent gave its terminal says the chat is about.
+# tmux's default title is the host name (HOST_NAME), which says nothing: empty then. A leading
+# status mark (one symbol and a space) is cut.
+HOST_NAME=""
+pane_text() {
+  REPLY="${1//[[:cntrl:]]/ }"
+  case "$REPLY" in [!A-Za-z0-9]*' '*) REPLY="${REPLY#* }" ;; esac
+  if [ "$REPLY" = "$HOST_NAME" ] || [ "$REPLY" = "${HOST_NAME%%.*}" ]; then REPLY=""; fi
+}
+
+# load_running: RUN_IDS and RUN_ROWS, the running chats on the classic home screen (`host: tmux` only).
+RUN_IDS=(); RUN_ROWS=()
 load_running() {
-  local line id name state agent folder title host
-  RUN_IDS=(); RUN_ROWS=(); RUN_NAMES=()
+  local line id name state agent folder title
+  RUN_IDS=(); RUN_ROWS=()
   [ "$HAVE_TMUX" = 1 ] || return 0
-  host="$(hostname 2>/dev/null)"
+  HOST_NAME="$(hostname 2>/dev/null)"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     id="${line%%	*}"; line="${line#*	}"; name="${line%%	*}"; line="${line#*	}"
-    state="${line%%	*}"; line="${line#*	}"; agent="${line%%	*}"; folder="${line#*	}"
+    state="${line%%	*}"; line="${line#*	}"; agent="${line%%	*}"; folder="${line#*	}"; folder="${folder%%	*}"
     RUN_IDS+=("$id")
-    # The title the agent gave its terminal says what the chat is about; tmux's default title is
-    # the host name, which says nothing. A leading status mark (one symbol and a space) is cut.
-    title="$(tmux_cmd list-panes -t "$id:" -F '#{pane_title}' 2>/dev/null | head -n 1)"
-    case "$title" in [!A-Za-z0-9]*' '*) title="${title#* }" ;; esac
-    if [ -z "$title" ] || [ "$title" = "$host" ] || [ "$title" = "${host%%.*}" ]; then title=""; fi
-    if [ -n "$title" ] && [ "$MENU_LAYOUT" = projects ]; then
-      # In the folder's place: the session is named after its folder already.
-      RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$title")")
-    elif [ -n "$title" ]; then
+    pane_text "$(tmux_cmd list-panes -t "$id:" -F '#{pane_title}' 2>/dev/null | head -n 1)"; title="$REPLY"
+    if [ -n "$title" ]; then
       RUN_ROWS+=("$(printf '%-24s %-9s %-8s %-16s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")" "$title")")
     else
       RUN_ROWS+=("$(printf '%-24s %-9s %-8s %s' "$name" "$state" "$agent" "$(session_folder "$folder" "$ROOT")")")
     fi
-    folder="${folder%/}"; [ "$folder" != "${HOME%/}" ] || folder=""
-    RUN_NAMES+=("$name ${folder##*/} $title")
   done <<EOF
 $(running_chats)
 EOF
@@ -1134,12 +1197,12 @@ running_section() {
   [ "$run" -ge $((offset + vis)) ] && offset=$((run - vis + 1))
   [ "$run" -ge 0 ] && [ "$run" -lt "$offset" ] && offset=$run
   [ "$offset" -gt 0 ] && [ $((offset + vis)) -gt "$nrun" ] && offset=$((nrun > vis ? nrun - vis : 0))
-  styled "$SGR_RUN_HEAD" " Running chats"; rows+=("$REPLY")
+  rows+=(" Running chats")
   for text in "$@"; do
-    if [ "$i" -ge "$offset" ] && [ "$i" -lt $((offset + vis)) ]; then add_row "$((i == run))" "$SGR_RUN" "$text"; fi
+    if [ "$i" -ge "$offset" ] && [ "$i" -lt $((offset + vis)) ]; then add_row "$((i == run))" "" "$text"; fi
     i=$((i + 1))
   done
-  [ "$nrun" -gt "$vis" ] && add_row 0 "$SGR_RUN" "$((nrun - vis)) more, Up/Down scrolls"
+  [ "$nrun" -gt "$vis" ] && add_row 0 "" "$((nrun - vis)) more, Up/Down scrolls"
   rows+=("")
 }
 
@@ -1152,30 +1215,321 @@ load_status() {
   local cmd out line
   STATUS_ROWS=()
   cmd="$(cfg_get "" status_command)" && [ -n "$cmd" ] || return 0
-  out="$(status_output "$cmd" 2>/dev/null)" && [[ "$out" == *[![:space:]]* ]] || return 0
+  out="$(command_output "$STATUS_WAIT" "$cmd" 2>/dev/null | status_text)" && [[ "$out" == *[![:space:]]* ]] || return 0
   while IFS= read -r line; do STATUS_ROWS+=("$line"); done <<EOF
 $out
 EOF
 }
-# status_output <command line>: runs it with the user's shell, as a launch line is, but away from
+# status_text: the first three lines of its input, without escape sequences and control characters,
+# which would upset the drawing.
+status_text() {
+  head -n 3 | sed -e $'s/\033\\[[0-9;?]*[A-Za-z]//g' -e $'s/\033[(][A-Z0-9]//g' | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -d '\000-\011\013-\037\177'
+}
+# command_output <seconds> <command line>: what the command prints; nothing, and exit 1, when it
+# fails or takes longer. Run with the user's shell, as a launch line is, but away from
 # the terminal: no input, and a process group of its own, so that it cannot take the menu's keys
 # and is ended with all it started when its time is up. Its output goes through a file, since a
-# process it leaves behind would hold a pipe open. Printed without escape sequences and control
-# characters, which would upset the drawing.
-status_output() (
+# process it leaves behind would hold a pipe open.
+command_output() (
   out="$(mktemp "${TMPDIR:-/tmp}/agent-menu.XXXXXX")" || exit 1
   trap 'rm -f "$out"' EXIT
   set -m
-  "${SHELL:-/bin/sh}" -c "$1" < /dev/null > "$out" 3>&- 4<&- &
+  "${SHELL:-/bin/sh}" -c "$2" < /dev/null > "$out" 3>&- 4<&- &
   pid=$!
   set +m
-  ( sleep "$STATUS_WAIT"; kill -KILL -- "-$pid" ) > /dev/null 3>&- 4<&- &
+  ( sleep "$1"; kill -KILL -- "-$pid" ) > /dev/null 3>&- 4<&- &
   timer=$!
   wait "$pid"; rc=$?
   kill "$timer"
   [ "$rc" = 0 ] || exit 1
-  head -n 3 "$out" | sed -e $'s/\033\\[[0-9;?]*[A-Za-z]//g' -e $'s/\033[(][A-Z0-9]//g' | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -d '\000-\011\013-\037\177'
+  cat "$out"
 )
+
+# --- Recent chats (`layout: projects`): the open chats of `host: tmux` and the chats closed last,
+# in one list. What an open chat is doing is the agent's own business, so the menu asks a command
+# for it, the optional top-level chat_state_command (claude-chat-state.sh, beside this script, is
+# one). It prints a line for each open chat it knows:
+#   <tmux session id> TAB <working|waiting|idle> TAB <last active, unix seconds> TAB <chat id>
+# The chat id, the one the resume line takes, may be left out. It gets CHAT_STATE_WAIT seconds.
+# A chat it says nothing about is idle, with tmux's own time of the last key or attach.
+CHAT_STATE_WAIT=1
+
+# load_open: the open chats, OP_N of them: OP_ID (tmux's session id), OP_NAME, OP_AGENT, OP_DIR,
+# OP_STATE, OP_LAST, OP_CHAT (the chat's id, or empty) and OP_TITLE (or empty).
+OP_N=0; OP_ID=(); OP_NAME=(); OP_AGENT=(); OP_DIR=(); OP_STATE=(); OP_LAST=(); OP_CHAT=(); OP_TITLE=()
+load_open() {
+  local T=$'\t' N=$'\n' list titles states="" cmd line id rest state last chat
+  OP_N=0; OP_ID=(); OP_NAME=(); OP_AGENT=(); OP_DIR=(); OP_STATE=(); OP_LAST=(); OP_CHAT=(); OP_TITLE=()
+  [ "$HAVE_TMUX" = 1 ] || return 0
+  list="$(running_chats)"; [ -n "$list" ] || return 0
+  [ -n "$HOST_NAME" ] || HOST_NAME="$(hostname 2>/dev/null)"
+  titles="$N$(tmux_cmd list-panes -a -F "#{session_id}$T#{pane_title}" 2>/dev/null)$N"
+  if cmd="$(cfg_get "" chat_state_command)" && [ -n "$cmd" ]; then
+    states="$(command_output "$CHAT_STATE_WAIT" "$cmd" 2>/dev/null)" || states=""
+  fi
+  states="$N${states//$'\r'/}$N"
+  while IFS= read -r line; do
+    id="${line%%"$T"*}"; line="${line#*"$T"}"
+    OP_ID+=("$id"); OP_NAME+=("${line%%"$T"*}"); line="${line#*"$T"}"; line="${line#*"$T"}"
+    OP_AGENT+=("${line%%"$T"*}"); line="${line#*"$T"}$T"
+    OP_DIR+=("${line%%"$T"*}"); last="${line#*"$T"}"; last="${last%%"$T"*}"
+    state=idle; chat=""
+    if [[ "$states" == *"$N$id$T"* ]]; then
+      rest="${states#*"$N$id$T"}"; rest="${rest%%"$N"*}$T"
+      case "${rest%%"$T"*}" in working) state=working ;; waiting) state=waiting ;; esac
+      rest="${rest#*"$T"}"
+      [[ "${rest%%"$T"*}" =~ ^[0-9]{1,12}$ ]] && last="$((10#${rest%%"$T"*}))"
+      rest="${rest#*"$T"}"; rest="${rest%%"$T"*}"
+      [[ "$rest" =~ ^[A-Za-z0-9._-]+$ ]] && chat="$rest"
+    fi
+    [[ "$last" =~ ^[0-9]+$ ]] || last=0
+    OP_STATE+=("$state"); OP_LAST+=("$last"); OP_CHAT+=("$chat")
+    REPLY=""
+    if [[ "$titles" == *"$N$id$T"* ]]; then rest="${titles#*"$N$id$T"}"; pane_text "${rest%%"$N"*}"; _title "$REPLY"; fi
+    OP_TITLE+=("$REPLY")
+    OP_N=$((OP_N + 1))
+  done <<EOF
+$list
+EOF
+}
+
+# open_chat_marks: OPEN_IDS, the open chats the session list marks, and OPEN_CHATS, with
+# `host: tmux`, their tmux sessions: `<chat id> TAB <tmux session id>` a line.
+OPEN_CHATS=""
+open_chat_marks() {
+  local i
+  OPEN_IDS=$'\n'; OPEN_CHATS=$'\n'
+  if [ "$MENU_HOST" = warp ]; then OPEN_IDS=$'\n'"$(open_chat_ids "$(menu_dir)/open-chats")"$'\n'; return 0; fi
+  for ((i = 0; i < OP_N; i++)); do
+    [ -n "${OP_CHAT[i]}" ] || continue
+    OPEN_IDS="$OPEN_IDS${OP_CHAT[i]}"$'\n'; OPEN_CHATS="$OPEN_CHATS${OP_CHAT[i]}	${OP_ID[i]}"$'\n'
+  done
+}
+
+# load_past <count>: PAST, at least that many of the chats that are not open (OPEN_IDS), when the
+# store has them: `id TAB cwd TAB last active TAB title`. Those active last are among them. An
+# agent may touch the file of a chat it only keeps open, so the file's time is no more than the
+# latest a chat can have been active: files are read, newest first, until enough chats were
+# active after the time of the next one. What was read is kept (PC_KEYS, PC_ROWS) and a file read
+# again only once it has changed, since the list is made every two seconds.
+PAST=(); PC_KEYS=(); PC_ROWS=(); PC_STORE=""
+load_past() {
+  local max="$1" dir f files=() keys=() rows=() line mt path id row last newer i j=0
+  PAST=()
+  [ "$max" -gt 0 ] && [ -n "$SESSION_KIND" ] || return 0
+  dir="$(sessions_dir "$AGENT" "$MODE")"
+  for f in "$dir"/*/*.jsonl; do [ -f "$f" ] && files+=("$f"); done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  while IFS= read -r line; do
+    mt="${line%%	*}"; path="${line#*	}"; path="${path#*	}"
+    newer=0
+    for row in ${PAST[@]+"${PAST[@]}"}; do
+      last="${row#*	}"; last="${last#*	}"; [ "${last%%	*}" -lt "$mt" ] || newer=$((newer + 1))
+    done
+    [ "$newer" -lt "$max" ] || break
+    id="${path##*/}"; id="${id%.jsonl}"
+    case "$OPEN_IDS" in *$'\n'"$id"$'\n'*) continue ;; esac
+    row=-
+    # Both lists are in the files' order, so the search goes on from the last one found.
+    for ((i = 0; i < ${#PC_KEYS[@]}; i++)); do
+      if [ "${PC_KEYS[j]}" = "$line" ]; then row="${PC_ROWS[j]}"; break; fi
+      j=$(((j + 1) % ${#PC_KEYS[@]}))
+    done
+    if [ "$row" = - ]; then
+      row=""; f="${line#*	}"
+      if session_row "$path" "${f%%	*}" "$mt"; then
+        # A line can name a later time than its own; no line was written after the file's time.
+        last="$RS_LAST"; if [ -z "$last" ] || [ "$last" -gt "$mt" ]; then last="$mt"; fi
+        row="$id	$RS_CWD	$last	$RS_TITLE"
+      fi
+    fi
+    keys+=("$line"); rows+=("$row")
+    [ -z "$row" ] || PAST+=("$row")
+  done <<EOF
+$(file_mtime "${files[@]}" | LC_ALL=C sort -t '	' -k1,1nr)
+EOF
+  PC_KEYS=(${keys[@]+"${keys[@]}"}); PC_ROWS=(${rows[@]+"${rows[@]}"})
+}
+
+# date_text <unix seconds> <strftime format>: REPLY = the local time in that format, in English.
+date_text() {
+  if [ "${BASH_VERSINFO[0]:-3}" -ge 5 ]; then LC_ALL=C printf -v REPLY "%($2)T" "$1"
+  else REPLY="$(LC_ALL=C date -d "@$1" "+$2" 2>/dev/null || LC_ALL=C date -r "$1" "+$2" 2>/dev/null)"; fi
+}
+# last_active <unix seconds> <now>: REPLY = `Today, 2:40 PM`, `Yesterday, 7:48 PM`, or
+# `Mon Dec 28, 2:40 PM`; empty for no time.
+last_active() {
+  local day hour rest today yesterday
+  REPLY=""; [ "$1" -gt 0 ] || return 0
+  date_text "$2" '%Y%m%d %H %M'; today="${REPLY%% *}"; hour="${REPLY#* }"
+  # Around noon of the day before, whatever a change of the clocks did to either day.
+  date_text "$(($2 - (10#${hour% *} + 12) * 3600))" '%Y%m%d'; yesterday="$REPLY"
+  date_text "$1" '%Y%m%d|%a %b|%d|%I|%M %p'
+  day="${REPLY%%|*}"; rest="${REPLY#*|}"
+  case "$day" in
+    "$today") REPLY=Today ;;
+    "$yesterday") REPLY=Yesterday ;;
+    *) REPLY="${rest%%|*}"; day="${rest#*|}"; day="${day%%|*}"; REPLY="$REPLY ${day#0}" ;;
+  esac
+  rest="${rest#*|}"; rest="${rest#*|}"; hour="${rest%%|*}"
+  REPLY="$REPLY, ${hour#0}:${rest#*|}"
+}
+
+# project_label <folder>: REPLY = the project a chat's folder belongs to: the name of the folder in
+# the projects root it is in or below, `home` for the home folder, else its own name.
+ROOT_REAL=""
+project_label() {
+  local c="${1//\\//}" r
+  while [ "${#c}" -gt 1 ] && [ "${c%/}" != "$c" ]; do c="${c%/}"; done
+  REPLY=home
+  [ "$c" != "${HOME%/}" ] || return 0
+  for r in "$ROOT" "$ROOT_REAL"; do
+    [ -n "$r" ] && path_under "$c" "$r" || continue
+    while [ "${r%/}" != "$r" ]; do r="${r%/}"; done
+    r="${c:${#r}}"; r="${r#/}"
+    [ -z "$r" ] || { REPLY="${r%%/*}"; return 0; }
+  done
+  [ "$c" = "$MENU_HOME" ] || REPLY="${c##*/}"
+}
+
+# set_marks: the marks of Recent chats, plain ASCII when the locale is not UTF-8. They are written
+# as bytes, so that this file stays ASCII.
+MARK_WORKING="*"; MARK_WAITING="?"; MARK_IDLE="o"; MARK_DOT="-"; MARK_MORE="..."
+set_marks() {
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
+      MARK_WORKING=$'\xe2\x97\x8f'; MARK_WAITING=$'\xe2\x97\x90'; MARK_IDLE=$'\xe2\x97\x8b'
+      MARK_DOT=$'\xc2\xb7'; MARK_MORE=$'\xe2\x80\xa6' ;;
+    *) MARK_WORKING="*"; MARK_WAITING="?"; MARK_IDLE="o"; MARK_DOT="-"; MARK_MORE="..." ;;
+  esac
+}
+
+# load_recent: the rows of Recent chats, RC_N of them in order: the chats at work or waiting, then
+# the others, each part the last active first. RC_KEY (`open <tmux session id>` or `past <chat
+# id>`), RC_CHAT (the chat's id, or empty), RC_STATE (working, waiting, idle, closed), RC_DESC,
+# RC_PROJ, RC_DIR, RC_LAST, RC_WHEN. RC_SHOWN is how many of them the size rule leaves: the first
+# RECENT_MAX, or all that are at work or waiting when those are more.
+RC_N=0; RC_SHOWN=0; RECENT_MAX=5
+RC_KEY=(); RC_CHAT=(); RC_STATE=(); RC_DESC=(); RC_PROJ=(); RC_DIR=(); RC_LAST=(); RC_WHEN=()
+load_recent() {
+  local now i j n lines="" row busy=0 unknown=0 what id dir last title
+  RC_N=0; RC_KEY=(); RC_CHAT=(); RC_STATE=(); RC_DESC=(); RC_PROJ=(); RC_DIR=(); RC_LAST=(); RC_WHEN=()
+  load_open; open_chat_marks
+  for ((i = 0; i < OP_N; i++)); do
+    n=1; case "${OP_STATE[i]}" in working|waiting) n=0; busy=$((busy + 1)) ;; esac
+    [ -n "${OP_CHAT[i]}" ] || unknown=$((unknown + 1))
+    lines="$lines$n	${OP_LAST[i]}	open	$i"$'\n'
+  done
+  RC_SHOWN=$((busy > RECENT_MAX ? busy : RECENT_MAX))
+  # An open chat of unknown id may be among the past ones, and is left out there below.
+  load_past "$((RECENT_MAX > 0 ? RECENT_MAX + unknown : 0))"
+  for ((j = 0; j < ${#PAST[@]}; j++)); do
+    row="${PAST[j]#*	}"; dir="${row%%	*}"; row="${row#*	}"; last="${row%%	*}"; title="${row#*	}"
+    # Without its id an open chat is known by its folder and title.
+    for ((i = 0; i < OP_N; i++)); do
+      [ -z "${OP_CHAT[i]}" ] && [ "${OP_TITLE[i]}" = "$title" ] && [ "${OP_DIR[i]%/}" = "$dir" ] && continue 2
+    done
+    lines="${lines}1	$last	past	$j"$'\n'
+  done
+  [ -n "$lines" ] || { RC_SHOWN=0; return 0; }
+  now="$(date +%s)"
+  while IFS='	' read -r n last what i; do
+    if [ "$what" = open ]; then
+      dir="${OP_DIR[i]}"; id="${OP_CHAT[i]}"
+      RC_KEY+=("open ${OP_ID[i]}"); RC_STATE+=("${OP_STATE[i]}")
+      project_label "$dir"; RC_PROJ+=("$REPLY")
+      open_title "$i"; RC_DESC+=("${REPLY:-${RC_PROJ[RC_N]}}")
+    else
+      row="${PAST[i]}"; id="${row%%	*}"; row="${row#*	}"; dir="${row%%	*}"
+      RC_KEY+=("past $id"); RC_STATE+=(closed); RC_DESC+=("${row##*	}")
+      project_label "$dir"; RC_PROJ+=("$REPLY")
+    fi
+    case "${RC_STATE[RC_N]}" in
+      working) REPLY=Now ;;
+      waiting) REPLY="Now $MARK_DOT waiting on you" ;;
+      *) last_active "$last" "$now" ;;
+    esac
+    RC_WHEN+=("$REPLY"); RC_CHAT+=("$id"); RC_DIR+=("$dir"); RC_LAST+=("$last")
+    RC_N=$((RC_N + 1))
+  done <<EOF
+$(printf '%s' "$lines" | LC_ALL=C sort -t '	' -k1,1n -k2,2nr -k3,3 -k4,4n)
+EOF
+  [ "$RC_SHOWN" -le "$RC_N" ] || RC_SHOWN=$RC_N
+}
+# open_title <n>: REPLY = what open chat n is about: the title of its terminal, or, when that says
+# nothing (none, or only the agent's name), its title in the session store; empty without either.
+open_title() {
+  local t="${OP_TITLE[$1]}" agent="${OP_AGENT[$1]}" mode="" f
+  case "$t" in
+    ''|"$agent"|'Claude Code'|Claude|claude|Codex|codex) ;;
+    *) REPLY="$t"; return 0 ;;
+  esac
+  REPLY=""; [ -n "${OP_CHAT[$1]}" ] || return 0
+  [ "$agent" != "$AGENT" ] || mode="$MODE"
+  [ -n "$(session_list_kind "$agent" "$mode")" ] || return 0
+  for f in "$(sessions_dir "$agent" "$mode")"/*/"${OP_CHAT[$1]}.jsonl"; do
+    [ -f "$f" ] && read_session "$f" "$(wc -c < "$f")" && [ "$RS_USER" = 1 ] || continue
+    [ "$RS_TITLE" = "(untitled)" ] || REPLY="$RS_TITLE"
+    [ "$RS_TITLE" != "(untitled)" ] || REPLY=""
+    return 0
+  done
+  REPLY=""
+}
+
+# fit <text> <width>: REPLY = the text in exactly that many characters: cut, or spaces after it.
+fit() {
+  local pad
+  if [ "${#1}" -gt "$2" ]; then
+    REPLY="${1:0:$(($2 > ${#MARK_MORE} ? $2 - ${#MARK_MORE} : 0))}$MARK_MORE"
+  else printf -v pad '%*s' "$(($2 - ${#1}))" ""; REPLY="$1$pad"; fi
+}
+
+# recent_section <selected, or -1> <rows that fit> <index>...: adds Recent chats to its caller's
+# rows: the RC_* rows with these indexes, scrolled by its caller's offset so that the selected one
+# shows, then `All chats` when its caller's all is 1 (selected when the number is that of the row
+# after the last chat); nothing when there is neither. The `>` of the selected row stands before
+# its mark, so that marks and texts stay in line.
+ALL_CHATS_LABEL="All chats"
+recent_section() {
+  local run="$1" vis="$2" n i=0 k w pw=7 dw mark on off text
+  shift 2; n=$#
+  [ $((n + all)) -gt 0 ] || return 0
+  [ "$run" -ge $((offset + vis)) ] && [ "$run" -lt "$n" ] && offset=$((run - vis + 1))
+  [ "$run" -ge 0 ] && [ "$run" -lt "$offset" ] && offset=$run
+  [ $((offset + vis)) -gt "$n" ] && offset=$((n > vis ? n - vis : 0))
+  # The columns: 3 for the mark, the description, the project (7 to 16), and 20 for the time, two
+  # spaces between them. On a narrow terminal the project goes first.
+  w=$((TTY_W - 1 - 3 - 2 - 20))
+  for k in "$@"; do [ "${#RC_PROJ[k]}" -le "$pw" ] || pw=${#RC_PROJ[k]}; done
+  [ "$pw" -le 16 ] || pw=16
+  dw=$((w - pw - 2)); [ "$dw" -ge 20 ] || { pw=0; dw=$w; }
+  [ "$dw" -ge 12 ] || dw=12
+  [ "$dw" -le 60 ] || dw=60
+  fit "Recent chats" $((dw + 2)); text=" $REPLY  "
+  [ "$pw" = 0 ] || { fit Project "$pw"; text="$text$REPLY  "; }
+  styled "$SGR_CHATS_HEAD" "${text}Last active"; rows+=("$REPLY")
+  for k in "$@"; do
+    if [ "$i" -ge "$offset" ] && [ "$i" -lt $((offset + vis)) ]; then
+      case "${RC_STATE[k]}" in
+        working) mark="$MARK_WORKING"; on=32; off=39 ;;
+        waiting) mark="$MARK_WAITING"; on=33; off=39 ;;
+        idle) mark="$MARK_IDLE"; on=2; off=22 ;;
+        *) mark=" "; on="" ;;
+      esac
+      [ "$MENU_COLOR" = 0 ] || [ -z "$on" ] || mark=$'\033['"${on}m$mark"$'\033['"${off}m"
+      fit "${RC_DESC[k]}" "$dw"; text="$mark $REPLY  "
+      [ "$pw" = 0 ] || { fit "${RC_PROJ[k]}" "$pw"; text="$text$REPLY  "; }
+      recent_row "$((i == run))" "$text${RC_WHEN[k]}"
+    fi
+    i=$((i + 1))
+  done
+  [ "$n" -gt "$vis" ] && recent_row 0 "  $((n - vis)) more, Up/Down scrolls"
+  [ "$all" = 0 ] || recent_row "$((run == n))" "  $ALL_CHATS_LABEL$MARK_MORE"
+  rows+=("")
+}
+recent_row() { # recent_row <1 when selected> <mark, space, text>: as add_row, for this section
+  if [ "$1" = 1 ]; then styled 7 ">$2"; rows+=("$REPLY"); else rows+=(" $2"); fi
+}
 
 # root_problem: why there are no projects to list; nothing when the projects root is there.
 root_problem() {
@@ -1308,17 +1662,32 @@ match_names() {
 }
 
 # home_list: the home screen with `layout: projects`: the status lines, then one list with one
-# filter: the running chats, the menu's home folder, the `+ new project` row and every other
-# project. The home folder is the first row under the Projects header when it is a project, and
+# filter: the recent chats and `All chats`, the menu's home folder, the `+ new project` row and
+# every other project. The home folder is the first row under the Projects header when it is a
+# project, and
 # has a row above that header when it is not. Sets PICK as home_menu does: `folder` with PICK_DIR
-# for the home folder or a project, `chat` with PICK_CHAT, `new_project`, or '' on Esc.
-# LIST_FILTER and LIST_DIR (the folder last opened) bring the list back as it was when the user
-# comes back from a folder's screen.
+# for the home folder or a project, `chat` with PICK_CHAT for an open chat, `past` with PICK_CHAT
+# (its id) and PICK_DIR for a closed one, `resume` for `All chats`, `new_project`, or '' on Esc.
+# LIST_FILTER and LIST_DIR (the folder last opened, or `all` for `All chats`) bring the list back
+# as it was when the user comes back from that screen.
 LIST_FILTER=""; LIST_DIR=""; PICK_DIR=""
+# reload_recent <item>: reads the recent chats again; REPLY = the same item after it: a chat by its
+# key, else by its chat id; `chat gone` for one no longer there.
+reload_recent() {
+  local item="$1" key="" chat="" i
+  case "$item" in chat*) key="${RC_KEY[${item#chat }]}"; chat="${RC_CHAT[${item#chat }]}" ;; esac
+  load_recent
+  REPLY="$item"; [ -n "$key" ] || return 0
+  REPLY="chat gone"
+  for ((i = 0; i < RC_N; i++)); do
+    if [ "${RC_KEY[i]}" = "$key" ]; then REPLY="chat $i"; return 0; fi
+    if [ -n "$chat" ] && [ "${RC_CHAT[i]}" = "$chat" ]; then REPLY="chat $i"; fi
+  done
+}
 home_list() {
   local names=() paths=() texts=() items=() chats=() rows filter="$LIST_FILTER" want="" sel=0 typed=0
   local offset=0 below=0 tall=0 nchat first np room vis prows i r cur problem poll="" home_names=Home
-  local home_in=0 nstatus
+  local home_in=0 nstatus all rc_names
   problem="$(root_problem)"; load_projects "$MENU_HOME"
   if [ -n "$HOME_TEXT" ]; then
     # The home folder is a project, found by its name as any other.
@@ -1328,21 +1697,35 @@ home_list() {
     [ "$MENU_HOME" = "$HOME" ] || home_names="Home ${MENU_HOME##*/}"
     printf -v HOME_TEXT '%-24s chats in %s' "Home (default)" "$MENU_HOME"
   fi
-  if [ "$HAVE_TMUX" = 1 ]; then poll=2; load_running; fi
-  if [ -n "$LIST_DIR" ]; then
+  [ "$HAVE_TMUX" = 0 ] || poll=2
+  load_recent
+  if [ "$LIST_DIR" = all ]; then want=all
+  elif [ -n "$LIST_DIR" ]; then
     want=home
     for ((i = 0; i < ${#paths[@]}; i++)); do [ "${paths[$i]}" = "$LIST_DIR" ] && want="project $i"; done
   fi
   shopt -s nocasematch
   while :; do
-    # The rows the filter leaves, in order: `chat <n>`, `home`, `new_project` (never filtered
-    # out), `project <n>`.
-    items=(); chats=()
-    match_names "$filter" ${RUN_NAMES[@]+"${RUN_NAMES[@]}"}
-    for i in ${VIEW[@]+"${VIEW[@]}"}; do items+=("chat $i"); chats+=("${RUN_ROWS[$i]}"); done
+    # The rows the filter leaves, in order: `chat <n>`, `all`, `home`, `new_project` (never
+    # filtered out), `project <n>`. A filter looks at every chat that was read, so an open one
+    # past the size rule is found too.
+    items=(); chats=(); all=0; rc_names=()
+    for ((i = 0; i < RC_N; i++)); do
+      [ -z "$filter" ] && [ "$i" -ge "$RC_SHOWN" ] && break
+      cur="${RC_KEY[i]}"; r=""
+      # An open chat is found by its session's name too.
+      case "$cur" in open*) for ((np = 0; np < OP_N; np++)); do [ "${OP_ID[np]}" != "${cur#open }" ] || r="${OP_NAME[np]}"; done ;; esac
+      rc_names+=("${RC_DESC[i]} ${RC_PROJ[i]} $r")
+    done
+    match_names "$filter" ${rc_names[@]+"${rc_names[@]}"}
+    for i in ${VIEW[@]+"${VIEW[@]}"}; do items+=("chat $i"); chats+=("$i"); done
     nchat=${#items[@]}
-    # What the other lines leave goes to the projects; the running chats get up to half of it,
-    # and more when the projects need less.
+    if [ "$RC_SHOWN" -gt 0 ]; then
+      match_names "$filter" "$ALL_CHATS_LABEL"; all=${#VIEW[@]}
+      [ "$all" = 0 ] || items+=(all)
+    fi
+    # What the other lines leave goes to the projects; the recent chats get up to half of it,
+    # more when the projects need less, and at least their usual number while three projects show.
     room=$((TTY_H - 6 - HAS_NP - (MODE_COUNT > 0 ? 1 : 0))); vis=0
     # No status on a terminal too short for it and at least a row of everything else.
     nstatus=${#STATUS_ROWS[@]}
@@ -1350,11 +1733,14 @@ home_list() {
     [ "$nstatus" = 0 ] || room=$((room - nstatus - 2))
     match_names "$filter" "$home_names"
     [ "${#VIEW[@]}" -gt 0 ] && { items+=(home); room=$((room - 2 + home_in)); }
-    if [ "$nchat" -gt 0 ]; then
-      room=$((room - 3)); vis=$((room / 2))
+    if [ $((nchat + all)) -gt 0 ]; then
+      room=$((room - 2 - all)); vis=$((room / 2))
       [ $((room - ${#names[@]})) -gt "$vis" ] && vis=$((room - ${#names[@]}))
+      r=$((RECENT_MAX < room - 3 ? RECENT_MAX : room - 3)); [ "$r" -gt "$vis" ] && vis=$r
+      # A line of its own says how many are out of sight.
+      [ "$nchat" -gt "$vis" ] && { room=$((room - 1)); vis=$((vis - 1)); }
       [ "$vis" -gt "$nchat" ] && vis=$nchat
-      [ "$vis" -lt 1 ] && vis=1
+      [ "$vis" -lt 1 ] && [ "$nchat" -gt 0 ] && vis=1
       room=$((room - vis))
     fi
     prows=${#names[@]}
@@ -1365,11 +1751,24 @@ home_list() {
     for i in ${VIEW[@]+"${VIEW[@]}"}; do items+=("project $i"); done
     np=$((${#items[@]} - first))
     if [ "$typed" = 1 ]; then
-      # The first row found; `+ new project` only when there is no other.
-      typed=0; sel=0; below=0; offset=0
-      [ "${items[0]:-}" = new_project ] && [ "$np" -gt 0 ] && sel=1
+      # The first row found, an open chat before a folder and a folder before a closed chat: a
+      # project's name also finds its past chats, and still opens the project. `All chats` and
+      # `+ new project` only when there is no other.
+      typed=0; sel=0; below=0; offset=0; cur=9
+      for ((i = 0; i < ${#items[@]}; i++)); do
+        case "${items[i]}" in
+          chat*) r=2; case "${RC_KEY[${items[i]#chat }]}" in open*) r=0 ;; esac ;;
+          home|project*) r=1 ;;
+          all) r=3 ;;
+          *) r=4 ;;
+        esac
+        [ "$r" -ge "$cur" ] || { cur=$r; sel=$i; }
+      done
     elif [ -n "$want" ]; then
-      for ((i = 0; i < ${#items[@]}; i++)); do [ "${items[$i]}" = "$want" ] && sel=$i; done
+      r=0
+      for ((i = 0; i < ${#items[@]}; i++)); do [ "${items[$i]}" = "$want" ] && { sel=$i; r=1; }; done
+      # A chat that is gone: the one in its place, or the last one.
+      case "$want" in chat*) [ "$r" = 1 ] || [ "$sel" -lt "$nchat" ] || sel=$((nchat > 0 ? nchat - 1 : 0)) ;; esac
     fi
     want=""
     [ "$sel" -lt "${#items[@]}" ] || sel=$((${#items[@]} > 0 ? ${#items[@]} - 1 : 0))
@@ -1382,8 +1781,8 @@ home_list() {
       for cur in "${STATUS_ROWS[@]}"; do add_row 0 "" "$cur"; done
       rows+=("")
     fi
-    running_section "$((sel < nchat ? sel : -1))" "$vis" ${chats[@]+"${chats[@]}"}
-    i=$nchat; styled "$SGR_PROJECTS_HEAD" " Projects"; cur="$REPLY"
+    recent_section "$((sel < nchat + all ? sel : -1))" "$vis" ${chats[@]+"${chats[@]}"}
+    i=$((nchat + all)); styled "$SGR_PROJECTS_HEAD" " Projects"; cur="$REPLY"
     [ "$home_in" = 0 ] || rows+=("$cur")
     if [ "${items[$i]:-}" = home ]; then
       add_row "$((i == sel))" "$SGR_HOME" "$HOME_TEXT"; i=$((i + 1))
@@ -1411,22 +1810,21 @@ home_list() {
       up) [ "$sel" -gt 0 ] && sel=$((sel - 1)) ;;
       down) [ "$sel" -lt $((${#items[@]} - 1)) ] && sel=$((sel + 1)) ;;
       refresh)
-        # The selection stays on its row; when that chat is gone, on the chat in its place.
-        r=""; i=${#RUN_IDS[@]}
-        case "$cur" in chat*) r="${RUN_IDS[${cur#chat }]}" ;; *) want="$cur" ;; esac
-        load_running
-        [ "${#RUN_IDS[@]}" = "$i" ] || { clear_region; tall=0; }
-        if [ -n "$r" ]; then
-          for ((i = 0; i < ${#RUN_IDS[@]}; i++)); do [ "${RUN_IDS[$i]}" = "$r" ] && want="chat $i"; done
-          [ -n "$want" ] || [ "$sel" -lt $((nchat - 1)) ] || sel=$((nchat > 1 ? nchat - 2 : 0))
-        fi ;;
+        # The selection stays on its row, also when that chat has ended and is now a closed one.
+        i=$RC_SHOWN; reload_recent "$cur"; want="$REPLY"
+        [ "$RC_SHOWN" = "$i" ] || { clear_region; tall=0; } ;;
       backspace) [ -n "$filter" ] && { filter="${filter%?}"; typed=1; } ;;
       esc) shopt -u nocasematch; clear_region; PICK=""; return ;;
       enter)
         [ -n "$cur" ] || continue
         shopt -u nocasematch; clear_region
         case "$cur" in
-          chat*) PICK=chat; PICK_CHAT="${RUN_IDS[${cur#chat }]}"; return ;;
+          chat*)
+            i="${cur#chat }"; r="${RC_KEY[i]}"
+            PICK="${r%% *}"; PICK_CHAT="${r#* }"; PICK_DIR="${RC_DIR[i]}"
+            [ "$PICK" = past ] || PICK=chat
+            return ;;
+          all) PICK=resume; LIST_FILTER="$filter"; LIST_DIR=all; return ;;
           new_project) PICK=new_project; return ;;
           home) PICK_DIR="$MENU_HOME" ;;
           *) PICK_DIR="${paths[${cur#project }]}" ;;
@@ -1434,7 +1832,9 @@ home_list() {
         PICK=folder; LIST_FILTER="$filter"; LIST_DIR="$PICK_DIR"; return ;;
       char:*)
         # Shift+M cycles the mode, as in the project view (a lower-case m is filter text).
-        if [ "$KEY" = char:M ] && [ "$MODE_COUNT" -gt 1 ]; then want="$cur"; step_mode
+        if [ "$KEY" = char:M ] && [ "$MODE_COUNT" -gt 1 ]; then
+          # Each mode has its own session list.
+          step_mode; reload_recent "$cur"; want="$REPLY"
         else filter="$filter${KEY#char:}"; typed=1; fi ;;
     esac
   done
@@ -1535,13 +1935,14 @@ EOF
 # on Esc; SESSION_RELOAD=1 when Shift+M changed the mode (the caller reloads and reopens).
 # Filters on title and folder. A chat in OPEN_IDS (still running in another tab; newline
 # separated, newline first and last) is marked "(open)"; the list starts on the newest chat
-# that is not, and Enter or Tab on an open one asks first: only y goes on.
+# that is not, and Enter or Tab on an open one asks first: only y goes on. With `host: tmux` Enter
+# goes to the open chat itself instead: SESSION_ENTER is then its tmux session (OPEN_CHATS).
 # With SESSION_DIR set (`layout: projects`) it is that folder's screen: `New chat` is pinned
 # above the folder's chats and selected first, and in a mode without a session list a pinned
 # `Resume` stands in for them. SESSION_IDX is then also `new` or `resume`.
-OPEN_IDS=$'\n'
+OPEN_IDS=$'\n'; SESSION_ENTER=""
 session_picker() {
-  SESSION_RELOAD=0
+  SESSION_RELOAD=0; SESSION_ENTER=""
   local ids=() cwds=() branches=() ages=() titles=() folders=() opens=() line rest now
   local pinned=() pin=0 on_pin=-1 head real=""
   now="$(date +%s)"
@@ -1561,7 +1962,8 @@ session_picker() {
     else folders+=("$(session_folder "${cwds[${#cwds[@]} - 1]}" "$ROOT")"); fi
     case "$OPEN_IDS" in *$'\n'"${line%%	*}"$'\n'*) opens+=(1) ;; *) opens+=(0) ;; esac
   done
-  local filter="" sel=0 offset=0 nrows i r j view=() rows more text title asking=""
+  local filter="" sel=0 offset=0 nrows i r j view=() rows more text title asking="" where=" in another tab"
+  [ "$MENU_HOST" = warp ] || where=""
   # After a tab is closed by accident the newest chat not open is the one just closed, so
   # Enter alone brings it back.
   [ "$pin" -gt 0 ] || for ((i = 0; i < ${#ids[@]}; i++)); do [ "${opens[$i]}" = 0 ] && { sel=$i; break; }; done
@@ -1600,7 +2002,7 @@ session_picker() {
     elif [ "${#ids[@]}" -eq 0 ]; then rows+=("   no chats in this mode's store")
     elif [ "${#view[@]}" -eq 0 ]; then rows+=("   no match")
     else rows+=(""); fi
-    if [ -n "$asking" ]; then rows+=(" filter: ${filter}_" " this chat is open in another tab:   y open a second copy here   any other key back")
+    if [ -n "$asking" ]; then rows+=(" filter: ${filter}_" " this chat is open${where}:   y open a second copy here   any other key back")
     elif [ "$pin" -gt 1 ]; then rows+=("" " Up/Down move   Enter select   ${MODE_KEY_PICK}Esc back")
     elif [ "$pin" = 1 ]; then rows+=(" filter: ${filter}_" " type to filter   Up/Down move   Enter select   Tab another folder   ${MODE_KEY_PICK}Esc back")
     else rows+=(" filter: ${filter}_" " type to filter   Up/Down move   Enter reopen in its folder   Tab another folder   ${MODE_KEY_PICK}Esc back"); fi
@@ -1637,7 +2039,11 @@ session_picker() {
           SESSION_IDX=new; [ "$on_pin" = 0 ] || SESSION_IDX=resume
           SESSION_OTHER=0; return
         elif [ "${#view[@]}" -gt 0 ]; then
-          if [ "${opens[${view[$sel]}]}" = 1 ]; then asking="$KEY"; continue; fi
+          if [ "${opens[${view[$sel]}]}" = 1 ]; then
+            r="${ids[${view[$sel]}]}"
+            if [ "$KEY" = tab ] || [ "$MENU_HOST" = warp ]; then asking="$KEY"; continue; fi
+            SESSION_ENTER="${OPEN_CHATS#*$'\n'"$r	"}"; SESSION_ENTER="${SESSION_ENTER%%$'\n'*}"
+          fi
           shopt -u nocasematch; clear_region
           SESSION_IDX="${view[$sel]}"; SESSION_OTHER=0; [ "$KEY" = tab ] && SESSION_OTHER=1
           return
@@ -1674,7 +2080,7 @@ main() {
     [ -n "${2:-}" ] || { echo "usage: agent-menu.sh --mode <name> <agent | --print ... | --sessions ...>" >&2; return 2; }
     mode_arg="$2"; shift 2
   fi
-  case "${1:-}" in --print|--sessions|--modes|--list) agent_arg="${2:-}" ;; -*|'') ;; *) agent_arg="$1" ;; esac
+  case "${1:-}" in --print|--sessions|--modes|--list|--recent) agent_arg="${2:-}" ;; -*|'') ;; *) agent_arg="$1" ;; esac
   local am=""
   if [ -n "$agent_arg" ] && cfg_has_block "$agent_arg"; then
     if [ -n "$mode_arg" ]; then
@@ -1708,7 +2114,22 @@ EOF
       list_projects "$(projects_root)"; return 0 ;;
     --entries) home_entries; return 0 ;;
     --running)
-      if command -v tmux > /dev/null 2>&1; then running_chats | cut -f2-; fi
+      if command -v tmux > /dev/null 2>&1; then running_chats | cut -f2-5; fi
+      return 0 ;;
+    --recent)
+      [ -n "${2:-}" ] || { echo "usage: agent-menu.sh --recent <agent>" >&2; return 2; }
+      cfg_has_block "$2" || return 0
+      local i n name
+      AGENT="$2"; MODE="$am"; SESSION_KIND="$(session_list_kind "$AGENT" "$MODE")"
+      MENU_HOST="$(menu_host)"; ROOT="$(projects_root)"; MENU_HOME="$(menu_home)"
+      [ "$MENU_HOST" != tmux ] || ! command -v tmux > /dev/null 2>&1 || HAVE_TMUX=1
+      [ -z "$ROOT" ] || ROOT_REAL="$(real_folder "$ROOT")"
+      RECENT_MAX="$(menu_recent)"; set_marks; load_recent
+      for ((i = 0; i < RC_SHOWN; i++)); do
+        name="${RC_KEY[i]#* }"
+        for ((n = 0; n < OP_N; n++)); do [ "open ${OP_ID[n]}" != "${RC_KEY[i]}" ] || name="${OP_NAME[n]}"; done
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${RC_STATE[i]}" "$name" "${RC_PROJ[i]}" "${RC_LAST[i]}" "${RC_WHEN[i]}" "${RC_DESC[i]}"
+      done
       return 0 ;;
     --sessions)
       [ -n "${2:-}" ] || { echo "usage: agent-menu.sh --sessions <agent>" >&2; return 2; }
@@ -1724,7 +2145,7 @@ EOF
         done
       fi
       return 0 ;;
-    ''|-*) echo "usage: agent-menu.sh [--mode <name>] <agent> | --print <agent> <kind> | --list [<agent>] | --entries | --running | --sessions <agent> | --modes <agent>" >&2; return 2 ;;
+    ''|-*) echo "usage: agent-menu.sh [--mode <name>] <agent> | --print <agent> <kind> | --list [<agent>] | --entries | --running | --recent <agent> | --sessions <agent> | --modes <agent>" >&2; return 2 ;;
   esac
   AGENT="$1"; CONFIG="$(menu_dir)/agents.yaml"
   if [ ! -f "$CONFIG" ]; then echo "agent-menu: no config at $CONFIG - run the agent-menu setup" >&2; return 1; fi
@@ -1746,6 +2167,10 @@ EOF
   ROOT="$(projects_root)"
   MENU_HOME="$(menu_home)"; MENU_LAYOUT="$(menu_layout)"
   if [ "$MENU_LAYOUT" = projects ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then MENU_COLOR=1; fi
+  if [ "$MENU_LAYOUT" = projects ]; then
+    RECENT_MAX="$(menu_recent)"; set_marks
+    [ -z "$ROOT" ] || ROOT_REAL="$(real_folder "$ROOT")"
+  fi
   AGENT_MODES="$(agent_modes "$AGENT")"
   MODE_COUNT=0; [ -n "$AGENT_MODES" ] && MODE_COUNT="$(printf '%s\n' "$AGENT_MODES" | grep -c .)"
   if [ "$MODE_COUNT" -gt 1 ]; then MODE_KEY_HOME="M mode   "; MODE_KEY_PICK="Shift+M mode   "; fi
@@ -1814,6 +2239,7 @@ pick_launch() {
     case "$PICK" in
       '') MENU_LEFT=1; return 0 ;;
       chat) lend_terminal enter_chat "$PICK_CHAT"; return ;;
+      past) sid="$PICK_CHAT"; dir="$PICK_DIR"; mode=resume; break ;;
       root) dir="$ROOT"; mode=new; break ;;
       home) dir="$(home_entries | sed -n 's/^home	//p')"; mode=new; in_home=1; break ;;
       new_project) dir="$ROOT"; mode=new_project; break ;;
@@ -1822,12 +2248,14 @@ pick_launch() {
         SESSION_DIR=""; [ "$PICK" = resume ] || SESSION_DIR="$PICK_DIR"
         if [ -n "$SESSION_KIND$SESSION_DIR" ]; then
           load_sessions
-          # The "(open)" marks, read once per Resume (from the record of Warp tabs).
-          [ "$MENU_HOST" != warp ] || OPEN_IDS=$'\n'"$(open_chat_ids "$(menu_dir)/open-chats")"$'\n'
+          # The "(open)" marks, read once per Resume: from the record of Warp tabs, or from tmux
+          # and the chat_state_command.
+          load_open; open_chat_marks
           if [ "${#SESSIONS[@]}" -gt 0 ] || [ -n "$SESSION_DIR" ]; then
             while :; do
               session_picker
               if [ "$SESSION_RELOAD" = 1 ]; then load_sessions; continue; fi
+              if [ -n "$SESSION_ENTER" ]; then lend_terminal enter_chat "$SESSION_ENTER"; return; fi
               case "$SESSION_IDX" in
                 '') break ;;
                 new|resume) mode="$SESSION_IDX"; dir="$SESSION_DIR"; break ;;
@@ -1848,7 +2276,9 @@ pick_launch() {
             break
           fi
         fi
+        # The projects layout has no such entry: `All chats` runs the line in the home folder.
         dir="$(home_entries | sed -n 's/^resume	//p')"; mode=resume_all
+        [ -n "$dir" ] || dir="$MENU_HOME"
         [ "$dir" != "$MENU_HOME" ] || in_home=1
         break ;;
       project)

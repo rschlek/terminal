@@ -26,8 +26,8 @@
 #   setup.sh [--check] [--carry-args] [--agent-args 'name=<args>']... [--projects-root <dir>]
 #            [--agents "claude codex"] [--host warp|tmux]
 #
-# With --host tmux (chats in tmux sessions, for a server reached over SSH) only the menu script
-# and the config are installed: the restore scripts of step 1 and steps 3 to 6 are left out,
+# With --host tmux (chats in tmux sessions, for a server reached over SSH) only the menu script,
+# claude-chat-state.sh (for the config's chat_state_command) and the config are installed: the restore scripts of step 1 and steps 3 to 6 are left out,
 # since all of them are Warp's. --host is written into the config when it is created now; without
 # the flag, an existing config's own `host` line decides which steps run.
 #
@@ -185,6 +185,10 @@ for f in restore-record.sh restore-due.sh restore-open.sh; do
   [ "$host" != tmux ] || break
   cp -f "$here/$f" "$mdir/$f.tmp.$$" && mv -f "$mdir/$f.tmp.$$" "$mdir/$f"
 done
+if [ "$host" = tmux ]; then
+  f=claude-chat-state.sh
+  cp -f "$here/$f" "$mdir/$f.tmp.$$" && mv -f "$mdir/$f.tmp.$$" "$mdir/$f"
+fi
 say "installed the menu at $menu"
 # The record the menu refreshes itself from when the plugin is updated.
 plugin_root="$(cd "$skill/../.." && pwd)"
@@ -218,6 +222,8 @@ fi
 
 if [ "$host" = tmux ]; then
   for a in $agents; do say "start the $a menu with: bash $(shell_quote "$menu") $a"; done
+  [ -n "$(cfg_get "" chat_state_command)" ] ||
+    say "to show which Claude Code chats are working or waiting (layout: projects), add to $config: chat_state_command: bash $(shell_quote "$mdir/claude-chat-state.sh")"
   exit 0
 fi
 
